@@ -35,7 +35,7 @@ interface SplitTenderModalProps {
   customer?: Customer | null;
   activeStore?: StoreBranch;
   onClose: () => void;
-  onConfirm: (tenders: TenderEntry[]) => void;
+  onConfirm: (tenders: TenderEntry[]) => Promise<void>;
 }
 
 const QUICK_BILLS_LKR = [50, 100, 500, 1000, 2000, 5000];
@@ -59,6 +59,20 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
   const [creditCodeInput, setCreditCodeInput] = useState('');
   const [error, setError] = useState('');
   const [showLankaQr, setShowLankaQr] = useState(false);
+
+  const saving = React.useRef(false);
+  const [saveError, setSaveError] = useState('');
+  const confirm = async () => {
+    if (saving.current) return;
+    saving.current = true;
+    setSaveError('');
+    try {
+      await onConfirm(tenders);
+    } catch (err) {
+      saving.current = false;
+      setSaveError(err instanceof Error ? err.message : 'Could not save this sale.');
+    }
+  };
 
   const summary = useMemo(
     () => calculateTenderSummary(grandTotalCents, tenders),
@@ -493,6 +507,9 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
           </div>
         </div>
 
+        {saveError && (
+          <p role="alert" className="bg-red-50 px-6 py-3 text-sm font-medium text-red-800">{saveError}</p>
+        )}
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 px-6 py-4 border-t border-[#E2E6EC] bg-white">
           <button
@@ -504,11 +521,11 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={!summary.isSettled}
-            onClick={() => onConfirm(tenders)}
+            disabled={!summary.isSettled || summary.overpaidCents > 0}
+            onClick={confirm}
             className="min-h-[46px] px-6 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E] disabled:opacity-40 transition-colors whitespace-nowrap"
           >
-            Complete Sale · {formatMoney(grandTotalCents, sym)}
+            {saveError ? 'Retry Save' : 'Complete Sale'} · {formatMoney(grandTotalCents, sym)}
           </button>
         </div>
       </div>

@@ -77,6 +77,8 @@ function renderCardSilhouette(style: ShoeStyle) {
 export const RegisterPage: React.FC = () => {
   const {
     db,
+    writing,
+    isLocked,
     activeOperator,
     activeStore,
     activeShift,
@@ -194,11 +196,12 @@ export const RegisterPage: React.FC = () => {
 
   useBarcodeScanner(
     handleBarcodeMatch,
-    !matrixStyle && !showTender && !completedSale && !pendingPinDiscount && !showCustomerPicker && !showDiscountForm,
+    !writing && !isLocked && !matrixStyle && !showTender && !completedSale && !pendingPinDiscount && !showCustomerPicker && !showDiscountForm,
   );
 
   // Keyboard shortcuts for fast Windows counter work (F2 Search, F8 Hold, F9 Charge)
   useEffect(() => {
+    if (writing || isLocked || showTender || completedSale) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'F2') {
         e.preventDefault();
@@ -213,7 +216,7 @@ export const RegisterPage: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [cart.length, holdCurrentSale, showTender]);
+  }, [writing, isLocked, cart.length, holdCurrentSale, showTender, completedSale]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -804,8 +807,8 @@ export const RegisterPage: React.FC = () => {
           customer={selectedCustomer}
           activeStore={activeStore}
           onClose={() => setShowTender(false)}
-          onConfirm={(tenders) => {
-            const sale = completeSale({ tenders });
+          onConfirm={async (tenders) => {
+            const sale = await completeSale({ tenders });
             setShowTender(false);
             setCompletedSale(sale);
           }}

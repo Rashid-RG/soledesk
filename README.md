@@ -12,11 +12,31 @@ SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for f
   - Per-collection IndexedDB (`DB_VERSION = 3`) with atomic dirty-diff writes and automatic migration from legacy v2 snapshots.
   - Salted SHA-256 operator PIN hashing (`sha256$<salt>$<hex>`), per-action manager approval, and 5-attempt / 30s lockout throttling.
   - Persisted monotonic document counters per store/type.
-- **Cloud Backup & Bidirectional Sync**: Optional Firebase Auth (Google, verified email) + Firestore sync using `stores/{storeId}/entities/{entityKey}` with conflict-safe merge (union sales with terminal `VOIDED` protection, soft-delete tombstones, branch stock merging, cursor-paginated pull).
+- **Cloud Backup & Bidirectional Sync**: Optional Firebase Auth (Google, verified email) + Firestore sync using `stores/{storeId}/entities/{entityKey}` with record merging (union sales with terminal `VOIDED` protection, soft-delete tombstones, branch stock merging, cursor-paginated pull).
+
+## TEST branch • Single-counter validation
+
+Use a disposable shop on HTTPS or localhost with a current Edge or Chrome browser.
+Close older builds before testing. This version uses Web Locks for one register window
+per origin and browser profile. Separate devices and profiles can still sell the same
+stock or issue the same receipt number. Keep multi-counter operation out of this trial.
+
+- Checkout waits for IndexedDB to commit the invoice, counter, stock, movements,
+  balances, credit redemptions, audit entry and sync queue together. Voids, returns,
+  repayments, parked baskets and shift operations also wait for the local commit.
+- If checkout fails, leave the payment screen open. Fix local storage and retry the save
+  without taking payment again. The unsaved basket and payment details are in memory.
+  After an unexpected shutdown, check invoices and any external payment record first.
+- If the database cannot open, keep site data intact and retry. A completely empty
+  browser profile still initializes with sample data. The revision check prevents a
+  stale writer using this build from replacing a more recent local transaction.
+- The test suite simulates storage failures, stale writes, concurrent windows and restart.
+  Before a live pilot, repeat checkout and recovery on actual hardware, including sleep
+  and power interruption. Cloud synchronization is separate from the local commit.
 
 ## Development
 
-Prerequisites: Node.js 22+ and npm.
+Use Node.js 24.12 or later and npm.
 
 ```bash
 npm install
@@ -29,7 +49,7 @@ npm run dev
 | --- | --- |
 | `npm run dev` | Start Vite dev server on port 3000 |
 | `npm run lint` | Run strict TypeScript typecheck (`tsc --noEmit`) |
-| `npm test` | Run unit tests (`posMath`, `production`, `syncMerge`) |
+| `npm test` | Run domain, database and simulated register UI tests |
 | `npm run lint:rules` | Lint `firestore.rules` with Firebase security rules ESLint plugin |
 | `npm run build` | Build production bundle and PWA service worker to `dist/` |
 | `npm run preview` | Preview the production build locally |

@@ -104,7 +104,6 @@ class AppErrorBoundary extends React.Component<
 const POSShell: React.FC = () => {
   const {
     db,
-    loaded,
     activeOperator,
     activeStore,
     switchStore,
@@ -164,14 +163,6 @@ const POSShell: React.FC = () => {
     }
     switchStore(nextBranchId);
   };
-
-  if (!loaded) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F6F7F9]">
-        <div className="text-sm font-medium text-[#4B5563]">Opening local store database…</div>
-      </div>
-    );
-  }
 
   return (
     <div className="h-screen w-full overflow-hidden flex bg-[#F6F7F9] text-[#111827]">

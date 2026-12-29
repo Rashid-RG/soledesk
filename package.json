@@ -10,7 +10,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "lint:rules": "eslint firestore.rules",
-    "test": "tsx --test src/domain/posMath.test.ts src/domain/production.test.ts src/domain/syncMerge.test.ts"
+    "test": "node --import tsx --test src/domain/*.test.ts src/storage/*.test.ts tests/*.test.mjs"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -28,11 +28,14 @@
     "vite-plugin-pwa": "^2.0.0"
   },
   "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.28.0",
+    "fake-indexeddb": "^6.2.9",
+    "jsdom": "^26.1.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"

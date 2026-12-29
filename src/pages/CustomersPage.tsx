@@ -109,12 +109,12 @@ export const CustomersPage: React.FC = () => {
     setPayNote('');
   };
 
-  const handleRecordPayment = (e: React.FormEvent) => {
+  const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!payingCustomer) return;
     const cents = parseMoneyToCents(payAmount);
     if (cents <= 0) return;
-    const recorded = recordCreditPayment({
+    const recorded = await recordCreditPayment({
       customerId: payingCustomer.id,
       amountCents: cents,
       method: payMethod,

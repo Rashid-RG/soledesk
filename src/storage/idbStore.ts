@@ -31,8 +31,6 @@ const COLLECTION_STORES = [
   'syncOutbox',
 ] as const;
 
-type CollectionStoreName = (typeof COLLECTION_STORES)[number];
-
 interface SoleDeskDB extends DBSchema {
   snapshots: {
     key: string;
@@ -64,6 +62,13 @@ let dbPromise: Promise<IDBPDatabase<SoleDeskDB>> | null = null;
 function getDB(): Promise<IDBPDatabase<SoleDeskDB>> {
   if (!dbPromise) {
     dbPromise = openDB<SoleDeskDB>(DB_NAME, DB_VERSION, {
+      terminated() {
+        dbPromise = null;
+      },
+      blocking(_old, _next, event) {
+        (event.target as IDBDatabase).close();
+        dbPromise = null;
+      },
       upgrade(db) {
         if (!db.objectStoreNames.contains('snapshots')) {
           db.createObjectStore('snapshots');
@@ -77,13 +82,16 @@ function getDB(): Promise<IDBPDatabase<SoleDeskDB>> {
           }
         }
       },
+    }).catch((error) => {
+      dbPromise = null;
+      throw error;
     });
   }
   return dbPromise;
 }
 
 /**
- * Detects old v1 USD demo snapshots so returning browsers automatically upgrade to Sri Lanka LKR (Rs.).
+ * Identifies likely legacy demo data for diagnostics only. Migration preserves these records.
  * Never wipes v2 stores, completed setups, or empty stores that intentionally chose USD.
  */
 export function isLegacyUsdSeedSnapshot(raw: POSDatabaseSnapshot): boolean {
@@ -159,7 +167,7 @@ function backfillCounters(
 
 /** Upgrades older snapshots seamlessly so multi-store, IRD Tax Invoice, SSCL, counters & hashed PINs always exist */
 export function normalizeSnapshot(raw: POSDatabaseSnapshot): POSDatabaseSnapshot {
-  const isLegacyVersion = (raw.schemaVersion ?? 1) < CURRENT_SCHEMA_VERSION;
+  if ((raw.schemaVersion ?? 1) > CURRENT_SCHEMA_VERSION) throw new Error('Unsupported store version.');
   const settings = raw.settings;
   const stores =
     Array.isArray(settings.stores) && settings.stores.length > 0
@@ -234,7 +242,7 @@ export function normalizeSnapshot(raw: POSDatabaseSnapshot): POSDatabaseSnapshot
     productType: style.productType ?? 'FOOTWEAR',
   }));
 
-  const normalizedVariants = (Array.isArray(raw.variants) ? raw.variants : []).map((v, idx) => {
+  const normalizedVariants = (Array.isArray(raw.variants) ? raw.variants : []).map((v) => {
     const existingMap = v.branchStock && typeof v.branchStock === 'object' ? { ...v.branchStock } : null;
     if (existingMap) {
       stores.forEach((b) => {
@@ -250,23 +258,10 @@ export function normalizeSnapshot(raw: POSDatabaseSnapshot): POSDatabaseSnapshot
     }
 
     const branchStock: Record<string, number> = {};
-    if (isLegacyVersion) {
-      // One-time upgrade for legacy v1 single-store snapshots without branchStock
-      stores.forEach((b, bIdx) => {
-        if (b.id === activeStoreId || bIdx === 0) {
-          branchStock[b.id] = Math.max(0, v.stockQty);
-        } else if (bIdx === 1) {
-          branchStock[b.id] = Math.max(0, Math.round(v.stockQty * 0.6) + (idx % 3 === 0 ? 1 : 0));
-        } else {
-          branchStock[b.id] = Math.max(0, Math.round(v.stockQty * 0.45) + (idx % 2 === 0 ? 1 : 0));
-        }
-      });
-    } else {
-      // Schema v2+: never invent phantom stock in other branches
-      stores.forEach((b) => {
-        branchStock[b.id] = b.id === activeStoreId ? Math.max(0, v.stockQty) : 0;
-      });
-    }
+    // A legacy single-store quantity belongs only to the active branch.
+    stores.forEach((b) => {
+      branchStock[b.id] = b.id === activeStoreId ? Math.max(0, v.stockQty) : 0;
+    });
     return {
       ...v,
       branchStock,
@@ -302,186 +297,118 @@ export function normalizeSnapshot(raw: POSDatabaseSnapshot): POSDatabaseSnapshot
   };
 }
 
-async function readPerCollectionSnapshot(
-  db: IDBPDatabase<SoleDeskDB>,
-): Promise<POSDatabaseSnapshot | null> {
-  const settings = (await db.get('meta', 'settings')) as POSDatabaseSnapshot['settings'] | undefined;
-  if (!settings) return null;
-  const schemaVersion = (await db.get('meta', 'schemaVersion')) as number | undefined;
-  const counters = (await db.get('meta', 'counters')) as DocumentCounters | undefined;
+export interface StoredRegister {
+  snapshot: POSDatabaseSnapshot;
+  revision: number;
+}
 
-  const [
-    styles,
-    variants,
-    movements,
-    sales,
-    heldSales,
-    exchanges,
-    storeCredits,
-    customers,
-    suppliers,
-    purchaseOrders,
-    stockTransfers,
-    creditPayments,
-    shifts,
-    auditLogs,
-    syncOutbox,
-  ] = await Promise.all([
-    db.getAll('styles'),
-    db.getAll('variants'),
-    db.getAll('movements'),
-    db.getAll('sales'),
-    db.getAll('heldSales'),
-    db.getAll('exchanges'),
-    db.getAll('storeCredits'),
-    db.getAll('customers'),
-    db.getAll('suppliers'),
-    db.getAll('purchaseOrders'),
-    db.getAll('stockTransfers'),
-    db.getAll('creditPayments'),
-    db.getAll('shifts'),
-    db.getAll('auditLogs'),
-    db.getAll('syncOutbox'),
+export class RegisterChangedError extends Error {
+  constructor() {
+    super('The store changed in another window. Reopen the register and check invoices before retrying.');
+  }
+}
+
+function revisionOf(value: unknown): number {
+  if (value === undefined) return 0; // Pre-revision v3 database
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 ||
+      value === Number.MAX_SAFE_INTEGER) throw new Error('Invalid store revision.');
+  return value;
+}
+
+/** The revision check and all writes share the same transaction, including across tabs. */
+export async function commitSnapshot(
+  previous: StoredRegister | null,
+  snapshot: POSDatabaseSnapshot,
+): Promise<StoredRegister> {
+  const before = previous?.snapshot;
+  const dirty = COLLECTION_STORES.filter(name => !before || before[name] !== snapshot[name]);
+  const revision = (previous?.revision ?? 0) + 1;
+  const db = await getDB();
+  const tx = db.transaction(['meta', ...dirty], 'readwrite', { durability: 'strict' });
+  // Attach immediately: a failed request can also reject tx.done before the catch below.
+  const done = tx.done;
+  void done.catch(() => {});
+  try {
+    const meta = tx.objectStore('meta');
+    const storedRevision = revisionOf(await meta.get('revision'));
+    const hasSettings = (await meta.count('settings')) !== 0;
+    if (storedRevision !== (previous?.revision ?? 0) || hasSettings !== !!previous) {
+      throw new RegisterChangedError();
+    }
+
+    await meta.put(revision, 'revision');
+    await meta.put(snapshot.schemaVersion ?? CURRENT_SCHEMA_VERSION, 'schemaVersion');
+    if (before?.settings !== snapshot.settings) await meta.put(snapshot.settings, 'settings');
+    if (snapshot.counters) await meta.put(snapshot.counters, 'counters');
+    else await meta.delete('counters');
+
+    for (const name of dirty) {
+      const store = tx.objectStore(name);
+      const oldRows = new Map<string, { id: string }>();
+      for (const row of before?.[name] ?? []) oldRows.set(row.id, row);
+      const ids = new Set<string>();
+      for (const row of snapshot[name] ?? []) {
+        if (typeof row.id !== 'string' || !row.id.trim() || ids.has(row.id)) {
+          throw new Error('Missing or duplicate record ID in ' + name);
+        }
+        ids.add(row.id);
+        // Immutable snapshots let an ordinary sale append one invoice, even after years of sales.
+        if (oldRows.get(row.id) !== row) await store.put(row as never);
+        oldRows.delete(row.id);
+      }
+      for (const key of oldRows.keys()) await store.delete(key);
+    }
+    await done;
+    return { snapshot, revision };
+  } catch (error) {
+    // A synchronous error (e.g. DataCloneError) does not automatically abort prior requests.
+    try { tx.abort(); } catch { /* already aborted */ }
+    await done.catch(() => {});
+    throw error;
+  }
+}
+
+export async function loadLocalSnapshot(): Promise<StoredRegister> {
+  const db = await getDB();
+  const tx = db.transaction(['meta', 'snapshots', ...COLLECTION_STORES], 'readonly');
+  const meta = tx.objectStore('meta');
+  const [settings, version, counters, revision, metaCount, rows] = await Promise.all([
+    meta.get('settings'), meta.get('schemaVersion'), meta.get('counters'), meta.get('revision'),
+    meta.count(),
+    Promise.all(COLLECTION_STORES.map(async name =>
+      [name, await tx.objectStore(name).getAll()] as const)),
+    tx.done,
   ]);
 
-  return {
-    schemaVersion: schemaVersion ?? CURRENT_SCHEMA_VERSION,
-    counters,
-    settings,
-    styles,
-    variants,
-    movements,
-    sales,
-    heldSales,
-    exchanges,
-    storeCredits,
-    customers,
-    suppliers,
-    purchaseOrders,
-    stockTransfers,
-    creditPayments,
-    shifts,
-    auditLogs,
-    syncOutbox,
-  };
-}
-
-function getCollectionArray(
-  snapshot: POSDatabaseSnapshot,
-  name: CollectionStoreName,
-): Array<{ id: string }> {
-  const arr = snapshot[name];
-  return Array.isArray(arr) ? arr : [];
-}
-
-/** Writes only collections whose array/object reference changed, inside one atomic IndexedDB transaction. */
-export async function saveLocalSnapshotDiff(
-  prev: POSDatabaseSnapshot | null,
-  next: POSDatabaseSnapshot,
-): Promise<SaveSnapshotResult> {
-  try {
-    const db = await getDB();
-    const metaDirty =
-      !prev ||
-      prev.settings !== next.settings ||
-      prev.counters !== next.counters ||
-      prev.schemaVersion !== next.schemaVersion;
-
-    const dirtyStores: CollectionStoreName[] = [];
-    for (const name of COLLECTION_STORES) {
-      if (!prev || prev[name] !== next[name]) {
-        dirtyStores.push(name);
-      }
+  if (!settings) {
+    // Missing metadata must never turn a populated store into a new demo installation.
+    if (metaCount || rows.some(([, records]) => records.length)) {
+      throw new Error('Store metadata missing.');
     }
-
-    if (!metaDirty && dirtyStores.length === 0) {
-      return { ok: true };
+    const legacy = await db.get('snapshots', SNAPSHOT_KEY);
+    if (legacy === undefined && await db.count('snapshots')) throw new Error('Unknown snapshot.');
+    if (legacy !== undefined && (!legacy?.settings || !Array.isArray(legacy.styles) ||
+        !Array.isArray(legacy.variants) || !Array.isArray(legacy.sales))) {
+      throw new Error('Incomplete previous store.');
     }
-
-    const txStoreNames: Array<'meta' | CollectionStoreName> = metaDirty
-      ? ['meta', ...dirtyStores]
-      : dirtyStores;
-    const tx = db.transaction(txStoreNames, 'readwrite');
-
-    if (metaDirty) {
-      const metaStore = tx.objectStore('meta');
-      await metaStore.put(next.schemaVersion ?? CURRENT_SCHEMA_VERSION, 'schemaVersion');
-      await metaStore.put(next.settings, 'settings');
-      if (next.counters) {
-        await metaStore.put(next.counters, 'counters');
-      }
-    }
-
-    for (const name of dirtyStores) {
-      const store = tx.objectStore(name);
-      await store.clear();
-      const rows = getCollectionArray(next, name);
-      for (const row of rows) {
-        await store.put(row as never);
-      }
-    }
-
-    await tx.done;
-    return { ok: true };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error('Failed to persist snapshot locally:', err);
-    return { ok: false, error: message };
+    // Keep the original legacy blob and migrate even USD stores without replacing their records.
+    return commitSnapshot(null, legacy ? normalizeSnapshot(legacy) : createSeedDatabase());
   }
-}
 
-export async function loadLocalSnapshot(): Promise<POSDatabaseSnapshot> {
-  try {
-    const db = await getDB();
-    // Primary path: v3 per-collection stores
-    const v3Snapshot = await readPerCollectionSnapshot(db);
-    if (v3Snapshot && v3Snapshot.settings) {
-      const normalized = normalizeSnapshot(v3Snapshot);
-      // Sort descending where UI expects newest first
-      normalized.sales.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-      normalized.movements.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-      normalized.auditLogs.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-      normalized.exchanges.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-      normalized.shifts.sort((a, b) => Date.parse(b.openedAt) - Date.parse(a.openedAt));
-      normalized.syncOutbox.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-      return normalized;
-    }
-
-    // Legacy migration path: v2 single-blob snapshot
-    const existing = await db.get('snapshots', SNAPSHOT_KEY);
-    if (existing && existing.styles && existing.variants && existing.settings) {
-      const next = isLegacyUsdSeedSnapshot(existing)
-        ? createSeedDatabase()
-        : normalizeSnapshot(existing);
-      await saveLocalSnapshotDiff(null, next);
-      return next;
-    }
-
-    const seed = createSeedDatabase();
-    await saveLocalSnapshotDiff(null, seed);
-    return seed;
-  } catch (err) {
-    console.error('Failed to open local IndexedDB:', err);
-    return createSeedDatabase();
+  const raw = {
+    ...Object.fromEntries(rows), settings, counters, schemaVersion: version ?? CURRENT_SCHEMA_VERSION,
+  } as POSDatabaseSnapshot;
+  if (!raw.settings.operators?.length || !raw.settings.stores?.length) {
+    throw new Error('Incomplete register settings.');
   }
-}
-
-export interface SaveSnapshotResult {
-  ok: boolean;
-  error?: string;
-}
-
-export async function saveLocalSnapshot(snapshot: POSDatabaseSnapshot): Promise<SaveSnapshotResult> {
-  return saveLocalSnapshotDiff(null, snapshot);
-}
-
-export async function resetLocalSnapshot(): Promise<POSDatabaseSnapshot> {
-  const seed = createSeedDatabase();
-  const res = await saveLocalSnapshot(seed);
-  if (!res.ok) {
-    throw new Error(res.error || 'Could not reset local database.');
-  }
-  return seed;
+  const snapshot = normalizeSnapshot(raw);
+  snapshot.sales.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  snapshot.movements.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  snapshot.auditLogs.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  snapshot.exchanges.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  snapshot.shifts.sort((a, b) => Date.parse(b.openedAt) - Date.parse(a.openedAt));
+  snapshot.syncOutbox.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  return { snapshot, revision: revisionOf(revision) };
 }
 
 export function exportSnapshotJson(snapshot: POSDatabaseSnapshot): string {
@@ -518,11 +445,17 @@ export function parseImportedSnapshot(rawJson: string): POSDatabaseSnapshot {
   ) {
     throw new Error('Invalid SoleDesk backup file structure.');
   }
-  const hasInvalidVariant = candidate.variants.some(
-    (v) => !v || typeof v !== 'object' || typeof (v as { id?: unknown }).id !== 'string',
-  );
-  if (hasInvalidVariant) {
-    throw new Error('Backup contains malformed variant records.');
+  for (const name of COLLECTION_STORES) {
+    const rows = candidate[name];
+    if ((name === 'creditPayments' || name === 'stockTransfers') && rows === undefined) continue;
+    if (!Array.isArray(rows)) throw new Error('Backup is missing the ' + name + ' collection.');
+    const ids = new Set<string>();
+    for (const row of rows) {
+      if (!row || typeof row.id !== 'string' || !row.id.trim() || ids.has(row.id)) {
+        throw new Error('Backup contains missing or duplicate IDs in ' + name);
+      }
+      ids.add(row.id);
+    }
   }
   return normalizeSnapshot(candidate as unknown as POSDatabaseSnapshot);
 }

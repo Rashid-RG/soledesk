@@ -92,9 +92,9 @@ export const ExchangesPage: React.FC = () => {
   const replacementTotal = replacements.reduce((s, l) => s + l.unitPriceCents * l.qty, 0);
   const settlement = calculateExchangeSettlement(returnTotal, replacementTotal);
 
-  const handleCompleteExchange = () => {
+  const handleCompleteExchange = async () => {
     if (!selectedSale || returnedLines.length === 0) return;
-    processExchange({
+    const saved = await processExchange({
       originalSaleId: selectedSale.id,
       returnedLines,
       replacementLines: replacements,
@@ -102,15 +102,16 @@ export const ExchangesPage: React.FC = () => {
       issueStoreCredit: issueCredit && settlement.direction === 'CREDIT_OR_REFUND',
       note,
     });
+    if (!saved) return;
     setReturnSelection({});
     setReplacements([]);
     setNote('');
   };
 
-  const handleVoidSale = () => {
+  const handleVoidSale = async () => {
     if (!selectedSale) return;
     if (activeOperator.role !== 'manager' && !verifyManagerPin(voidPin)) return;
-    voidSale(selectedSale.id, note || 'Customer cancelled');
+    if (!await voidSale(selectedSale.id, note || 'Customer cancelled')) return;
     setShowVoidBox(false);
     setVoidPin('');
   };

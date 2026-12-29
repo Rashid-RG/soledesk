@@ -43,12 +43,10 @@ import {
   pruneSyncOutbox,
 } from '../domain/posMath';
 import { hashPin, verifyOperatorPin } from '../domain/pinCrypto';
-import {
-  loadLocalSnapshot,
-  resetLocalSnapshot,
-  saveLocalSnapshot,
-  saveLocalSnapshotDiff,
-} from '../storage/idbStore';
+import type { StoredRegister } from '../storage/idbStore';
+import { RegisterWriter, type Change, type WriteState } from '../storage/registerWriter';
+import { RegisterGate, StorageNotice } from './RegisterGate';
+import { validateCheckout } from '../domain/checkout';
 import { createSeedDatabase } from '../data/seedData';
 import {
   auth,
@@ -91,7 +89,7 @@ interface ProcessExchangeInput {
 }
 
 interface POSContextValue {
-  loaded: boolean;
+  writing: boolean;
   db: POSDatabaseSnapshot;
   isOnline: boolean;
   activeOperator: OperatorAccount;
@@ -117,14 +115,14 @@ interface POSContextValue {
   removeFromCart: (variantId: string) => void;
   setItemDiscount: (variantId: string, disc: DiscountSpec | null) => void;
   clearCart: () => void;
-  holdCurrentSale: (label?: string) => void;
+  holdCurrentSale: (label?: string) => Promise<void>;
   resumeHeldSale: (heldId: string) => void;
   deleteHeldSale: (heldId: string) => void;
 
   // Transactions
-  completeSale: (input: CompleteSaleInput) => Sale;
-  voidSale: (saleId: string, reason: string) => void;
-  processExchange: (input: ProcessExchangeInput) => ExchangeRecord;
+  completeSale: (input: CompleteSaleInput) => Promise<Sale>;
+  voidSale: (saleId: string, reason: string) => Promise<boolean>;
+  processExchange: (input: ProcessExchangeInput) => Promise<ExchangeRecord | null>;
 
   // Catalog & Inventory
   upsertStyle: (style: ShoeStyle, variantsToUpsert: ShoeVariant[]) => void;
@@ -146,9 +144,9 @@ interface POSContextValue {
   isLocked: boolean;
   lockCounter: () => void;
   unlockWithOperator: (operator: OperatorAccount) => void;
-  openShift: (openingFloatCents: number) => void;
-  addCashAdjustment: (type: 'CASH_IN' | 'CASH_OUT', amountCents: number, reason: string) => void;
-  closeShift: (closingCountedCents: number, denominations: Record<string, number>) => ShiftSession | null;
+  openShift: (openingFloatCents: number) => Promise<void>;
+  addCashAdjustment: (type: 'CASH_IN' | 'CASH_OUT', amountCents: number, reason: string) => Promise<boolean>;
+  closeShift: (closingCountedCents: number, denominations: Record<string, number>) => Promise<ShiftSession | null>;
   switchOperator: (operatorId: string) => void;
   upsertOperator: (operator: OperatorAccount) => void;
   deleteOperator: (operatorId: string) => void;
@@ -176,7 +174,7 @@ interface POSContextValue {
     method: Exclude<TenderMethod, 'CREDIT' | 'STORE_CREDIT'>;
     reference?: string;
     note?: string;
-  }) => CreditPayment | null;
+  }) => Promise<CreditPayment | null>;
 
   // Cloud Sync
   cloudUser: User | null;
@@ -221,11 +219,19 @@ function adjustVariantBranchStock(
 }
 
 export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [loaded, setLoaded] = useState(false);
-  const [isLocked, setIsLocked] = useState(false);
-  const [db, setDb] = useState<POSDatabaseSnapshot>(() => createSeedDatabase());
+  return <RegisterGate>{store => <OpenRegister initial={store}>{children}</OpenRegister>}</RegisterGate>;
+};
+
+function OpenRegister({ initial, children }: { initial: StoredRegister; children: React.ReactNode }) {
+  const [isLocked, setIsLocked] = useState(initial.snapshot.settings.requirePinLogin === true);
+  const [db, setDb] = useState(initial.snapshot);
   const dbRef = useRef(db);
-  dbRef.current = db;
+  const [writeState, setWriteState] = useState<WriteState>('ready');
+  const [writer] = useState(() => new RegisterWriter(initial, snapshot => {
+    dbRef.current = snapshot;
+    setDb(snapshot);
+  }, setWriteState));
+  const writing = writeState !== 'ready';
 
   const isOnline = useOnlineStatus();
 
@@ -257,82 +263,26 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Load IndexedDB snapshot on boot
   useEffect(() => {
-    let active = true;
-    loadLocalSnapshot().then((snapshot) => {
-      if (!active) return;
-      setDb(snapshot);
-      setIsLocked(snapshot.settings.requirePinLogin === true);
-      setLoaded(true);
-    });
-    return () => {
-      active = false;
+    const warnIfSaving = (event: BeforeUnloadEvent) => {
+      if (!writer.unsaved) return;
+      event.preventDefault();
+      event.returnValue = true;
     };
-  }, []);
+    window.addEventListener('beforeunload', warnIfSaving);
+    return () => window.removeEventListener('beforeunload', warnIfSaving);
+  }, [writer]);
 
-  // Persist only dirty IndexedDB collections with short debounce + error surfacing
-  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastPersistedDbRef = useRef<POSDatabaseSnapshot | null>(null);
-  const persistWarnedRef = useRef(false);
-
-  const flushSnapshotNow = useCallback(async (snapshot?: POSDatabaseSnapshot) => {
-    if (persistTimerRef.current) {
-      clearTimeout(persistTimerRef.current);
-      persistTimerRef.current = null;
+  const updateDb = useCallback((change: Change) => writer.update(change), [writer]);
+  const commitDb = useCallback(async (change: Change) => {
+    try {
+      await writer.transact(change);
+      return true;
+    } catch {
+      pushToast('Change not saved. Check local storage and try again.', 'error');
+      return false;
     }
-    const target = snapshot ?? dbRef.current;
-    const prev = lastPersistedDbRef.current;
-    const res = await saveLocalSnapshotDiff(prev, target);
-    if (!res.ok) {
-      if (!persistWarnedRef.current) {
-        persistWarnedRef.current = true;
-        pushToast(`Storage save warning: ${res.error || 'Could not write to local database.'}`, 'error');
-      }
-    } else {
-      lastPersistedDbRef.current = target;
-      persistWarnedRef.current = false;
-    }
-    return res;
-  }, [pushToast]);
-
-  useEffect(() => {
-    if (!loaded) return;
-    if (!lastPersistedDbRef.current) {
-      lastPersistedDbRef.current = db;
-      return;
-    }
-    if (persistTimerRef.current) {
-      clearTimeout(persistTimerRef.current);
-    }
-    persistTimerRef.current = setTimeout(() => {
-      persistTimerRef.current = null;
-      void flushSnapshotNow(dbRef.current);
-    }, 180);
-    return () => {
-      if (persistTimerRef.current) {
-        clearTimeout(persistTimerRef.current);
-        persistTimerRef.current = null;
-      }
-    };
-  }, [db, loaded, flushSnapshotNow]);
-
-  useEffect(() => {
-    if (!loaded) return;
-    const handleUnload = () => {
-      if (persistTimerRef.current) {
-        clearTimeout(persistTimerRef.current);
-        persistTimerRef.current = null;
-        void saveLocalSnapshotDiff(lastPersistedDbRef.current, dbRef.current);
-      }
-    };
-    window.addEventListener('pagehide', handleUnload);
-    window.addEventListener('beforeunload', handleUnload);
-    return () => {
-      window.removeEventListener('pagehide', handleUnload);
-      window.removeEventListener('beforeunload', handleUnload);
-    };
-  }, [loaded]);
+  }, [writer, pushToast]);
 
   // Firebase Auth listener & startup connection check
   useEffect(() => {
@@ -342,10 +292,6 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAuthReady(true);
     });
     return unsub;
-  }, []);
-
-  const updateDb = useCallback((updater: (prev: POSDatabaseSnapshot) => POSDatabaseSnapshot) => {
-    setDb((prev) => updater(prev));
   }, []);
 
   const activeOperator = useMemo(
@@ -434,7 +380,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createdAt: new Date().toISOString(),
       },
       ...list,
-    ].slice(0, 250);
+    ];
   };
 
   // Cart Actions
@@ -523,7 +469,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const holdCurrentSale = useCallback(
-    (label?: string) => {
+    async (label?: string) => {
       if (cart.length === 0) return;
       const cust = selectedCustomerId
         ? dbRef.current.customers.find((c) => c.id === selectedCustomerId)
@@ -538,11 +484,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         note: cartNote,
         createdAt: new Date().toISOString(),
       };
-      updateDb((prev) => ({ ...prev, heldSales: [held, ...prev.heldSales] }));
+      if (!await commitDb((prev) => ({ ...prev, heldSales: [held, ...prev.heldSales] }))) return;
       clearCart();
       pushToast(`Parked "${held.label}"`, 'info');
     },
-    [cart, cartDiscount, selectedCustomerId, loyaltyPointsToRedeem, cartNote, updateDb, clearCart, pushToast],
+    [cart, cartDiscount, selectedCustomerId, loyaltyPointsToRedeem, cartNote, commitDb, clearCart, pushToast],
   );
 
   const resumeHeldSale = useCallback(
@@ -575,7 +521,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Complete Sale (atomic local ledger update + monotonic counter + outbox enqueue)
   const completeSale = useCallback(
-    ({ tenders, note }: CompleteSaleInput): Sale => {
+    async ({ tenders, note }: CompleteSaleInput): Promise<Sale> => {
       if (cart.length === 0) {
         throw new Error('Cannot complete a sale with an empty cart.');
       }
@@ -586,12 +532,22 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         cartDiscount,
         loyaltyPointsToRedeem,
       );
+      if (isLocked || snapshot.settings.activeStoreId !== activeStore.id ||
+          snapshot.settings.activeOperatorId !== activeOperator.id) {
+        throw new Error('Check the active register and operator.');
+      }
+      validateCheckout(snapshot, cart, tenders, totals.grandTotalCents, selectedCustomerId,
+        loyaltyPointsToRedeem, totals.loyaltyDiscountCents);
       const now = new Date().toISOString();
       const prevReceiptSeq =
         snapshot.counters?.receiptSeqByStore?.[activeStore.id] ??
         snapshot.sales.filter((s) => !s.storeId || s.storeId === activeStore.id).length;
       const nextReceiptSeq = prevReceiptSeq + 1;
       const receiptNo = generateReceiptNumber(nextReceiptSeq, new Date(), activeStore.receiptPrefix);
+      if (!Number.isSafeInteger(nextReceiptSeq) || nextReceiptSeq < 1 ||
+          snapshot.sales.some(s => s.receiptNo === receiptNo)) {
+        throw new Error('Receipt number conflict. Check existing invoices before continuing.');
+      }
       const customer = selectedCustomerId
         ? snapshot.customers.find((c) => c.id === selectedCustomerId)
         : undefined;
@@ -655,7 +611,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createdAt: now,
       };
 
-      updateDb((prev) => {
+      const saved = await commitDb((prev) => {
         // Deduct variant stock for active branch + write ledger entries
         const qtyMap = new Map(cart.map((c) => [c.variantId, c.qty]));
         const variants = prev.variants.map((v) => {
@@ -764,6 +720,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       });
 
+      if (!saved) throw new Error('Sale not saved. Keep this window open. Retry saving without taking payment again.');
       clearCart();
       pushToast(`Completed ${receiptNo}`, 'ok');
       return sale;
@@ -777,19 +734,20 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeStore,
       activeShift,
       cartNote,
-      updateDb,
+      isLocked,
+      commitDb,
       clearCart,
       pushToast,
     ],
   );
 
   const voidSale = useCallback(
-    (saleId: string, reason: string) => {
+    async (saleId: string, reason: string) => {
       const target = dbRef.current.sales.find((s) => s.id === saleId);
-      if (!target || target.status === 'VOIDED') return;
+      if (!target || target.status === 'VOIDED') return false;
       const now = new Date().toISOString();
 
-      updateDb((prev) => {
+      const saved = await commitDb((prev) => {
         const sales = prev.sales.map((s) =>
           s.id === saleId ? { ...s, status: 'VOIDED' as const, syncStatus: 'PENDING' as const } : s,
         );
@@ -873,19 +831,47 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ),
         };
       });
+      if (!saved) return false;
       pushToast(`Voided ${target.receiptNo}`, 'warn');
+      return true;
     },
-    [activeOperator, updateDb, pushToast],
+    [activeOperator, commitDb, pushToast],
   );
 
   // Process Exchange / Size Swap / Return & Store Credit
   const processExchange = useCallback(
-    (input: ProcessExchangeInput): ExchangeRecord => {
+    async (input: ProcessExchangeInput): Promise<ExchangeRecord | null> => {
       const snapshot = dbRef.current;
       const sale = snapshot.sales.find((s) => s.id === input.originalSaleId);
-      if (!sale) throw new Error('Original receipt not found.');
+      if (!sale || sale.status === 'VOIDED' || !input.returnedLines.length) {
+        pushToast('Select a valid receipt and return items.', 'error');
+        return null;
+      }
 
       const now = new Date().toISOString();
+      const returns = new Map<string, number>();
+      for (const line of input.returnedLines) {
+        const original = sale.items.find(item => item.variantId === line.variantId);
+        const count = (returns.get(line.variantId) ?? 0) + line.qty;
+        if (!original || !Number.isSafeInteger(line.qty) || line.qty <= 0 ||
+            count > original.qty - original.returnedQty) {
+          pushToast('Check the remaining return quantity on this receipt.', 'error');
+          return null;
+        }
+        returns.set(line.variantId, count);
+      }
+      const replacements = new Map<string, number>();
+      for (const line of input.replacementLines) {
+        const item = snapshot.variants.find(v => v.id === line.variantId);
+        const count = (replacements.get(line.variantId) ?? 0) + line.qty;
+        if (!item || !Number.isSafeInteger(line.qty) || line.qty <= 0 ||
+            count > (item.branchStock?.[activeStore.id] ?? item.stockQty)) {
+          pushToast('Check available stock for the replacement items.', 'error');
+          return null;
+        }
+        replacements.set(line.variantId, count);
+      }
+
       const returnTotalCents = input.returnedLines.reduce(
         (sum, l) => sum + l.refundUnitCents * l.qty,
         0,
@@ -942,9 +928,8 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createdAt: now,
       };
 
-      updateDb((prev) => {
+      const saved = await commitDb((prev) => {
         const retMap = new Map<string, number>();
-        const repMap = new Map<string, number>();
         const newMovements: StockMovement[] = [];
 
         input.returnedLines.forEach((l) => {
@@ -968,7 +953,6 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         input.replacementLines.forEach((l) => {
           const variant = prev.variants.find((v) => v.id === l.variantId);
-          repMap.set(l.variantId, (repMap.get(l.variantId) ?? 0) + l.qty);
           newMovements.push({
             id: makeId('mov'),
             variantId: l.variantId,
@@ -985,20 +969,15 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const variants = prev.variants.map((v) => {
           const add = retMap.get(v.id) ?? 0;
-          const sub = repMap.get(v.id) ?? 0;
+          const sub = replacements.get(v.id) ?? 0;
           if (!add && !sub) return v;
           return adjustVariantBranchStock(v, exchangeStoreId, add - sub, prev.settings.activeStoreId, now);
-        });
-
-        const returnedCounts = new Map<string, number>();
-        input.returnedLines.forEach((l) => {
-          returnedCounts.set(l.variantId, (returnedCounts.get(l.variantId) ?? 0) + l.qty);
         });
 
         const sales = prev.sales.map((s) => {
           if (s.id !== sale.id) return s;
           const items = s.items.map((it) => {
-            const addedRet = returnedCounts.get(it.variantId) ?? 0;
+            const addedRet = returns.get(it.variantId) ?? 0;
             return addedRet
               ? { ...it, returnedQty: Math.min(it.qty, it.returnedQty + addedRet) }
               : it;
@@ -1038,6 +1017,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       });
 
+      if (!saved) return null;
       pushToast(
         creditNote
           ? `Processed ${exchangeNo} · Credit ${creditNote.code}`
@@ -1046,7 +1026,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       return record;
     },
-    [activeOperator, activeStore.id, updateDb, pushToast],
+    [activeOperator, activeStore.id, commitDb, pushToast],
   );
 
   // Inventory & Style CRUD
@@ -1433,7 +1413,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Shifts
   const openShift = useCallback(
-    (openingFloatCents: number) => {
+    async (openingFloatCents: number) => {
       if (activeShift) return;
       const now = new Date().toISOString();
       const shift: ShiftSession = {
@@ -1447,7 +1427,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         adjustments: [],
         openedAt: now,
       };
-      updateDb((prev) => ({
+      const saved = await commitDb((prev) => ({
         ...prev,
         shifts: [shift, ...prev.shifts],
         auditLogs: appendAudit(
@@ -1458,16 +1438,17 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           shift.id,
         ),
       }));
+      if (!saved) return;
       pushToast(`Opened shift at ${activeStore.name}`, 'ok');
     },
-    [activeShift, activeOperator, activeStore, updateDb, pushToast],
+    [activeShift, activeOperator, activeStore, commitDb, pushToast],
   );
 
   const addCashAdjustment = useCallback(
-    (type: 'CASH_IN' | 'CASH_OUT', amountCents: number, reason: string) => {
-      if (!activeShift || amountCents <= 0) return;
+    async (type: 'CASH_IN' | 'CASH_OUT', amountCents: number, reason: string) => {
+      if (!activeShift || amountCents <= 0) return false;
       const now = new Date().toISOString();
-      updateDb((prev) => ({
+      const saved = await commitDb((prev) => ({
         ...prev,
         shifts: prev.shifts.map((s) =>
           s.id === activeShift.id
@@ -1495,13 +1476,15 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           activeShift.id,
         ),
       }));
+      if (!saved) return false;
       pushToast(`Recorded ${type === 'CASH_IN' ? 'cash in' : 'cash drop'}`, 'ok');
+      return true;
     },
-    [activeShift, activeOperator, updateDb, pushToast],
+    [activeShift, activeOperator, commitDb, pushToast],
   );
 
   const closeShift = useCallback(
-    (closingCountedCents: number, denominations: Record<string, number>): ShiftSession | null => {
+    async (closingCountedCents: number, denominations: Record<string, number>): Promise<ShiftSession | null> => {
       if (!activeShift) return null;
       const salesInShift = dbRef.current.sales.filter((s) => s.shiftId === activeShift.id);
       const creditPaymentsInShift = (dbRef.current.creditPayments ?? []).filter(
@@ -1523,7 +1506,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         denominations,
         closedAt: now,
       };
-      updateDb((prev) => ({
+      const saved = await commitDb((prev) => ({
         ...prev,
         shifts: prev.shifts.map((s) => (s.id === activeShift.id ? closed : s)),
         auditLogs: appendAudit(
@@ -1534,10 +1517,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           closed.id,
         ),
       }));
+      if (!saved) return null;
       pushToast('Shift closed & Z-report ready', 'ok');
       return closed;
     },
-    [activeShift, activeOperator, updateDb, pushToast],
+    [activeShift, activeOperator, commitDb, pushToast],
   );
 
   const switchOperator = useCallback(
@@ -1853,15 +1837,19 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const recordCreditPayment = useCallback(
-    (input: {
+    async (input: {
       customerId: string;
       amountCents: number;
       method: Exclude<TenderMethod, 'CREDIT' | 'STORE_CREDIT'>;
       reference?: string;
       note?: string;
-    }): CreditPayment | null => {
+    }): Promise<CreditPayment | null> => {
       const cust = dbRef.current.customers.find((c) => c.id === input.customerId);
-      if (!cust || input.amountCents <= 0) return null;
+      if (!cust || !Number.isSafeInteger(input.amountCents) || input.amountCents <= 0 ||
+          input.amountCents > (cust.creditBalanceCents ?? 0)) {
+        pushToast('Check the payment against the outstanding balance.', 'error');
+        return null;
+      }
       const now = new Date().toISOString();
       const payment: CreditPayment = {
         id: makeId('cpay'),
@@ -1876,7 +1864,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         shiftId: activeShift?.id ?? null,
         createdAt: now,
       };
-      updateDb((prev) => ({
+      const saved = await commitDb((prev) => ({
         ...prev,
         customers: prev.customers.map((c) =>
           c.id === cust.id
@@ -1900,10 +1888,11 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           payment.id,
         ),
       }));
+      if (!saved) return null;
       pushToast(`Recorded ${formatMoney(input.amountCents, dbRef.current.settings.currencySymbol)} from ${cust.name}`, 'ok');
       return payment;
     },
-    [activeOperator, activeStore.id, activeShift, updateDb, pushToast],
+    [activeOperator, activeStore.id, activeShift, commitDb, pushToast],
   );
 
   const switchStore = useCallback(
@@ -2029,24 +2018,22 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [updateDb, pushToast]);
 
   const resetDemoData = useCallback(async () => {
-    const fresh = await resetLocalSnapshot();
-    setDb(fresh);
+    if (!window.confirm('Replace all local records with starter data? This removes sales and stock history.')) return;
+    if (!await commitDb(() => createSeedDatabase())) return;
     clearCart();
+    setIsLocked(true);
     pushToast('Store reset to starter catalog', 'info');
-  }, [clearCart, pushToast]);
+  }, [commitDb, clearCart, pushToast]);
 
   const importBackupSnapshot = useCallback(
     async (snapshot: POSDatabaseSnapshot) => {
-      const res = await saveLocalSnapshot(snapshot);
-      if (!res.ok) {
-        pushToast(`Restore failed: ${res.error || 'Could not write backup to local storage.'}`, 'error');
-        return;
-      }
-      setDb(snapshot);
+      if (!window.confirm(`Replace this register with the backup for ${snapshot.settings.storeName} (${snapshot.sales.length} invoices)? Local changes will be lost.`)) return;
+      if (!await commitDb(() => snapshot)) return;
       clearCart();
+      setIsLocked(snapshot.settings.requirePinLogin === true);
       pushToast('Backup restored locally', 'ok');
     },
-    [clearCart, pushToast],
+    [commitDb, clearCart, pushToast],
   );
 
   // Cloud Sync Engine
@@ -2349,13 +2336,7 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       const { merged, appliedCount } = mergeCloudEntitiesIntoSnapshot(dbRef.current, envelopes);
-      const saved = await saveLocalSnapshot(merged);
-      if (!saved.ok) {
-        pushToast(`Merged locally failed to save: ${saved.error || 'Storage error'}`, 'error');
-        return;
-      }
-      lastPersistedDbRef.current = merged;
-      setDb(merged);
+      if (!await commitDb(() => merged)) return;
       setLastSyncedAt(new Date().toISOString());
       pushToast(`Pulled & merged ${appliedCount} cloud record(s)`, 'ok');
     } catch (err) {
@@ -2363,20 +2344,20 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } finally {
       setIsSyncing(false);
     }
-  }, [cloudUser, isOnline, isSyncing, pushToast]);
+  }, [cloudUser, isOnline, isSyncing, pushToast, commitDb]);
 
   // Automatically drain outbox when returning online while signed in
   useEffect(() => {
-    if (isOnline && cloudUser && pendingSyncCount > 0 && !isSyncing) {
+    if (!writing && isOnline && cloudUser && pendingSyncCount > 0 && !isSyncing) {
       const timer = setTimeout(() => {
         drainSyncOutbox();
       }, 1500);
       return () => clearTimeout(timer);
     }
-  }, [isOnline, cloudUser, pendingSyncCount, isSyncing, drainSyncOutbox]);
+  }, [writing, isOnline, cloudUser, pendingSyncCount, isSyncing, drainSyncOutbox]);
 
   const value: POSContextValue = {
-    loaded,
+    writing,
     db,
     isOnline,
     activeOperator,
@@ -2454,8 +2435,23 @@ export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     dismissToast,
   };
 
-  return <POSContext.Provider value={value}>{children}</POSContext.Provider>;
-};
+  return (
+    <POSContext.Provider value={value}>
+      <div inert={writing} className="contents">{children}</div>
+      {writeState === 'saving' && (
+        <div role="status" className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/20">
+          <span className="rounded-lg bg-white p-4 shadow">Saving to this register…</span>
+        </div>
+      )}
+      {writeState === 'retry' && <StorageNotice title="Changes are waiting to be saved"
+        message="Keep this window open. Check available space and retry. Billing will resume once your changes are saved."
+        retry={() => writer.retry()} />}
+      {writeState === 'stale' && <StorageNotice title="Store changed in another window"
+        message="This window stopped writing. Reopen the register and check existing invoices before taking payment."
+        retry={() => window.location.reload()} />}
+    </POSContext.Provider>
+  );
+}
 
 export function usePOS(): POSContextValue {
   const ctx = useContext(POSContext);

@@ -114,11 +114,11 @@ export const ReportsPage: React.FC = () => {
     return computeExpectedShiftCash(activeShift, shiftSales);
   }, [activeShift, db.sales]);
 
-  const handleCashAdj = (e: React.FormEvent) => {
+  const handleCashAdj = async (e: React.FormEvent) => {
     e.preventDefault();
     const cents = parseMoneyToCents(adjAmount);
     if (cents <= 0 || !adjReason.trim()) return;
-    addCashAdjustment(adjType, cents, adjReason.trim());
+    if (!await addCashAdjustment(adjType, cents, adjReason.trim())) return;
     setAdjAmount('');
     setAdjReason('');
   };
@@ -132,7 +132,7 @@ export const ReportsPage: React.FC = () => {
     [denomCounts],
   );
 
-  const handleCloseShift = (e: React.FormEvent) => {
+  const handleCloseShift = async (e: React.FormEvent) => {
     e.preventDefault();
     const counted = showDenomCounter ? denomTotalCents : parseMoneyToCents(closingCount);
     const savedDenoms: Record<string, number> = {};
@@ -141,7 +141,7 @@ export const ReportsPage: React.FC = () => {
         if ((denomCounts[d.key] ?? 0) > 0) savedDenoms[d.key] = denomCounts[d.key];
       });
     }
-    closeShift(counted, savedDenoms);
+    if (!await closeShift(counted, savedDenoms)) return;
     setClosingCount('');
     setDenomCounts({});
   };

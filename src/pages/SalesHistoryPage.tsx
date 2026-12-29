@@ -63,11 +63,11 @@ export const SalesHistoryPage: React.FC = () => {
   const totalTaxCents = activeSales.reduce((sum, s) => sum + s.taxCents, 0);
   const voidedCount = filtered.filter((s) => s.status === 'VOIDED').length;
 
-  const handleConfirmVoid = (e: React.FormEvent) => {
+  const handleConfirmVoid = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!voidingSale || !voidReason.trim()) return;
     if (activeOperator.role === 'manager') {
-      voidSale(voidingSale.id, voidReason.trim());
+      if (!await voidSale(voidingSale.id, voidReason.trim())) return;
       setVoidingSale(null);
       setVoidReason('');
     } else {
@@ -383,8 +383,8 @@ export const SalesHistoryPage: React.FC = () => {
           title="Approve Invoice Void"
           description={`Enter a manager PIN to void ${pendingPinVoid.sale.receiptNo} (${formatMoney(pendingPinVoid.sale.grandTotalCents, sym)}).`}
           verifyPin={verifyManagerPin}
-          onApproved={() => {
-            voidSale(pendingPinVoid.sale.id, pendingPinVoid.reason);
+          onApproved={async () => {
+            if (!await voidSale(pendingPinVoid.sale.id, pendingPinVoid.reason)) return;
             setPendingPinVoid(null);
             setVoidReason('');
           }}
