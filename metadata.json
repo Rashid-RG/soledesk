@@ -1,0 +1,6 @@
+{
+  "name": "SoleDesk",
+  "description": "Offline-first footwear retail point-of-sale for Windows counters with size/width matrix inventory, fast exchanges, store credit, barcode box labels, split payments, customer loyalty, WhatsApp receipts, and supplier purchase orders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

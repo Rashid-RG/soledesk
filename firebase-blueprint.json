@@ -1,0 +1,85 @@
+{
+  "entities": {
+    "StoreProfile": {
+      "title": "StoreProfile",
+      "description": "Store identity and POS configuration owned by a verified Google account.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeName": { "type": "string", "maxLength": 120 },
+        "currencyCode": { "type": "string", "maxLength": 8 },
+        "taxMode": { "type": "string", "enum": ["exclusive", "inclusive"] },
+        "primarySizeScale": { "type": "string", "enum": ["EU", "US_M", "US_W", "UK"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "storeName", "currencyCode", "taxMode", "primarySizeScale", "updatedAt"]
+    },
+    "SyncRecord": {
+      "title": "SyncRecord",
+      "description": "Compact cloud-synced POS mutation envelope keyed by deterministic clientMutationId.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "collectionName": { "type": "string", "maxLength": 40, "pattern": "^[a-zA-Z0-9_]+$" },
+        "docId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "operation": { "type": "string", "enum": ["SET", "UPDATE", "DELETE"] },
+        "summary": { "type": "string", "maxLength": 240 },
+        "amountCents": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "collectionName", "docId", "operation", "summary", "createdAt", "updatedAt"]
+    },
+    "SaleRecord": {
+      "title": "SaleRecord",
+      "description": "Compact completed sale receipt record synced for multi-device backup.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiptNo": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["COMPLETED", "PARTIALLY_RETURNED", "EXCHANGED", "VOIDED"] },
+        "grandTotalCents": { "type": "number" },
+        "taxCents": { "type": "number" },
+        "pairCount": { "type": "number" },
+        "cashierName": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "receiptNo", "status", "grandTotalCents", "taxCents", "pairCount", "cashierName", "createdAt", "updatedAt"]
+    },
+    "CustomerPrivate": {
+      "title": "CustomerPrivate",
+      "description": "PII-isolated customer contact and loyalty balance owned strictly by the store owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 120 },
+        "loyaltyPoints": { "type": "number" },
+        "preferredEuSize": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "phone", "loyaltyPoints", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/stores/{storeId}": {
+      "schema": { "$ref": "#/entities/StoreProfile" },
+      "description": "Store profile document where storeId equals owner UID."
+    },
+    "/stores/{storeId}/syncRecords/{mutationId}": {
+      "schema": { "$ref": "#/entities/SyncRecord" },
+      "description": "Idempotent outbox mutation log synced from offline Windows POS clients."
+    },
+    "/stores/{storeId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/SaleRecord" },
+      "description": "Synced completed sales receipts for multi-device reporting and backup."
+    },
+    "/stores/{storeId}/customersPrivate/{customerId}": {
+      "schema": { "$ref": "#/entities/CustomerPrivate" },
+      "description": "PII-isolated customer contact records restricted strictly to store owner."
+    }
+  }
+}

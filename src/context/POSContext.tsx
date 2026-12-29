@@ -1,0 +1,2464 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import type {
+  AuditLogEntry,
+  CartItem,
+  CreditPayment,
+  Customer,
+  DiscountSpec,
+  ExchangeRecord,
+  ExchangeReplacementLine,
+  ExchangeReturnLine,
+  HeldSale,
+  MovementReason,
+  OperatorAccount,
+  POSDatabaseSnapshot,
+  POStatus,
+  PurchaseOrder,
+  PurchaseOrderLine,
+  Sale,
+  ShiftSession,
+  ShoeStyle,
+  ShoeVariant,
+  StockMovement,
+  StockTransfer,
+  StockTransferLine,
+  StoreBranch,
+  StoreCreditNote,
+  StoreSettings,
+  Supplier,
+  SyncOutboxItem,
+  TenderEntry,
+  TenderMethod,
+} from '../types/pos';
+import {
+  calculateCartTotals,
+  calculateLoyaltyPointsEarned,
+  computeEffectiveSsclCents,
+  computeExpectedShiftCash,
+  formatMoney,
+  generateCreditCode,
+  generateReceiptNumber,
+  getTenderLabel,
+  pruneSyncOutbox,
+} from '../domain/posMath';
+import { hashPin, verifyOperatorPin } from '../domain/pinCrypto';
+import {
+  loadLocalSnapshot,
+  resetLocalSnapshot,
+  saveLocalSnapshot,
+  saveLocalSnapshotDiff,
+} from '../storage/idbStore';
+import { createSeedDatabase } from '../data/seedData';
+import {
+  auth,
+  ensureStoreProfile,
+  pullCloudEntities,
+  pushCustomerToCloud,
+  pushDeletedEntityToCloud,
+  pushEntityToCloud,
+  pushFullSnapshotToCloud,
+  pushOutboxMutationToCloud,
+  pushSaleToCloud,
+  signInWithGooglePopup,
+  signOutGoogle,
+  testConnection,
+} from '../firebase/client';
+import {
+  mergeCloudEntitiesIntoSnapshot,
+  type SyncCollectionName,
+} from '../domain/syncMerge';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
+
+export interface ToastMessage {
+  id: string;
+  text: string;
+  tone: 'ok' | 'warn' | 'error' | 'info';
+}
+
+interface CompleteSaleInput {
+  tenders: TenderEntry[];
+  note?: string;
+}
+
+interface ProcessExchangeInput {
+  originalSaleId: string;
+  returnedLines: ExchangeReturnLine[];
+  replacementLines: ExchangeReplacementLine[];
+  settlementMethod?: TenderMethod;
+  issueStoreCredit: boolean;
+  note?: string;
+}
+
+interface POSContextValue {
+  loaded: boolean;
+  db: POSDatabaseSnapshot;
+  isOnline: boolean;
+  activeOperator: OperatorAccount;
+  activeStore: StoreBranch;
+  activeShift: ShiftSession | null;
+  lowStockVariants: ShoeVariant[];
+  lowStockStyleCount: number;
+  pendingSyncCount: number;
+  failedSyncCount: number;
+
+  // Cart state
+  cart: CartItem[];
+  cartDiscount: DiscountSpec | null;
+  selectedCustomerId: string | null;
+  loyaltyPointsToRedeem: number;
+  cartNote: string;
+  setCartNote: (val: string) => void;
+  setSelectedCustomerId: (id: string | null) => void;
+  setLoyaltyPointsToRedeem: (pts: number) => void;
+  setCartDiscount: (disc: DiscountSpec | null) => void;
+  addToCart: (variant: ShoeVariant) => boolean;
+  updateCartQty: (variantId: string, qty: number) => void;
+  removeFromCart: (variantId: string) => void;
+  setItemDiscount: (variantId: string, disc: DiscountSpec | null) => void;
+  clearCart: () => void;
+  holdCurrentSale: (label?: string) => void;
+  resumeHeldSale: (heldId: string) => void;
+  deleteHeldSale: (heldId: string) => void;
+
+  // Transactions
+  completeSale: (input: CompleteSaleInput) => Sale;
+  voidSale: (saleId: string, reason: string) => void;
+  processExchange: (input: ProcessExchangeInput) => ExchangeRecord;
+
+  // Catalog & Inventory
+  upsertStyle: (style: ShoeStyle, variantsToUpsert: ShoeVariant[]) => void;
+  toggleStyleActive: (styleId: string) => void;
+  deleteStyle: (styleId: string) => void;
+  adjustVariantStock: (variantId: string, delta: number, reason: MovementReason, note: string) => void;
+  updateVariantReorder: (variantId: string, reorderPoint: number) => void;
+
+  // Customers & Suppliers & POs
+  upsertCustomer: (customer: Customer) => void;
+  deleteCustomer: (customerId: string) => void;
+  upsertSupplier: (supplier: Supplier) => void;
+  deleteSupplier: (supplierId: string) => void;
+  createPurchaseOrder: (po: Omit<PurchaseOrder, 'id' | 'poNumber' | 'createdAt' | 'updatedAt'>) => PurchaseOrder;
+  updatePOStatus: (poId: string, status: POStatus) => void;
+  receivePOLines: (poId: string, receivedMap: Record<string, number>, note?: string) => void;
+
+  // Shift & Settings
+  isLocked: boolean;
+  lockCounter: () => void;
+  unlockWithOperator: (operator: OperatorAccount) => void;
+  openShift: (openingFloatCents: number) => void;
+  addCashAdjustment: (type: 'CASH_IN' | 'CASH_OUT', amountCents: number, reason: string) => void;
+  closeShift: (closingCountedCents: number, denominations: Record<string, number>) => ShiftSession | null;
+  switchOperator: (operatorId: string) => void;
+  upsertOperator: (operator: OperatorAccount) => void;
+  deleteOperator: (operatorId: string) => void;
+  verifyManagerPin: (pin: string) => boolean;
+  updateSettings: (patch: Partial<StoreSettings>) => void;
+  switchStore: (storeId: string) => void;
+  upsertStore: (branch: StoreBranch) => void;
+  deleteStore: (storeId: string) => void;
+  applySriLankaPreset: () => void;
+  resetDemoData: () => Promise<void>;
+  importBackupSnapshot: (snapshot: POSDatabaseSnapshot) => Promise<void>;
+
+  // Inter-Branch Transfers & Customer Credit
+  createStockTransfer: (input: {
+    fromStoreId: string;
+    toStoreId: string;
+    lines: StockTransferLine[];
+    note: string;
+  }) => StockTransfer | null;
+  receiveStockTransfer: (transferId: string) => void;
+  cancelStockTransfer: (transferId: string) => void;
+  recordCreditPayment: (input: {
+    customerId: string;
+    amountCents: number;
+    method: Exclude<TenderMethod, 'CREDIT' | 'STORE_CREDIT'>;
+    reference?: string;
+    note?: string;
+  }) => CreditPayment | null;
+
+  // Cloud Sync
+  cloudUser: User | null;
+  authReady: boolean;
+  isSyncing: boolean;
+  lastSyncedAt: string | null;
+  signInCloud: () => Promise<void>;
+  signOutCloud: () => Promise<void>;
+  drainSyncOutbox: () => Promise<void>;
+  retryFailedSync: () => Promise<void>;
+  pushFullBackupToCloud: () => Promise<void>;
+  pullFromCloud: () => Promise<void>;
+
+  // Toasts
+  toasts: ToastMessage[];
+  pushToast: (text: string, tone?: ToastMessage['tone']) => void;
+  dismissToast: (id: string) => void;
+}
+
+const POSContext = createContext<POSContextValue | null>(null);
+
+const makeId = (prefix: string) =>
+  `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
+function adjustVariantBranchStock(
+  variant: ShoeVariant,
+  storeId: string,
+  delta: number,
+  activeStoreId: string,
+  now: string,
+): ShoeVariant {
+  const map: Record<string, number> = { ...(variant.branchStock ?? {}) };
+  const current = typeof map[storeId] === 'number' ? map[storeId] : (storeId === activeStoreId ? variant.stockQty : 0);
+  const next = Math.max(0, current + delta);
+  map[storeId] = next;
+  return {
+    ...variant,
+    branchStock: map,
+    stockQty: map[activeStoreId] ?? next,
+    updatedAt: now,
+  };
+}
+
+export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [loaded, setLoaded] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
+  const [db, setDb] = useState<POSDatabaseSnapshot>(() => createSeedDatabase());
+  const dbRef = useRef(db);
+  dbRef.current = db;
+
+  const isOnline = useOnlineStatus();
+
+  // Active basket state
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cartDiscount, setCartDiscount] = useState<DiscountSpec | null>(null);
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const [loyaltyPointsToRedeem, setLoyaltyPointsToRedeem] = useState(0);
+  const [cartNote, setCartNote] = useState('');
+
+  // Cloud auth & sync
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+
+  // Toasts
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const pushToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
+    const id = makeId('toast');
+    setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3400);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  // Load IndexedDB snapshot on boot
+  useEffect(() => {
+    let active = true;
+    loadLocalSnapshot().then((snapshot) => {
+      if (!active) return;
+      setDb(snapshot);
+      setIsLocked(snapshot.settings.requirePinLogin === true);
+      setLoaded(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist only dirty IndexedDB collections with short debounce + error surfacing
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastPersistedDbRef = useRef<POSDatabaseSnapshot | null>(null);
+  const persistWarnedRef = useRef(false);
+
+  const flushSnapshotNow = useCallback(async (snapshot?: POSDatabaseSnapshot) => {
+    if (persistTimerRef.current) {
+      clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    const target = snapshot ?? dbRef.current;
+    const prev = lastPersistedDbRef.current;
+    const res = await saveLocalSnapshotDiff(prev, target);
+    if (!res.ok) {
+      if (!persistWarnedRef.current) {
+        persistWarnedRef.current = true;
+        pushToast(`Storage save warning: ${res.error || 'Could not write to local database.'}`, 'error');
+      }
+    } else {
+      lastPersistedDbRef.current = target;
+      persistWarnedRef.current = false;
+    }
+    return res;
+  }, [pushToast]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    if (!lastPersistedDbRef.current) {
+      lastPersistedDbRef.current = db;
+      return;
+    }
+    if (persistTimerRef.current) {
+      clearTimeout(persistTimerRef.current);
+    }
+    persistTimerRef.current = setTimeout(() => {
+      persistTimerRef.current = null;
+      void flushSnapshotNow(dbRef.current);
+    }, 180);
+    return () => {
+      if (persistTimerRef.current) {
+        clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+    };
+  }, [db, loaded, flushSnapshotNow]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    const handleUnload = () => {
+      if (persistTimerRef.current) {
+        clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+        void saveLocalSnapshotDiff(lastPersistedDbRef.current, dbRef.current);
+      }
+    };
+    window.addEventListener('pagehide', handleUnload);
+    window.addEventListener('beforeunload', handleUnload);
+    return () => {
+      window.removeEventListener('pagehide', handleUnload);
+      window.removeEventListener('beforeunload', handleUnload);
+    };
+  }, [loaded]);
+
+  // Firebase Auth listener & startup connection check
+  useEffect(() => {
+    testConnection();
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setCloudUser(u);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  const updateDb = useCallback((updater: (prev: POSDatabaseSnapshot) => POSDatabaseSnapshot) => {
+    setDb((prev) => updater(prev));
+  }, []);
+
+  const activeOperator = useMemo(
+    () =>
+      db.settings.operators.find((o) => o.id === db.settings.activeOperatorId) ??
+      db.settings.operators[0],
+    [db.settings.operators, db.settings.activeOperatorId],
+  );
+
+  const activeStore = useMemo(
+    () =>
+      db.settings.stores.find((s) => s.id === db.settings.activeStoreId) ??
+      db.settings.stores[0],
+    [db.settings.stores, db.settings.activeStoreId],
+  );
+
+  const activeShift = useMemo(
+    () =>
+      db.shifts.find((s) => s.status === 'OPEN' && (!s.storeId || s.storeId === activeStore.id)) ??
+      null,
+    [db.shifts, activeStore.id],
+  );
+
+  const lowStockVariants = useMemo(
+    () => db.variants.filter((v) => v.stockQty <= v.reorderPoint),
+    [db.variants],
+  );
+
+  const lowStockStyleCount = useMemo(() => {
+    const activeIds = new Set(db.styles.filter((s) => s.active !== false).map((s) => s.id));
+    const affected = new Set<string>();
+    for (const v of lowStockVariants) {
+      if (activeIds.has(v.styleId)) affected.add(v.styleId);
+    }
+    return affected.size;
+  }, [lowStockVariants, db.styles]);
+
+  const pendingSyncCount = useMemo(
+    () => db.syncOutbox.filter((i) => i.status === 'PENDING' || i.status === 'SYNCING').length,
+    [db.syncOutbox],
+  );
+
+  const failedSyncCount = useMemo(
+    () => db.syncOutbox.filter((i) => i.status === 'FAILED').length,
+    [db.syncOutbox],
+  );
+
+  const appendOutbox = (
+    list: SyncOutboxItem[],
+    collection: string,
+    operation: SyncOutboxItem['operation'],
+    docId: string,
+    payload: Record<string, unknown>,
+  ): SyncOutboxItem[] => {
+    const now = new Date().toISOString();
+    const entry: SyncOutboxItem = {
+      id: makeId('mut'),
+      collection,
+      operation,
+      docId,
+      payload,
+      status: 'PENDING',
+      attempts: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    return pruneSyncOutbox([entry, ...list], 200);
+  };
+
+  const appendAudit = (
+    list: AuditLogEntry[],
+    operator: OperatorAccount,
+    action: string,
+    detail: string,
+    referenceId?: string,
+  ): AuditLogEntry[] => {
+    return [
+      {
+        id: makeId('aud'),
+        operatorId: operator.id,
+        operatorName: operator.name,
+        role: operator.role,
+        action,
+        detail,
+        referenceId,
+        createdAt: new Date().toISOString(),
+      },
+      ...list,
+    ].slice(0, 250);
+  };
+
+  // Cart Actions
+  const addToCart = useCallback(
+    (variant: ShoeVariant): boolean => {
+      const style = dbRef.current.styles.find((s) => s.id === variant.styleId);
+      if (!style) return false;
+      const existing = cart.find((c) => c.variantId === variant.id);
+      const nextQty = (existing?.qty ?? 0) + 1;
+      if (variant.stockQty <= 0) {
+        pushToast(`${style.name} (${variant.sku}) is out of stock.`, 'warn');
+        return false;
+      }
+      const unitLabel = style.productType === 'FOOTWEAR' ? 'pair(s)' : 'unit(s)';
+      if (nextQty > variant.stockQty) {
+        pushToast(`Only ${variant.stockQty} ${unitLabel} in stock for ${variant.sku}.`, 'warn');
+        return false;
+      }
+
+      const unitPrice = variant.priceOverrideCents ?? style.retailPriceCents;
+      const taxRate = style.taxRateBps ?? dbRef.current.settings.defaultTaxRateBps;
+
+      setCart((prev) => {
+        const hit = prev.find((c) => c.variantId === variant.id);
+        if (hit) {
+          return prev.map((c) =>
+            c.variantId === variant.id ? { ...c, qty: c.qty + 1 } : c,
+          );
+        }
+        return [
+          ...prev,
+          {
+            variantId: variant.id,
+            styleId: style.id,
+            productType: style.productType ?? 'FOOTWEAR',
+            brand: style.brand,
+            styleName: style.name,
+            colorway: variant.colorway,
+            euSize: variant.euSize,
+            ...(variant.sizeLabel ? { sizeLabel: variant.sizeLabel } : {}),
+            width: variant.width,
+            sku: variant.sku,
+            barcode: variant.barcode,
+            unitPriceCents: unitPrice,
+            taxRateBps: taxRate,
+            qty: 1,
+            discount: null,
+          },
+        ];
+      });
+      return true;
+    },
+    [cart, pushToast],
+  );
+
+  const updateCartQty = useCallback(
+    (variantId: string, qty: number) => {
+      if (qty <= 0) {
+        setCart((prev) => prev.filter((c) => c.variantId !== variantId));
+        return;
+      }
+      const variant = dbRef.current.variants.find((v) => v.id === variantId);
+      if (variant && qty > variant.stockQty) {
+        pushToast(`Max available stock is ${variant.stockQty} item(s).`, 'warn');
+        qty = variant.stockQty;
+      }
+      setCart((prev) => prev.map((c) => (c.variantId === variantId ? { ...c, qty } : c)));
+    },
+    [pushToast],
+  );
+
+  const removeFromCart = useCallback((variantId: string) => {
+    setCart((prev) => prev.filter((c) => c.variantId !== variantId));
+  }, []);
+
+  const setItemDiscount = useCallback((variantId: string, disc: DiscountSpec | null) => {
+    setCart((prev) => prev.map((c) => (c.variantId === variantId ? { ...c, discount: disc } : c)));
+  }, []);
+
+  const clearCart = useCallback(() => {
+    setCart([]);
+    setCartDiscount(null);
+    setSelectedCustomerId(null);
+    setLoyaltyPointsToRedeem(0);
+    setCartNote('');
+  }, []);
+
+  const holdCurrentSale = useCallback(
+    (label?: string) => {
+      if (cart.length === 0) return;
+      const cust = selectedCustomerId
+        ? dbRef.current.customers.find((c) => c.id === selectedCustomerId)
+        : undefined;
+      const held: HeldSale = {
+        id: makeId('hold'),
+        label: label || cust?.name || `Held Basket #${dbRef.current.heldSales.length + 1}`,
+        items: cart,
+        cartDiscount,
+        customerId: selectedCustomerId,
+        loyaltyPointsToRedeem,
+        note: cartNote,
+        createdAt: new Date().toISOString(),
+      };
+      updateDb((prev) => ({ ...prev, heldSales: [held, ...prev.heldSales] }));
+      clearCart();
+      pushToast(`Parked "${held.label}"`, 'info');
+    },
+    [cart, cartDiscount, selectedCustomerId, loyaltyPointsToRedeem, cartNote, updateDb, clearCart, pushToast],
+  );
+
+  const resumeHeldSale = useCallback(
+    (heldId: string) => {
+      const target = dbRef.current.heldSales.find((h) => h.id === heldId);
+      if (!target) return;
+      setCart(target.items);
+      setCartDiscount(target.cartDiscount);
+      setSelectedCustomerId(target.customerId);
+      setLoyaltyPointsToRedeem(target.loyaltyPointsToRedeem);
+      setCartNote(target.note);
+      updateDb((prev) => ({
+        ...prev,
+        heldSales: prev.heldSales.filter((h) => h.id !== heldId),
+      }));
+      pushToast(`Resumed "${target.label}"`, 'ok');
+    },
+    [updateDb, pushToast],
+  );
+
+  const deleteHeldSale = useCallback(
+    (heldId: string) => {
+      updateDb((prev) => ({
+        ...prev,
+        heldSales: prev.heldSales.filter((h) => h.id !== heldId),
+      }));
+    },
+    [updateDb],
+  );
+
+  // Complete Sale (atomic local ledger update + monotonic counter + outbox enqueue)
+  const completeSale = useCallback(
+    ({ tenders, note }: CompleteSaleInput): Sale => {
+      if (cart.length === 0) {
+        throw new Error('Cannot complete a sale with an empty cart.');
+      }
+      const snapshot = dbRef.current;
+      const totals = calculateCartTotals(
+        cart,
+        snapshot.settings,
+        cartDiscount,
+        loyaltyPointsToRedeem,
+      );
+      const now = new Date().toISOString();
+      const prevReceiptSeq =
+        snapshot.counters?.receiptSeqByStore?.[activeStore.id] ??
+        snapshot.sales.filter((s) => !s.storeId || s.storeId === activeStore.id).length;
+      const nextReceiptSeq = prevReceiptSeq + 1;
+      const receiptNo = generateReceiptNumber(nextReceiptSeq, new Date(), activeStore.receiptPrefix);
+      const customer = selectedCustomerId
+        ? snapshot.customers.find((c) => c.id === selectedCustomerId)
+        : undefined;
+      const pointsEarned = customer
+        ? calculateLoyaltyPointsEarned(totals.grandTotalCents, snapshot.settings.loyaltyPointsPerUnit)
+        : 0;
+
+      const netExclVatCents = Math.max(0, totals.grandTotalCents - totals.taxCents);
+      const ssclCents = computeEffectiveSsclCents(
+        netExclVatCents,
+        snapshot.settings.ssclEnabled,
+        snapshot.settings.ssclRateBps,
+      );
+
+      const sale: Sale = {
+        id: makeId('sale'),
+        storeId: activeStore.id,
+        storeName: activeStore.name,
+        receiptNo,
+        invoiceType: snapshot.settings.invoiceMode ?? 'TAX_INVOICE',
+        status: 'COMPLETED',
+        items: cart.map((it, idx) => ({
+          variantId: it.variantId,
+          styleId: it.styleId,
+          productType: it.productType,
+          brand: it.brand,
+          styleName: it.styleName,
+          colorway: it.colorway,
+          euSize: it.euSize,
+          ...(it.sizeLabel ? { sizeLabel: it.sizeLabel } : {}),
+          width: it.width,
+          sku: it.sku,
+          qty: it.qty,
+          returnedQty: 0,
+          unitPriceCents: it.unitPriceCents,
+          discountCents: totals.lines[idx].discountCents,
+          taxCents: totals.lines[idx].taxCents,
+          lineTotalCents: totals.lines[idx].lineTotalCents,
+          taxRateBps: it.taxRateBps,
+        })),
+        subtotalCents: totals.subtotalCents,
+        itemDiscountCents: totals.itemDiscountCents,
+        cartDiscountCents: totals.cartDiscountCents,
+        loyaltyDiscountCents: totals.loyaltyDiscountCents,
+        taxCents: totals.taxCents,
+        ...(ssclCents > 0 ? { ssclCents } : {}),
+        grandTotalCents: totals.grandTotalCents,
+        tenders,
+        customerId: customer?.id ?? null,
+        customerName: customer?.name,
+        customerPhone: customer?.phone,
+        ...(customer?.tinNumber ? { buyerTin: customer.tinNumber } : {}),
+        ...(customer?.address ? { buyerAddress: customer.address } : {}),
+        loyaltyPointsEarned: pointsEarned,
+        loyaltyPointsRedeemed: loyaltyPointsToRedeem,
+        cashierId: activeOperator.id,
+        cashierName: activeOperator.name,
+        shiftId: activeShift?.id ?? null,
+        note: note || cartNote || undefined,
+        syncStatus: 'PENDING',
+        createdAt: now,
+      };
+
+      updateDb((prev) => {
+        // Deduct variant stock for active branch + write ledger entries
+        const qtyMap = new Map(cart.map((c) => [c.variantId, c.qty]));
+        const variants = prev.variants.map((v) => {
+          const dec = qtyMap.get(v.id);
+          if (!dec) return v;
+          return adjustVariantBranchStock(v, activeStore.id, -dec, prev.settings.activeStoreId, now);
+        });
+
+        const newMovements: StockMovement[] = cart.map((c) => ({
+          id: makeId('mov'),
+          variantId: c.variantId,
+          styleId: c.styleId,
+          storeId: activeStore.id,
+          delta: -c.qty,
+          reason: 'SALE',
+          referenceId: receiptNo,
+          operatorId: activeOperator.id,
+          note: `Sold on ${receiptNo} (${activeStore.code})`,
+          createdAt: now,
+        }));
+
+        // Track any wholesale/customer credit balance added by this sale
+        const creditAddedCents = tenders
+          .filter((t) => t.method === 'CREDIT')
+          .reduce((sum, t) => sum + t.amountCents, 0);
+
+        // Update customer loyalty, spend & credit balance
+        const customers = customer
+          ? prev.customers.map((c) =>
+              c.id === customer.id
+                ? {
+                    ...c,
+                    loyaltyPoints: Math.max(0, c.loyaltyPoints - loyaltyPointsToRedeem + pointsEarned),
+                    visitCount: c.visitCount + 1,
+                    lifetimeSpendCents: c.lifetimeSpendCents + totals.grandTotalCents,
+                    creditBalanceCents: (c.creditBalanceCents ?? 0) + creditAddedCents,
+                    updatedAt: now,
+                  }
+                : c,
+            )
+          : prev.customers;
+
+        // Redeem any store credits used in split tenders
+        const creditDeductions = new Map<string, number>();
+        tenders.forEach((t) => {
+          if (t.method === 'STORE_CREDIT' && t.creditNoteId) {
+            creditDeductions.set(
+              t.creditNoteId,
+              (creditDeductions.get(t.creditNoteId) ?? 0) + t.amountCents,
+            );
+          }
+        });
+        const storeCredits = prev.storeCredits.map((cr) => {
+          const used = creditDeductions.get(cr.id);
+          if (!used) return cr;
+          const nextRem = Math.max(0, cr.remainingCents - used);
+          return {
+            ...cr,
+            remainingCents: nextRem,
+            status: nextRem === 0 ? ('EXHAUSTED' as const) : ('ACTIVE' as const),
+            redemptions: [
+              ...cr.redemptions,
+              {
+                id: makeId('red'),
+                saleId: sale.id,
+                receiptNo: sale.receiptNo,
+                amountCents: used,
+                createdAt: now,
+              },
+            ],
+            updatedAt: now,
+          };
+        });
+
+        const outbox = appendOutbox(prev.syncOutbox, 'sales', 'SET', sale.id, {
+          summary: `Sale ${sale.receiptNo} (${totals.totalPairs} item${totals.totalPairs === 1 ? '' : 's'})`,
+          amountCents: sale.grandTotalCents,
+        });
+
+        const auditLogs = appendAudit(
+          prev.auditLogs,
+          activeOperator,
+          'SALE_COMPLETED',
+          `${sale.receiptNo} · ${formatMoney(sale.grandTotalCents, prev.settings.currencySymbol)} · ${tenders.map((t) => getTenderLabel(t.method)).join('+')}`,
+          sale.id,
+        );
+
+        return {
+          ...prev,
+          counters: {
+            receiptSeqByStore: {
+              ...(prev.counters?.receiptSeqByStore ?? {}),
+              [activeStore.id]: Math.max(prev.counters?.receiptSeqByStore?.[activeStore.id] ?? 0, nextReceiptSeq),
+            },
+            exchangeSeq: prev.counters?.exchangeSeq ?? prev.exchanges.length,
+            poSeq: prev.counters?.poSeq ?? 100 + prev.purchaseOrders.length,
+            transferSeq: prev.counters?.transferSeq ?? (prev.stockTransfers ?? []).length,
+          },
+          variants,
+          movements: [...newMovements, ...prev.movements],
+          sales: [sale, ...prev.sales],
+          customers,
+          storeCredits,
+          syncOutbox: outbox,
+          auditLogs,
+        };
+      });
+
+      clearCart();
+      pushToast(`Completed ${receiptNo}`, 'ok');
+      return sale;
+    },
+    [
+      cart,
+      cartDiscount,
+      loyaltyPointsToRedeem,
+      selectedCustomerId,
+      activeOperator,
+      activeStore,
+      activeShift,
+      cartNote,
+      updateDb,
+      clearCart,
+      pushToast,
+    ],
+  );
+
+  const voidSale = useCallback(
+    (saleId: string, reason: string) => {
+      const target = dbRef.current.sales.find((s) => s.id === saleId);
+      if (!target || target.status === 'VOIDED') return;
+      const now = new Date().toISOString();
+
+      updateDb((prev) => {
+        const sales = prev.sales.map((s) =>
+          s.id === saleId ? { ...s, status: 'VOIDED' as const, syncStatus: 'PENDING' as const } : s,
+        );
+        const qtyMap = new Map<string, number>();
+        target.items.forEach((it) => {
+          const restorable = it.qty - it.returnedQty;
+          if (restorable > 0) qtyMap.set(it.variantId, (qtyMap.get(it.variantId) ?? 0) + restorable);
+        });
+        const restoreStoreId = target.storeId || prev.settings.activeStoreId;
+        const variants = prev.variants.map((v) => {
+          const add = qtyMap.get(v.id);
+          return add
+            ? adjustVariantBranchStock(v, restoreStoreId, add, prev.settings.activeStoreId, now)
+            : v;
+        });
+        const creditUsedCents = target.tenders
+          .filter((t) => t.method === 'CREDIT')
+          .reduce((sum, t) => sum + t.amountCents, 0);
+        const customers = target.customerId
+          ? prev.customers.map((c) =>
+              c.id === target.customerId
+                ? {
+                    ...c,
+                    creditBalanceCents: Math.max(0, (c.creditBalanceCents ?? 0) - creditUsedCents),
+                    loyaltyPoints: Math.max(
+                      0,
+                      c.loyaltyPoints - (target.loyaltyPointsEarned ?? 0) + (target.loyaltyPointsRedeemed ?? 0),
+                    ),
+                    visitCount: Math.max(0, c.visitCount - 1),
+                    lifetimeSpendCents: Math.max(0, c.lifetimeSpendCents - target.grandTotalCents),
+                    updatedAt: now,
+                  }
+                : c,
+            )
+          : prev.customers;
+        // Restore any store credit vouchers redeemed on this voided sale
+        const storeCredits = prev.storeCredits.map((cr) => {
+          const matchingRedemptions = cr.redemptions.filter((r) => r.saleId === target.id);
+          if (matchingRedemptions.length === 0) return cr;
+          const restoredCents = matchingRedemptions.reduce((sum, r) => sum + r.amountCents, 0);
+          const nextRem = Math.min(cr.originalAmountCents, cr.remainingCents + restoredCents);
+          return {
+            ...cr,
+            remainingCents: nextRem,
+            status: nextRem > 0 && cr.status !== 'VOID' ? ('ACTIVE' as const) : cr.status,
+            redemptions: cr.redemptions.filter((r) => r.saleId !== target.id),
+            updatedAt: now,
+          };
+        });
+        const newMovements: StockMovement[] = target.items
+          .filter((it) => it.qty - it.returnedQty > 0)
+          .map((it) => ({
+            id: makeId('mov'),
+            variantId: it.variantId,
+            styleId: it.styleId,
+            storeId: restoreStoreId,
+            delta: it.qty - it.returnedQty,
+            reason: 'RETURN_RESTOCK',
+            referenceId: target.receiptNo,
+            operatorId: activeOperator.id,
+            note: `Voided: ${reason}`,
+            createdAt: now,
+          }));
+        return {
+          ...prev,
+          sales,
+          variants,
+          customers,
+          storeCredits,
+          movements: [...newMovements, ...prev.movements],
+          syncOutbox: appendOutbox(prev.syncOutbox, 'sales', 'UPDATE', saleId, {
+            summary: `Voided ${target.receiptNo}: ${reason}`,
+            amountCents: -target.grandTotalCents,
+          }),
+          auditLogs: appendAudit(
+            prev.auditLogs,
+            activeOperator,
+            'SALE_VOIDED',
+            `Voided ${target.receiptNo} (${reason})`,
+            saleId,
+          ),
+        };
+      });
+      pushToast(`Voided ${target.receiptNo}`, 'warn');
+    },
+    [activeOperator, updateDb, pushToast],
+  );
+
+  // Process Exchange / Size Swap / Return & Store Credit
+  const processExchange = useCallback(
+    (input: ProcessExchangeInput): ExchangeRecord => {
+      const snapshot = dbRef.current;
+      const sale = snapshot.sales.find((s) => s.id === input.originalSaleId);
+      if (!sale) throw new Error('Original receipt not found.');
+
+      const now = new Date().toISOString();
+      const returnTotalCents = input.returnedLines.reduce(
+        (sum, l) => sum + l.refundUnitCents * l.qty,
+        0,
+      );
+      const replacementTotalCents = input.replacementLines.reduce(
+        (sum, l) => sum + l.unitPriceCents * l.qty,
+        0,
+      );
+      const netDeltaCents = replacementTotalCents - returnTotalCents;
+
+      const isSwap = input.replacementLines.length > 0;
+      const shouldIssueCredit = input.issueStoreCredit && netDeltaCents < 0;
+
+      const exchangeId = makeId('ex');
+      const nextExchangeSeq = Math.max(snapshot.counters?.exchangeSeq ?? 0, snapshot.exchanges.length) + 1;
+      const exchangeNo = `EX-${String(nextExchangeSeq).padStart(4, '0')}`;
+
+      let creditNote: StoreCreditNote | undefined;
+      if (shouldIssueCredit) {
+        creditNote = {
+          id: makeId('cr'),
+          code: generateCreditCode(),
+          customerId: sale.customerId,
+          customerName: sale.customerName,
+          sourceExchangeId: exchangeId,
+          originalAmountCents: Math.abs(netDeltaCents),
+          remainingCents: Math.abs(netDeltaCents),
+          status: 'ACTIVE',
+          redemptions: [],
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+
+      const exchangeStoreId = activeStore.id;
+      const record: ExchangeRecord = {
+        id: exchangeId,
+        storeId: exchangeStoreId,
+        exchangeNo,
+        originalSaleId: sale.id,
+        originalReceiptNo: sale.receiptNo,
+        type: isSwap ? 'SIZE_SWAP' : shouldIssueCredit ? 'RETURN_CREDIT' : 'RETURN_REFUND',
+        returnedLines: input.returnedLines,
+        replacementLines: input.replacementLines,
+        returnTotalCents,
+        replacementTotalCents,
+        netDeltaCents,
+        settlementMethod: input.settlementMethod,
+        issuedCreditNoteId: creditNote?.id,
+        issuedCreditCode: creditNote?.code,
+        operatorId: activeOperator.id,
+        operatorName: activeOperator.name,
+        note: input.note ?? '',
+        createdAt: now,
+      };
+
+      updateDb((prev) => {
+        const retMap = new Map<string, number>();
+        const repMap = new Map<string, number>();
+        const newMovements: StockMovement[] = [];
+
+        input.returnedLines.forEach((l) => {
+          const variant = prev.variants.find((v) => v.id === l.variantId);
+          if (l.restock) {
+            retMap.set(l.variantId, (retMap.get(l.variantId) ?? 0) + l.qty);
+          }
+          newMovements.push({
+            id: makeId('mov'),
+            variantId: l.variantId,
+            styleId: variant?.styleId ?? '',
+            storeId: exchangeStoreId,
+            delta: l.restock ? l.qty : 0,
+            reason: l.restock ? 'RETURN_RESTOCK' : 'RETURN_DAMAGED',
+            referenceId: exchangeNo,
+            operatorId: activeOperator.id,
+            note: `${l.reason}${l.restock ? '' : ' (quarantined)'}`,
+            createdAt: now,
+          });
+        });
+
+        input.replacementLines.forEach((l) => {
+          const variant = prev.variants.find((v) => v.id === l.variantId);
+          repMap.set(l.variantId, (repMap.get(l.variantId) ?? 0) + l.qty);
+          newMovements.push({
+            id: makeId('mov'),
+            variantId: l.variantId,
+            styleId: variant?.styleId ?? '',
+            storeId: exchangeStoreId,
+            delta: -l.qty,
+            reason: 'EXCHANGE_OUT',
+            referenceId: exchangeNo,
+            operatorId: activeOperator.id,
+            note: `Swap replacement for ${sale.receiptNo}`,
+            createdAt: now,
+          });
+        });
+
+        const variants = prev.variants.map((v) => {
+          const add = retMap.get(v.id) ?? 0;
+          const sub = repMap.get(v.id) ?? 0;
+          if (!add && !sub) return v;
+          return adjustVariantBranchStock(v, exchangeStoreId, add - sub, prev.settings.activeStoreId, now);
+        });
+
+        const returnedCounts = new Map<string, number>();
+        input.returnedLines.forEach((l) => {
+          returnedCounts.set(l.variantId, (returnedCounts.get(l.variantId) ?? 0) + l.qty);
+        });
+
+        const sales = prev.sales.map((s) => {
+          if (s.id !== sale.id) return s;
+          const items = s.items.map((it) => {
+            const addedRet = returnedCounts.get(it.variantId) ?? 0;
+            return addedRet
+              ? { ...it, returnedQty: Math.min(it.qty, it.returnedQty + addedRet) }
+              : it;
+          });
+          return {
+            ...s,
+            items,
+            status: isSwap ? ('EXCHANGED' as const) : ('PARTIALLY_RETURNED' as const),
+            syncStatus: 'PENDING' as const,
+          };
+        });
+
+        return {
+          ...prev,
+          counters: {
+            receiptSeqByStore: prev.counters?.receiptSeqByStore ?? {},
+            exchangeSeq: Math.max(prev.counters?.exchangeSeq ?? 0, nextExchangeSeq),
+            poSeq: prev.counters?.poSeq ?? 100 + prev.purchaseOrders.length,
+            transferSeq: prev.counters?.transferSeq ?? (prev.stockTransfers ?? []).length,
+          },
+          variants,
+          movements: [...newMovements, ...prev.movements],
+          sales,
+          exchanges: [record, ...prev.exchanges],
+          storeCredits: creditNote ? [creditNote, ...prev.storeCredits] : prev.storeCredits,
+          syncOutbox: appendOutbox(prev.syncOutbox, 'exchanges', 'SET', record.id, {
+            summary: `${exchangeNo} (${record.type.replace('_', ' ')}) for ${sale.receiptNo}`,
+            amountCents: netDeltaCents,
+          }),
+          auditLogs: appendAudit(
+            prev.auditLogs,
+            activeOperator,
+            record.type,
+            `${exchangeNo} on ${sale.receiptNo}${creditNote ? ` · Issued ${creditNote.code}` : ''}`,
+            record.id,
+          ),
+        };
+      });
+
+      pushToast(
+        creditNote
+          ? `Processed ${exchangeNo} · Credit ${creditNote.code}`
+          : `Processed ${exchangeNo}`,
+        'ok',
+      );
+      return record;
+    },
+    [activeOperator, activeStore.id, updateDb, pushToast],
+  );
+
+  // Inventory & Style CRUD
+  const upsertStyle = useCallback(
+    (style: ShoeStyle, variantsToUpsert: ShoeVariant[]) => {
+      const now = new Date().toISOString();
+      updateDb((prev) => {
+        const exists = prev.styles.some((s) => s.id === style.id);
+        const styles = exists
+          ? prev.styles.map((s) => (s.id === style.id ? { ...style, updatedAt: now } : s))
+          : [{ ...style, updatedAt: now }, ...prev.styles];
+
+        const variantMap = new Map(prev.variants.map((v) => [v.id, v]));
+        const openingMovements: StockMovement[] = [];
+        variantsToUpsert.forEach((v) => {
+          const prior = variantMap.get(v.id);
+          const normalizedBranchStock: Record<string, number> = { ...(v.branchStock ?? {}) };
+          if (!v.branchStock) {
+            for (const branch of prev.settings.stores) {
+              normalizedBranchStock[branch.id] = branch.id === activeStore.id ? Math.max(0, v.stockQty) : 0;
+            }
+          } else {
+            for (const branch of prev.settings.stores) {
+              if (typeof normalizedBranchStock[branch.id] !== 'number') {
+                normalizedBranchStock[branch.id] = branch.id === activeStore.id ? Math.max(0, v.stockQty) : 0;
+              }
+            }
+          }
+          if (!prior && v.stockQty > 0) {
+            openingMovements.push({
+              id: makeId('mov'),
+              variantId: v.id,
+              styleId: style.id,
+              storeId: activeStore.id,
+              delta: v.stockQty,
+              reason: 'OPENING_STOCK',
+              referenceId: style.styleCode,
+              operatorId: activeOperator.id,
+              note: `Initial variant stock (${activeStore.code})`,
+              createdAt: now,
+            });
+          }
+          variantMap.set(v.id, {
+            ...v,
+            branchStock: normalizedBranchStock,
+            stockQty: normalizedBranchStock[prev.settings.activeStoreId] ?? v.stockQty,
+            updatedAt: now,
+          });
+        });
+
+        return {
+          ...prev,
+          styles,
+          variants: Array.from(variantMap.values()),
+          movements: [...openingMovements, ...prev.movements],
+          syncOutbox: appendOutbox(prev.syncOutbox, 'styles', 'SET', style.id, {
+            summary: `${exists ? 'Updated' : 'Added'} style ${style.name}`,
+          }),
+          auditLogs: appendAudit(
+            prev.auditLogs,
+            activeOperator,
+            exists ? 'STYLE_UPDATED' : 'STYLE_CREATED',
+            `${style.brand} ${style.name} (${variantsToUpsert.length} SKUs)`,
+            style.id,
+          ),
+        };
+      });
+      pushToast(`Saved style "${style.name}"`, 'ok');
+    },
+    [activeOperator, activeStore.id, activeStore.code, updateDb, pushToast],
+  );
+
+  const toggleStyleActive = useCallback(
+    (styleId: string) => {
+      const target = dbRef.current.styles.find((s) => s.id === styleId);
+      if (!target) return;
+      const nextActive = target.active === false;
+      updateDb((prev) => ({
+        ...prev,
+        styles: prev.styles.map((s) =>
+          s.id === styleId ? { ...s, active: nextActive, updatedAt: new Date().toISOString() } : s,
+        ),
+        auditLogs: appendAudit(
+          prev.auditLogs,
+          activeOperator,
+          nextActive ? 'STYLE_RESTORED' : 'STYLE_ARCHIVED',
+          `${target.brand} ${target.name}`,
+          styleId,
+        ),
+      }));
+      pushToast(`${nextActive ? 'Restored' : 'Archived'} "${target.name}"`, 'info');
+    },
+    [activeOperator, updateDb, pushToast],
+  );
+
+  const deleteStyle = useCallback(
+    (styleId: string) => {
+      const target = dbRef.current.styles.find((s) => s.id === styleId);
+      if (!target) return;
+      updateDb((prev) => ({
+        ...prev,
+        styles: prev.styles.filter((s) => s.id !== styleId),
+        variants: prev.variants.filter((v) => v.styleId !== styleId),
+        syncOutbox: appendOutbox(prev.syncOutbox, 'styles', 'DELETE', styleId, {
+          summary: `Deleted style ${target.name}`,
+        }),
+        auditLogs: appendAudit(
+          prev.auditLogs,
+          activeOperator,
+          'STYLE_DELETED',
+          `Removed ${target.brand} ${target.name}`,
+          styleId,
+        ),
+      }));
+      pushToast(`Removed "${target.name}" from catalog`, 'info');
+    },
+    [activeOperator, updateDb, pushToast],
+  );
+
+  const adjustVariantStock = useCallback(
+    (variantId: string, delta: number, reason: MovementReason, note: string) => {
+      if (delta === 0) return;
+      const now = new Date().toISOString();
+      updateDb((prev) => {
+        const target = prev.variants.find((v) => v.id === variantId);
+        if (!target) return prev;
+        const nextQty = Math.max(0, target.stockQty + delta);
+        const appliedDelta = nextQty - target.stockQty;
+        const movement: StockMovement = {
+          id: makeId('mov'),
+          variantId,
+          styleId: target.styleId,
+          storeId: activeStore.id,
+          delta: appliedDelta,
+          reason,
+          referenceId: 'ADJ',
+          operatorId: activeOperator.id,
+          note: note || 'Manual count adjustment',
+          createdAt: now,
+        };
+        return {
+          ...prev,
+          variants: prev.variants.map((v) =>
+            v.id === variantId
+              ? adjustVariantBranchStock(v, activeStore.id, appliedDelta, prev.settings.activeStoreId, now)
+              : v,
+          ),
+          movements: [movement, ...prev.movements],
+          syncOutbox: appendOutbox(prev.syncOutbox, 'stockAdjustments', 'SET', movement.id, {
+            summary: `Stock ${appliedDelta >= 0 ? '+' : ''}${appliedDelta} on ${target.sku} (${activeStore.code})`,
+          }),
+          auditLogs: appendAudit(
+            prev.auditLogs,
+            activeOperator,
+            'STOCK_ADJUSTED',
+            `${target.sku} (${activeStore.code}): ${target.stockQty} → ${nextQty} (${note || reason})`,
+            variantId,
+          ),
+        };
+      });
+      pushToast('Stock updated & logged', 'ok');
+    },
+    [activeOperator, activeStore.id, activeStore.code, updateDb, pushToast],
+  );
+
+  const updateVariantReorder = useCallback(
+    (variantId: string, reorderPoint: number) => {
+      updateDb((prev) => ({
+        ...prev,
+        variants: prev.variants.map((v) =>
+          v.id === variantId
+            ? { ...v, reorderPoint: Math.max(0, reorderPoint), updatedAt: new Date().toISOString() }
+            : v,
+        ),
+      }));
+    },
+    [updateDb],
+  );
+
+  // Customers
+  const upsertCustomer = useCallback(
+    (customer: Customer) => {
+      const now = new Date().toISOString();
+      updateDb((prev) => {
+        const exists = prev.customers.some((c) => c.id === customer.id);
+        const customers = exists
+          ? prev.customers.map((c) => (c.id === customer.id ? { ...customer, updatedAt: now } : c))
+          : [{ ...customer, createdAt: now, updatedAt: now }, ...prev.customers];
+        return {
+          ...prev,
+          customers,
+          syncOutbox: appendOutbox(prev.syncOutbox, 'customers', 'SET', customer.id, {
+            summary: `${exists ? 'Updated' : 'Added'} customer ${customer.name}`,
+          }),
+        };
+      });
+      pushToast(`Saved customer "${customer.name}"`, 'ok');
+    },
+    [updateDb, pushToast],
+  );
+
+  const deleteCustomer = useCallback(
+    (customerId: string) => {
+      const target = dbRef.current.customers.find((c) => c.id === customerId);
+      if (!target) return;
+      updateDb((prev) => ({
+        ...prev,
+        customers: prev.customers.filter((c) => c.id !== customerId),
+        syncOutbox: appendOutbox(prev.syncOutbox, 'customers', 'DELETE', customerId, {
+          summary: `Deleted customer ${target.name}`,
+        }),
+        auditLogs: appendAudit(
+          prev.auditLogs,
+          activeOperator,
+          'CUSTOMER_DELETED',
+          `Removed customer ${target.name}`,
+          customerId,
+        ),
+      }));
+      if (selectedCustomerId === customerId) setSelectedCustomerId(null);
+      pushToast(`Removed customer "${target.name}"`, 'info');
+    },
+    [activeOperator, selectedCustomerId, updateDb, pushToast],
+  );
+
+  // Suppliers & POs
+  const upsertSupplier = useCallback(
+    (supplier: Supplier) => {
+      updateDb((prev) => {
+        const exists = prev.suppliers.some((s) => s.id === supplier.id);
+        return {
+          ...prev,
+          suppliers: exists
+            ? prev.suppliers.map((s) => (s.id === supplier.id ? supplier : s))
+            : [supplier, ...prev.suppliers],
+          syncOutbox: appendOutbox(prev.syncOutbox, 'suppliers', 'SET', supplier.id, {
+            summary: `${exists ? 'Updated' : 'Added'} supplier ${supplier.name}`,
+          }),
+        };
+      });
+      pushToast(`Saved supplier "${supplier.name}"`, 'ok');
+    },
+    [updateDb, pushToast],
+  );
+
+  const deleteSupplier = useCallback(
+    (supplierId: string) => {
+      const target = dbRef.current.suppliers.find((s) => s.id === supplierId);
+      if (!target) return;
+      updateDb((prev) => ({
+        ...prev,
+        suppliers: prev.suppliers.filter((s) => s.id !== supplierId),
+        syncOutbox: appendOutbox(prev.syncOutbox, 'suppliers', 'DELETE', supplierId, {
+          summary: `Deleted supplier ${target.name}`,
+        }),
+      }));
+      pushToast(`Removed supplier "${target.name}"`, 'info');
+    },
+    [updateDb, pushToast],
+  );
+
+  const createPurchaseOrder = useCallback(
+    (poInput: Omit<PurchaseOrder, 'id' | 'poNumber' | 'createdAt' | 'updatedAt'>): PurchaseOrder => {
+      const now = new Date().toISOString();
+      const snapshot = dbRef.current;
+      const nextPoSeq = Math.max(snapshot.counters?.poSeq ?? 100, 105 + snapshot.purchaseOrders.length) + 1;
+      const po: PurchaseOrder = {
+        ...poInput,
+        storeId: poInput.storeId ?? activeStore.id,
+        id: makeId('po'),
+        poNumber: `PO-${new Date().getFullYear()}-${String(nextPoSeq).padStart(3, '0')}`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      updateDb((prev) => ({
+        ...prev,
+        counters: {
+          receiptSeqByStore: prev.counters?.receiptSeqByStore ?? {},
+          exchangeSeq: prev.counters?.exchangeSeq ?? prev.exchanges.length,
+          poSeq: Math.max(prev.counters?.poSeq ?? 100, nextPoSeq),
+          transferSeq: prev.counters?.transferSeq ?? (prev.stockTransfers ?? []).length,
+        },
+        purchaseOrders: [po, ...prev.purchaseOrders],
+        syncOutbox: appendOutbox(prev.syncOutbox, 'purchaseOrders', 'SET', po.id, {
+          summary: `Created ${po.poNumber} for ${po.supplierName}`,
+          amountCents: po.totalCostCents,
+        }),
+        auditLogs: appendAudit(
+          prev.auditLogs,
+          activeOperator,
+          'PO_CREATED',
+          `${po.poNumber} · ${po.lines.reduce((s, l) => s + l.orderedQty, 0)} units`,
+          po.id,
+        ),
+      }));
+      pushToast(`Created ${po.poNumber}`, 'ok');
+      return po;
+    },
+    [activeOperator, activeStore.id, updateDb, pushToast],
+  );
+
+  const updatePOStatus = useCallback(
+    (poId: string, status: POStatus) => {
+      updateDb((prev) => ({
+        ...prev,
+        purchaseOrders: prev.purchaseOrders.map((p) =>
+          p.id === poId ? { ...p, status, updatedAt: new Date().toISOString() } : p,
+        ),
+      }));
+      pushToast(`Purchase order updated to ${status}`, 'info');
+    },
+    [updateDb, pushToast],
+  );
+
+  const receivePOLines = useCallback(
+    (poId: string, receivedMap: Record<string, number>, note = '') => {
+      const now = new Date().toISOString();
+      updateDb((prev) => {
+        const po = prev.purchaseOrders.find((p) => p.id === poId);
+        if (!po) return prev;
+        let totalReceivedNow = 0;
+        const deltaByVariant = new Map<string, number>();
+        const movementsToAdd: StockMovement[] = [];
+
+        const targetStoreId = po.storeId || prev.settings.activeStoreId;
+        const updatedLines: PurchaseOrderLine[] = po.lines.map((line) => {
+          const add = Math.max(0, Math.round(receivedMap[line.variantId] ?? 0));
+          const maxCanReceive = Math.max(0, line.orderedQty - line.receivedQty);
+          const actual = Math.min(add, maxCanReceive);
+          if (actual > 0) {
+            totalReceivedNow += actual;
+            deltaByVariant.set(line.variantId, (deltaByVariant.get(line.variantId) ?? 0) + actual);
+            movementsToAdd.push({
+              id: makeId('mov'),
+              variantId: line.variantId,
+              styleId: line.styleId,
+              storeId: targetStoreId,
+              delta: actual,
+              reason: 'PO_RECEIVE',
+              referenceId: po.poNumber,
+              operatorId: activeOperator.id,
+              note: note || `Received on ${po.poNumber}`,
+              createdAt: now,
+            });
+          }
+          return { ...line, receivedQty: line.receivedQty + actual };
+        });
+
+        if (totalReceivedNow === 0) return prev;
+
+        const allDone = updatedLines.every((l) => l.receivedQty >= l.orderedQty);
+        const nextStatus: POStatus = allDone ? 'RECEIVED' : 'PARTIAL';
+
+        const variants = prev.variants.map((v) => {
+          const add = deltaByVariant.get(v.id);
+          return add
+            ? adjustVariantBranchStock(v, targetStoreId, add, prev.settings.activeStoreId, now)
+            : v;
+        });
+
+        return {
+          ...prev,
+          variants,
+          movements: [...movementsToAdd, ...prev.movements],
+          purchaseOrders: prev.purchaseOrders.map((p) =>
+            p.id === poId ? { ...p, lines: updatedLines, status: nextStatus, updatedAt: now } : p,
+          ),
+          syncOutbox: appendOutbox(prev.syncOutbox, 'purchaseOrders', 'UPDATE', poId, {
+            summary: `Received ${totalReceivedNow} unit(s) on ${po.poNumber}`,
+          }),
+          auditLogs: appendAudit(
+            prev.auditLogs,
+            activeOperator,
+            'PO_RECEIVED',
+            `${po.poNumber}: +${totalReceivedNow} units (${nextStatus})`,
+            poId,
+          ),
+        };
+      });
+      pushToast('Shipment received into stock ledger', 'ok');
+    },
+    [activeOperator, updateDb, pushToast],
+  );
+
+  // Shifts
+  const openShift = useCallback(
+    (openingFloatCents: number) => {
+      if (activeShift) return;
+      const now = new Date().toISOString();
+      const shift: ShiftSession = {
+        id: makeId('shift'),
+        storeId: activeStore.id,
+        storeName: activeStore.name,
+        operatorId: activeOperator.id,
+        operatorName: activeOperator.name,
+        status: 'OPEN',
+        openingFloatCents,
+        adjustments: [],
+        openedAt: now,
+      };
+      updateDb((prev) => ({
+        ...prev,
+        shifts: [shift, ...prev.shifts],
+        auditLogs: appendAudit(
+          prev.auditLogs,
+          activeOperator,
+          'SHIFT_OPENED',
+          `Opening float ${formatMoney(openingFloatCents, prev.settings.currencySymbol)} (${activeStore.code})`,
+          shift.id,
+        ),
+      }));
+      pushToast(`Opened shift at ${activeStore.name}`, 'ok');
+    },
+    [activeShift, activeOperator, activeStore, updateDb, pushToast],
+  );
+
+  const addCashAdjustment = useCallback(
+    (type: 'CASH_IN' | 'CASH_OUT', amountCents: number, reason: string) => {
+      if (!activeShift || amountCents <= 0) return;
+      const now = new Date().toISOString();
+      updateDb((prev) => ({
+        ...prev,
+        shifts: prev.shifts.map((s) =>
+          s.id === activeShift.id
+            ? {
+                ...s,
+                adjustments: [
+                  ...s.adjustments,
+                  {
+                    id: makeId('cadj'),
+                    type,
+                    amountCents,
+                    reason,
+                    operatorName: activeOperator.name,
+                    createdAt: now,
+                  },
+                ],
+              }
+            : s,
+        ),
+        auditLogs: appendAudit(
+          prev.auditLogs,
+          activeOperator,
+          type,
+          `${formatMoney(amountCents, prev.settings.currencySymbol)} — ${reason}`,
+          activeShift.id,
+        ),
+      }));
+      pushToast(`Recorded ${type === 'CASH_IN' ? 'cash in' : 'cash drop'}`, 'ok');
+    },
+    [activeShift, activeOperator, updateDb, pushToast],
+  );
+
+  const closeShift = useCallback(
+    (closingCountedCents: number, denominations: Record<string, number>): ShiftSession | null => {
+      if (!activeShift) return null;
+      const salesInShift = dbRef.current.sales.filter((s) => s.shiftId === activeShift.id);
+      const creditPaymentsInShift = (dbRef.current.creditPayments ?? []).filter(
+        (p) => p.shiftId === activeShift.id,
+      );
+      const expectedCashCents = computeExpectedShiftCash(
+        activeShift,
+        salesInShift,
+        creditPaymentsInShift,
+      );
+      const varianceCents = closingCountedCents - expectedCashCents;
+      const now = new Date().toISOString();
+      const closed: ShiftSession = {
+        ...activeShift,
+        status: 'CLOSED',
+        closingCountedCents,
+        expectedCashCents,
+        varianceCents,
+        denominations,
+        closedAt: now,
+      };
+      updateDb((prev) => ({
+        ...prev,
+        shifts: prev.shifts.map((s) => (s.id === activeShift.id ? closed : s)),
+        auditLogs: appendAudit(
+          prev.auditLogs,
+          activeOperator,
+          'SHIFT_CLOSED',
+          `Counted ${formatMoney(closingCountedCents, prev.settings.currencySymbol)} · Expected ${formatMoney(expectedCashCents, prev.settings.currencySymbol)} · Variance ${formatMoney(varianceCents, prev.settings.currencySymbol)}`,
+          closed.id,
+        ),
+      }));
+      pushToast('Shift closed & Z-report ready', 'ok');
+      return closed;
+    },
+    [activeShift, activeOperator, updateDb, pushToast],
+  );
+
+  const switchOperator = useCallback(
+    (operatorId: string) => {
+      const target = dbRef.current.settings.operators.find((o) => o.id === operatorId);
+      if (!target) return;
+      updateDb((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, activeOperatorId: target.id, updatedAt: new Date().toISOString() },
+      }));
+      pushToast(`Active operator: ${target.name}`, 'info');
+    },
+    [updateDb, pushToast],
+  );
+
+  const upsertOperator = useCallback(
+    (operator: OperatorAccount) => {
+      const securedOperator: OperatorAccount = {
+        ...operator,
+        pin: hashPin(operator.pin),
+      };
+      updateDb((prev) => {
+        const exists = prev.settings.operators.some((o) => o.id === securedOperator.id);
+        const operators = exists
+          ? prev.settings.operators.map((o) => (o.id === securedOperator.id ? securedOperator : o))
+          : [...prev.settings.operators, securedOperator];
+        return {
+          ...prev,
+          settings: { ...prev.settings, operators, updatedAt: new Date().toISOString() },
+          auditLogs: appendAudit(
+            prev.auditLogs,
+            activeOperator,
+            exists ? 'OPERATOR_UPDATED' : 'OPERATOR_CREATED',
+            `${securedOperator.name} (${securedOperator.role})`,
+            securedOperator.id,
+          ),
+        };
+      });
+      pushToast(`Saved operator "${securedOperator.name}"`, 'ok');
+    },
+    [activeOperator, updateDb, pushToast],
+  );
+
+  const deleteOperator = useCallback(
+    (operatorId: string) => {
+      const ops = dbRef.current.settings.operators;
+      const target = ops.find((o) => o.id === operatorId);
+      if (!target) return;
+      if (target.id === dbRef.current.settings.activeOperatorId) {
+        pushToast('Switch to another operator before removing the active account.', 'warn');
+        return;
+      }
+      if (target.role === 'manager' && ops.filter((o) => o.role === 'manager').length <= 1) {
+        pushToast('At least one manager account is required.', 'warn');
+        return;
+      }
+      updateDb((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          operators: prev.settings.operators.filter((o) => o.id !== operatorId),
+          updatedAt: new Date().toISOString(),
+        },
+        auditLogs: appendAudit(
+          prev.auditLogs,
+          activeOperator,
+          'OPERATOR_DELETED',
+          `Removed operator ${target.name}`,
+          operatorId,
+        ),
+      }));
+      pushToast(`Removed operator "${target.name}"`, 'info');
+    },
+    [activeOperator, updateDb, pushToast],
+  );
+
+  const verifyManagerPin = useCallback((pin: string): boolean => {
+    return dbRef.current.settings.operators.some(
+      (o) => o.role === 'manager' && verifyOperatorPin(o.pin, pin),
+    );
+  }, []);
+
+  const updateSettings = useCallback(
+    (patch: Partial<StoreSettings>) => {
+      updateDb((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, ...patch, updatedAt: new Date().toISOString() },
+      }));
+      pushToast('Store settings saved', 'ok');
+    },
+    [updateDb, pushToast],
+  );
+
+  const lockCounter = useCallback(() => {
+    setIsLocked(true);
+  }, []);
+
+  const unlockWithOperator = useCallback(
+    (operator: OperatorAccount) => {
+      updateDb((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          activeOperatorId: operator.id,
+          updatedAt: new Date().toISOString(),
+        },
+        auditLogs: appendAudit(
+          prev.auditLogs,
+          operator,
+          'OPERATOR_SIGN_IN',
+          `${operator.name} (${operator.role}) signed in`,
+          operator.id,
+        ),
+      }));
+      setIsLocked(false);
+      pushToast(`Welcome, ${operator.name}`, 'ok');
+    },
+    [updateDb, pushToast],
+  );
+
+  const createStockTransfer = useCallback(
+    (input: {
+      fromStoreId: string;
+      toStoreId: string;
+      lines: StockTransferLine[];
+      note: string;
+    }): StockTransfer | null => {
+      if (input.fromStoreId === input.toStoreId) {
+        pushToast('Source and destination branches must be different.', 'warn');
+        return null;
+      }
+      const validLines = input.lines.filter((l) => l.qty > 0);
+      if (validLines.length === 0) {
+        pushToast('Add at least one item to transfer.', 'warn');
+        return null;
+      }
+      const snap = dbRef.current;
+      const fromBranch = snap.settings.stores.find((s) => s.id === input.fromStoreId);
+      const toBranch = snap.settings.stores.find((s) => s.id === input.toStoreId);
+      if (!fromBranch || !toBranch) return null;
+
+      const now = new Date().toISOString();
+      for (const line of validLines) {
+        const variant = snap.variants.find((v) => v.id === line.variantId);
+        const available =
+          variant?.branchStock?.[fromBranch.id] ??
+          (fromBranch.id === snap.settings.activeStoreId ? variant?.stockQty ?? 0 : 0);
+        if (!variant || line.qty > available) {
+          pushToast(
+            `Insufficient stock at ${fromBranch.code} for ${line.sku} (available: ${available}).`,
+            'warn',
+          );
+          return null;
+        }
+      }
+      const nextTransferSeq =
+        Math.max(snap.counters?.transferSeq ?? 0, (snap.stockTransfers ?? []).length) + 1;
+      const transfer: StockTransfer = {
+        id: makeId('trf'),
+        transferNo: `TRF-${fromBranch.code}-${String(nextTransferSeq).padStart(4, '0')}`,
+        fromStoreId: fromBranch.id,
+        fromStoreName: fromBranch.name,
+        toStoreId: toBranch.id,
+        toStoreName: toBranch.name,
+        status: 'DISPATCHED',
+        lines: validLines,
+        note: input.note.trim(),
+        createdBy: activeOperator.name,
+        createdAt: now,
+      };
+
+      updateDb((prev) => {
+        const deductMap = new Map(validLines.map((l) => [l.variantId, l.qty]));
+        const variants = prev.variants.map((v) => {
+          const dec = deductMap.get(v.id);
+          return dec
+            ? adjustVariantBranchStock(v, fromBranch.id, -dec, prev.settings.activeStoreId, now)
+            : v;
+        });
+        const moves: StockMovement[] = validLines.map((l) => ({
+          id: makeId('mov'),
+          variantId: l.variantId,
+          styleId: l.styleId,
+          storeId: fromBranch.id,
+          delta: -l.qty,
+          reason: 'TRANSFER_OUT',
+          referenceId: transfer.transferNo,
+          operatorId: activeOperator.id,
+          note: `Dispatched to ${toBranch.code}${input.note ? ` · ${input.note}` : ''}`,
+          createdAt: now,
+        }));
+        return {
+          ...prev,
+          counters: {
+            receiptSeqByStore: prev.counters?.receiptSeqByStore ?? {},
+            exchangeSeq: prev.counters?.exchangeSeq ?? prev.exchanges.length,
+            poSeq: prev.counters?.poSeq ?? 100 + prev.purchaseOrders.length,
+            transferSeq: Math.max(prev.counters?.transferSeq ?? 0, nextTransferSeq),
+          },
+          variants,
+          movements: [...moves, ...prev.movements],
+          stockTransfers: [transfer, ...(prev.stockTransfers ?? [])],
+          syncOutbox: appendOutbox(prev.syncOutbox, 'stockTransfers', 'SET', transfer.id, {
+            summary: `${transfer.transferNo}: ${fromBranch.code} → ${toBranch.code}`,
+          }),
+          auditLogs: appendAudit(
+            prev.auditLogs,
+            activeOperator,
+            'TRANSFER_DISPATCHED',
+            `${transfer.transferNo}: ${fromBranch.code} → ${toBranch.code} (${validLines.reduce((s, l) => s + l.qty, 0)} units)`,
+            transfer.id,
+          ),
+        };
+      });
+      pushToast(`Dispatched ${transfer.transferNo} (${fromBranch.code} → ${toBranch.code})`, 'ok');
+      return transfer;
+    },
+    [activeOperator, updateDb, pushToast],
+  );
+
+  const receiveStockTransfer = useCallback(
+    (transferId: string) => {
+      const target = (dbRef.current.stockTransfers ?? []).find((t) => t.id === transferId);
+      if (!target || target.status !== 'DISPATCHED') return;
+      const now = new Date().toISOString();
+      updateDb((prev) => {
+        const addMap = new Map(target.lines.map((l) => [l.variantId, l.qty]));
+        const variants = prev.variants.map((v) => {
+          const add = addMap.get(v.id);
+          return add
+            ? adjustVariantBranchStock(v, target.toStoreId, add, prev.settings.activeStoreId, now)
+            : v;
+        });
+        const moves: StockMovement[] = target.lines.map((l) => ({
+          id: makeId('mov'),
+          variantId: l.variantId,
+          styleId: l.styleId,
+          storeId: target.toStoreId,
+          delta: l.qty,
+          reason: 'TRANSFER_IN',
+          referenceId: target.transferNo,
+          operatorId: activeOperator.id,
+          note: `Received from ${target.fromStoreName}`,
+          createdAt: now,
+        }));
+        return {
+          ...prev,
+          variants,
+          movements: [...moves, ...prev.movements],
+          stockTransfers: (prev.stockTransfers ?? []).map((t) =>
+            t.id === transferId
+              ? { ...t, status: 'RECEIVED' as const, receivedBy: activeOperator.name, receivedAt: now }
+              : t,
+          ),
+          auditLogs: appendAudit(
+            prev.auditLogs,
+            activeOperator,
+            'TRANSFER_RECEIVED',
+            `Received ${target.transferNo} at ${target.toStoreName}`,
+            transferId,
+          ),
+        };
+      });
+      pushToast(`Received ${target.transferNo} into ${target.toStoreName}`, 'ok');
+    },
+    [activeOperator, updateDb, pushToast],
+  );
+
+  const cancelStockTransfer = useCallback(
+    (transferId: string) => {
+      const target = (dbRef.current.stockTransfers ?? []).find((t) => t.id === transferId);
+      if (!target || target.status !== 'DISPATCHED') return;
+      const now = new Date().toISOString();
+      updateDb((prev) => {
+        const addMap = new Map(target.lines.map((l) => [l.variantId, l.qty]));
+        const variants = prev.variants.map((v) => {
+          const add = addMap.get(v.id);
+          return add
+            ? adjustVariantBranchStock(v, target.fromStoreId, add, prev.settings.activeStoreId, now)
+            : v;
+        });
+        const restoreMoves: StockMovement[] = target.lines.map((l) => ({
+          id: makeId('mov'),
+          variantId: l.variantId,
+          styleId: l.styleId,
+          storeId: target.fromStoreId,
+          delta: l.qty,
+          reason: 'TRANSFER_IN',
+          referenceId: target.transferNo,
+          operatorId: activeOperator.id,
+          note: `Cancelled transfer; returned to ${target.fromStoreName}`,
+          createdAt: now,
+        }));
+        return {
+          ...prev,
+          variants,
+          movements: [...restoreMoves, ...prev.movements],
+          stockTransfers: (prev.stockTransfers ?? []).map((t) =>
+            t.id === transferId ? { ...t, status: 'CANCELLED' as const } : t,
+          ),
+          auditLogs: appendAudit(
+            prev.auditLogs,
+            activeOperator,
+            'TRANSFER_CANCELLED',
+            `Cancelled ${target.transferNo}; stock returned to ${target.fromStoreName}`,
+            transferId,
+          ),
+        };
+      });
+      pushToast(`Cancelled ${target.transferNo}`, 'info');
+    },
+    [activeOperator, updateDb, pushToast],
+  );
+
+  const recordCreditPayment = useCallback(
+    (input: {
+      customerId: string;
+      amountCents: number;
+      method: Exclude<TenderMethod, 'CREDIT' | 'STORE_CREDIT'>;
+      reference?: string;
+      note?: string;
+    }): CreditPayment | null => {
+      const cust = dbRef.current.customers.find((c) => c.id === input.customerId);
+      if (!cust || input.amountCents <= 0) return null;
+      const now = new Date().toISOString();
+      const payment: CreditPayment = {
+        id: makeId('cpay'),
+        customerId: cust.id,
+        customerName: cust.name,
+        amountCents: input.amountCents,
+        method: input.method,
+        ...(input.reference ? { reference: input.reference } : {}),
+        note: input.note?.trim() || 'Credit balance payment',
+        operatorName: activeOperator.name,
+        storeId: activeStore.id,
+        shiftId: activeShift?.id ?? null,
+        createdAt: now,
+      };
+      updateDb((prev) => ({
+        ...prev,
+        customers: prev.customers.map((c) =>
+          c.id === cust.id
+            ? {
+                ...c,
+                creditBalanceCents: Math.max(0, (c.creditBalanceCents ?? 0) - input.amountCents),
+                updatedAt: now,
+              }
+            : c,
+        ),
+        creditPayments: [payment, ...(prev.creditPayments ?? [])],
+        syncOutbox: appendOutbox(prev.syncOutbox, 'creditPayments', 'SET', payment.id, {
+          summary: `Credit payment from ${cust.name} (${getTenderLabel(input.method)})`,
+          amountCents: input.amountCents,
+        }),
+        auditLogs: appendAudit(
+          prev.auditLogs,
+          activeOperator,
+          'CREDIT_PAYMENT',
+          `${cust.name} paid ${formatMoney(input.amountCents, prev.settings.currencySymbol)} via ${getTenderLabel(input.method)}`,
+          payment.id,
+        ),
+      }));
+      pushToast(`Recorded ${formatMoney(input.amountCents, dbRef.current.settings.currencySymbol)} from ${cust.name}`, 'ok');
+      return payment;
+    },
+    [activeOperator, activeStore.id, activeShift, updateDb, pushToast],
+  );
+
+  const switchStore = useCallback(
+    (storeId: string) => {
+      const target = dbRef.current.settings.stores.find((s) => s.id === storeId);
+      if (!target) return;
+      updateDb((prev) => ({
+        ...prev,
+        variants: prev.variants.map((v) => ({
+          ...v,
+          stockQty: v.branchStock?.[target.id] ?? v.stockQty,
+        })),
+        settings: {
+          ...prev.settings,
+          activeStoreId: target.id,
+          storeName: target.name,
+          storeAddress: target.address,
+          storePhone: target.phone,
+          receiptFooter: target.receiptFooter || prev.settings.receiptFooter,
+          updatedAt: new Date().toISOString(),
+        },
+        auditLogs: appendAudit(
+          prev.auditLogs,
+          activeOperator,
+          'BRANCH_SWITCHED',
+          `Switched register to ${target.name} (${target.code})`,
+          target.id,
+        ),
+      }));
+      clearCart();
+      pushToast(`Switched branch to ${target.name}`, 'info');
+    },
+    [activeOperator, clearCart, updateDb, pushToast],
+  );
+
+  const upsertStore = useCallback(
+    (branch: StoreBranch) => {
+      const now = new Date().toISOString();
+      updateDb((prev) => {
+        const exists = prev.settings.stores.some((s) => s.id === branch.id);
+        const stores = exists
+          ? prev.settings.stores.map((s) => (s.id === branch.id ? branch : s))
+          : [...prev.settings.stores, branch];
+        const isCurrent = prev.settings.activeStoreId === branch.id;
+        return {
+          ...prev,
+          settings: {
+            ...prev.settings,
+            stores,
+            ...(isCurrent
+              ? {
+                  storeName: branch.name,
+                  storeAddress: branch.address,
+                  storePhone: branch.phone,
+                  receiptFooter: branch.receiptFooter || prev.settings.receiptFooter,
+                }
+              : {}),
+            updatedAt: now,
+          },
+          auditLogs: appendAudit(
+            prev.auditLogs,
+            activeOperator,
+            exists ? 'BRANCH_UPDATED' : 'BRANCH_CREATED',
+            `${branch.name} (${branch.code})`,
+            branch.id,
+          ),
+        };
+      });
+      pushToast(`Saved branch "${branch.name}"`, 'ok');
+    },
+    [activeOperator, updateDb, pushToast],
+  );
+
+  const deleteStore = useCallback(
+    (storeId: string) => {
+      const prevStores = dbRef.current.settings.stores;
+      if (prevStores.length <= 1) {
+        pushToast('At least one active store branch is required.', 'warn');
+        return;
+      }
+      const nextStores = prevStores.filter((s) => s.id !== storeId);
+      const nextActive =
+        dbRef.current.settings.activeStoreId === storeId ? nextStores[0] : activeStore;
+      updateDb((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          stores: nextStores,
+          activeStoreId: nextActive.id,
+          storeName: nextActive.name,
+          storeAddress: nextActive.address,
+          storePhone: nextActive.phone,
+          receiptFooter: nextActive.receiptFooter || prev.settings.receiptFooter,
+          updatedAt: new Date().toISOString(),
+        },
+      }));
+      pushToast('Branch removed', 'info');
+    },
+    [activeStore, updateDb, pushToast],
+  );
+
+  const applySriLankaPreset = useCallback(() => {
+    updateDb((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        countryCode: 'LK',
+        timezone: 'Asia/Colombo',
+        currencyCode: 'LKR',
+        currencySymbol: 'Rs. ',
+        taxLabel: 'VAT',
+        taxMode: 'inclusive',
+        invoiceMode: 'TAX_INVOICE',
+        defaultTaxRateBps: 1800,
+        ssclRateBps: 125,
+        whatsappCountryCode: '94',
+        loyaltyPointsPerUnit: 0.01,
+        loyaltyPointValueCents: 100,
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+    pushToast('Applied Sri Lanka preset (LKR Rs. · 18% VAT Tax Invoice · +94)', 'ok');
+  }, [updateDb, pushToast]);
+
+  const resetDemoData = useCallback(async () => {
+    const fresh = await resetLocalSnapshot();
+    setDb(fresh);
+    clearCart();
+    pushToast('Store reset to starter catalog', 'info');
+  }, [clearCart, pushToast]);
+
+  const importBackupSnapshot = useCallback(
+    async (snapshot: POSDatabaseSnapshot) => {
+      const res = await saveLocalSnapshot(snapshot);
+      if (!res.ok) {
+        pushToast(`Restore failed: ${res.error || 'Could not write backup to local storage.'}`, 'error');
+        return;
+      }
+      setDb(snapshot);
+      clearCart();
+      pushToast('Backup restored locally', 'ok');
+    },
+    [clearCart, pushToast],
+  );
+
+  // Cloud Sync Engine
+  const signInCloud = useCallback(async () => {
+    try {
+      const u = await signInWithGooglePopup();
+      await ensureStoreProfile(u, dbRef.current.settings);
+      pushToast(`Connected cloud sync as ${u.email}`, 'ok');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Google Sign-In failed.', 'error');
+    }
+  }, [pushToast]);
+
+  const signOutCloud = useCallback(async () => {
+    await signOutGoogle();
+    pushToast('Disconnected cloud sync (offline-local mode active)', 'info');
+  }, [pushToast]);
+
+  const drainOutboxItems = useCallback(
+    async (explicitPending?: SyncOutboxItem[]) => {
+      if (!cloudUser || !isOnline || isSyncing) return;
+      const pending =
+        explicitPending ?? dbRef.current.syncOutbox.filter((i) => i.status === 'PENDING');
+      if (pending.length === 0) {
+        try {
+          await ensureStoreProfile(cloudUser, dbRef.current.settings);
+          setLastSyncedAt(new Date().toISOString());
+          pushToast('Everything is already synced', 'ok');
+        } catch {
+          pushToast('Sync check could not reach Firestore', 'warn');
+        }
+        return;
+      }
+
+      setIsSyncing(true);
+      let syncedCount = 0;
+      let failedCount = 0;
+      try {
+        await ensureStoreProfile(cloudUser, dbRef.current.settings);
+        for (const item of [...pending].reverse()) {
+          try {
+            await pushOutboxMutationToCloud(cloudUser, item);
+            const snap = dbRef.current;
+            if (item.operation === 'DELETE') {
+              const deleteMap: Record<string, SyncCollectionName> = {
+                styles: 'styles',
+                variants: 'variants',
+                customers: 'customers',
+                suppliers: 'suppliers',
+                purchaseOrders: 'purchaseOrders',
+                stockTransfers: 'stockTransfers',
+              };
+              const targetCol = deleteMap[item.collection];
+              if (targetCol) {
+                await pushDeletedEntityToCloud(cloudUser, targetCol, item.docId);
+              }
+            } else if (item.collection === 'sales') {
+              const sale = snap.sales.find((s) => s.id === item.docId);
+              if (sale) {
+                await pushSaleToCloud(cloudUser, sale);
+                await pushEntityToCloud(cloudUser, {
+                  collectionName: 'sales',
+                  docId: sale.id,
+                  payloadJson: JSON.stringify(sale),
+                  deleted: false,
+                  clientUpdatedAt: sale.createdAt,
+                });
+                if (snap.counters) {
+                  await pushEntityToCloud(cloudUser, {
+                    collectionName: 'meta',
+                    docId: 'counters',
+                    payloadJson: JSON.stringify(snap.counters),
+                    deleted: false,
+                    clientUpdatedAt: new Date().toISOString(),
+                  });
+                }
+              }
+            } else if (item.collection === 'customers') {
+              const cust = snap.customers.find((c) => c.id === item.docId);
+              if (cust) {
+                await pushCustomerToCloud(cloudUser, cust);
+                await pushEntityToCloud(cloudUser, {
+                  collectionName: 'customers',
+                  docId: cust.id,
+                  payloadJson: JSON.stringify(cust),
+                  deleted: false,
+                  clientUpdatedAt: cust.updatedAt,
+                });
+              }
+            } else if (item.collection === 'styles') {
+              const style = snap.styles.find((s) => s.id === item.docId);
+              if (style) {
+                await pushEntityToCloud(cloudUser, {
+                  collectionName: 'styles',
+                  docId: style.id,
+                  payloadJson: JSON.stringify(style),
+                  deleted: false,
+                  clientUpdatedAt: style.updatedAt,
+                });
+                const styleVariants = snap.variants.filter((v) => v.styleId === style.id);
+                await Promise.all(
+                  styleVariants.map((v) =>
+                    pushEntityToCloud(cloudUser, {
+                      collectionName: 'variants',
+                      docId: v.id,
+                      payloadJson: JSON.stringify(v),
+                      deleted: false,
+                      clientUpdatedAt: v.updatedAt,
+                    }),
+                  ),
+                );
+              }
+            } else if (item.collection === 'exchanges') {
+              const ex = snap.exchanges.find((e) => e.id === item.docId);
+              if (ex) {
+                await pushEntityToCloud(cloudUser, {
+                  collectionName: 'exchanges',
+                  docId: ex.id,
+                  payloadJson: JSON.stringify(ex),
+                  deleted: false,
+                  clientUpdatedAt: ex.createdAt,
+                });
+                if (ex.issuedCreditNoteId) {
+                  const cn = snap.storeCredits.find((c) => c.id === ex.issuedCreditNoteId);
+                  if (cn) {
+                    await pushEntityToCloud(cloudUser, {
+                      collectionName: 'storeCredits',
+                      docId: cn.id,
+                      payloadJson: JSON.stringify(cn),
+                      deleted: false,
+                      clientUpdatedAt: cn.updatedAt,
+                    });
+                  }
+                }
+              }
+            } else if (item.collection === 'purchaseOrders') {
+              const po = snap.purchaseOrders.find((p) => p.id === item.docId);
+              if (po) {
+                await pushEntityToCloud(cloudUser, {
+                  collectionName: 'purchaseOrders',
+                  docId: po.id,
+                  payloadJson: JSON.stringify(po),
+                  deleted: false,
+                  clientUpdatedAt: po.updatedAt,
+                });
+              }
+            } else if (item.collection === 'stockTransfers') {
+              const tr = (snap.stockTransfers ?? []).find((t) => t.id === item.docId);
+              if (tr) {
+                await pushEntityToCloud(cloudUser, {
+                  collectionName: 'stockTransfers',
+                  docId: tr.id,
+                  payloadJson: JSON.stringify(tr),
+                  deleted: false,
+                  clientUpdatedAt: tr.receivedAt || tr.createdAt,
+                });
+              }
+            } else if (item.collection === 'creditPayments') {
+              const cp = (snap.creditPayments ?? []).find((p) => p.id === item.docId);
+              if (cp) {
+                await pushEntityToCloud(cloudUser, {
+                  collectionName: 'creditPayments',
+                  docId: cp.id,
+                  payloadJson: JSON.stringify(cp),
+                  deleted: false,
+                  clientUpdatedAt: cp.createdAt,
+                });
+              }
+            } else if (item.collection === 'stockAdjustments') {
+              const mov = snap.movements.find((m) => m.id === item.docId);
+              if (mov) {
+                await pushEntityToCloud(cloudUser, {
+                  collectionName: 'movements',
+                  docId: mov.id,
+                  payloadJson: JSON.stringify(mov),
+                  deleted: false,
+                  clientUpdatedAt: mov.createdAt,
+                });
+                const v = snap.variants.find((vr) => vr.id === mov.variantId);
+                if (v) {
+                  await pushEntityToCloud(cloudUser, {
+                    collectionName: 'variants',
+                    docId: v.id,
+                    payloadJson: JSON.stringify(v),
+                    deleted: false,
+                    clientUpdatedAt: v.updatedAt,
+                  });
+                }
+              }
+            } else if (item.collection === 'suppliers') {
+              const sup = snap.suppliers.find((s) => s.id === item.docId);
+              if (sup) {
+                await pushEntityToCloud(cloudUser, {
+                  collectionName: 'suppliers',
+                  docId: sup.id,
+                  payloadJson: JSON.stringify(sup),
+                  deleted: false,
+                  clientUpdatedAt: sup.createdAt,
+                });
+              }
+            }
+
+            syncedCount += 1;
+            updateDb((prev) => ({
+              ...prev,
+              sales:
+                item.collection === 'sales'
+                  ? prev.sales.map((s) =>
+                      s.id === item.docId ? { ...s, syncStatus: 'SYNCED' as const } : s,
+                    )
+                  : prev.sales,
+              syncOutbox: prev.syncOutbox.map((m) =>
+                m.id === item.id
+                  ? { ...m, status: 'SYNCED' as const, lastError: undefined, updatedAt: new Date().toISOString() }
+                  : m,
+              ),
+            }));
+          } catch (err) {
+            failedCount += 1;
+            const msg = err instanceof Error ? err.message : 'Sync failed';
+            updateDb((prev) => ({
+              ...prev,
+              syncOutbox: prev.syncOutbox.map((m) =>
+                m.id === item.id
+                  ? {
+                      ...m,
+                      status: 'FAILED' as const,
+                      attempts: m.attempts + 1,
+                      lastError: msg.slice(0, 180),
+                      updatedAt: new Date().toISOString(),
+                    }
+                  : m,
+              ),
+            }));
+          }
+        }
+        if (syncedCount > 0) {
+          setLastSyncedAt(new Date().toISOString());
+        }
+        if (failedCount === 0) {
+          pushToast(`Synced ${syncedCount} queued change(s) to cloud`, 'ok');
+        } else if (syncedCount > 0) {
+          pushToast(`Synced ${syncedCount} change(s); ${failedCount} failed and queued for retry.`, 'warn');
+        } else {
+          pushToast(`Cloud sync failed for ${failedCount} item(s). Check connection or permissions.`, 'error');
+        }
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Cloud sync interrupted', 'error');
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [cloudUser, isOnline, isSyncing, updateDb, pushToast],
+  );
+
+  const drainSyncOutbox = useCallback(async () => {
+    await drainOutboxItems();
+  }, [drainOutboxItems]);
+
+  const retryFailedSync = useCallback(async () => {
+    const now = new Date().toISOString();
+    const toRetry = dbRef.current.syncOutbox
+      .filter((m) => m.status === 'FAILED')
+      .map((m) => ({ ...m, status: 'PENDING' as const, updatedAt: now }));
+    if (toRetry.length === 0) return;
+    updateDb((prev) => ({
+      ...prev,
+      syncOutbox: prev.syncOutbox.map((m) =>
+        m.status === 'FAILED' ? { ...m, status: 'PENDING' as const, updatedAt: now } : m,
+      ),
+    }));
+    await drainOutboxItems(toRetry);
+  }, [updateDb, drainOutboxItems]);
+
+  const pushFullBackupToCloud = useCallback(async () => {
+    if (!cloudUser || !isOnline || isSyncing) return;
+    setIsSyncing(true);
+    try {
+      const { pushed, failed } = await pushFullSnapshotToCloud(cloudUser, dbRef.current);
+      if (failed === 0) {
+        setLastSyncedAt(new Date().toISOString());
+        pushToast(`Full cloud backup complete (${pushed} records uploaded)`, 'ok');
+      } else {
+        pushToast(`Uploaded ${pushed} records; ${failed} failed.`, 'warn');
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Full cloud backup failed', 'error');
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [cloudUser, isOnline, isSyncing, pushToast]);
+
+  const pullFromCloud = useCallback(async () => {
+    if (!cloudUser || !isOnline || isSyncing) return;
+    setIsSyncing(true);
+    try {
+      const envelopes = await pullCloudEntities(cloudUser);
+      if (envelopes.length === 0) {
+        pushToast('No cloud backup records found yet for this account.', 'info');
+        return;
+      }
+      const { merged, appliedCount } = mergeCloudEntitiesIntoSnapshot(dbRef.current, envelopes);
+      const saved = await saveLocalSnapshot(merged);
+      if (!saved.ok) {
+        pushToast(`Merged locally failed to save: ${saved.error || 'Storage error'}`, 'error');
+        return;
+      }
+      lastPersistedDbRef.current = merged;
+      setDb(merged);
+      setLastSyncedAt(new Date().toISOString());
+      pushToast(`Pulled & merged ${appliedCount} cloud record(s)`, 'ok');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not pull cloud records', 'error');
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [cloudUser, isOnline, isSyncing, pushToast]);
+
+  // Automatically drain outbox when returning online while signed in
+  useEffect(() => {
+    if (isOnline && cloudUser && pendingSyncCount > 0 && !isSyncing) {
+      const timer = setTimeout(() => {
+        drainSyncOutbox();
+      }, 1500);
+      return () => clearTimeout(timer);
+    }
+  }, [isOnline, cloudUser, pendingSyncCount, isSyncing, drainSyncOutbox]);
+
+  const value: POSContextValue = {
+    loaded,
+    db,
+    isOnline,
+    activeOperator,
+    activeStore,
+    activeShift,
+    lowStockVariants,
+    lowStockStyleCount,
+    pendingSyncCount,
+    failedSyncCount,
+    cart,
+    cartDiscount,
+    selectedCustomerId,
+    loyaltyPointsToRedeem,
+    cartNote,
+    setCartNote,
+    setSelectedCustomerId,
+    setLoyaltyPointsToRedeem,
+    setCartDiscount,
+    addToCart,
+    updateCartQty,
+    removeFromCart,
+    setItemDiscount,
+    clearCart,
+    holdCurrentSale,
+    resumeHeldSale,
+    deleteHeldSale,
+    completeSale,
+    voidSale,
+    processExchange,
+    upsertStyle,
+    toggleStyleActive,
+    deleteStyle,
+    adjustVariantStock,
+    updateVariantReorder,
+    upsertCustomer,
+    deleteCustomer,
+    upsertSupplier,
+    deleteSupplier,
+    createPurchaseOrder,
+    updatePOStatus,
+    receivePOLines,
+    isLocked,
+    lockCounter,
+    unlockWithOperator,
+    openShift,
+    addCashAdjustment,
+    closeShift,
+    switchOperator,
+    upsertOperator,
+    deleteOperator,
+    verifyManagerPin,
+    updateSettings,
+    switchStore,
+    upsertStore,
+    deleteStore,
+    applySriLankaPreset,
+    resetDemoData,
+    importBackupSnapshot,
+    createStockTransfer,
+    receiveStockTransfer,
+    cancelStockTransfer,
+    recordCreditPayment,
+    cloudUser,
+    authReady,
+    isSyncing,
+    lastSyncedAt,
+    signInCloud,
+    signOutCloud,
+    drainSyncOutbox,
+    retryFailedSync,
+    pushFullBackupToCloud,
+    pullFromCloud,
+    toasts,
+    pushToast,
+    dismissToast,
+  };
+
+  return <POSContext.Provider value={value}>{children}</POSContext.Provider>;
+};
+
+export function usePOS(): POSContextValue {
+  const ctx = useContext(POSContext);
+  if (!ctx) throw new Error('usePOS must be used inside POSProvider');
+  return ctx;
+}

@@ -1,0 +1,145 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: #F6F7F9;
+  --color-surface: #FFFFFF;
+  --color-surface-muted: #EEF1F5;
+  --color-border-hairline: #E2E6EC;
+  --color-ink: #111827;
+  --color-ink-secondary: #4B5563;
+  --color-ink-muted: #6B7280;
+  --color-accent: #0F766E;
+  --color-accent-hover: #0D645E;
+  --color-accent-soft: #ECFDF5;
+  --color-ok: #15803D;
+  --color-warn: #B45309;
+  --color-danger: #DC2626;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    &:focus-visible {
+      outline: 2px solid #0F766E;
+      outline-offset: 2px;
+    }
+  }
+}
+
+.font-numeric {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Scrollbar subtlety for dense counter catalogs */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}
+
+/* Thermal Receipt & Shoe-Box Barcode Label Print Isolation */
+@media print {
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  /* When printing a receipt modal, hide background app shell so only the receipt prints */
+  body.printing-receipt * {
+    visibility: hidden !important;
+  }
+  body.printing-receipt .receipt-print-target,
+  body.printing-receipt .receipt-print-target * {
+    visibility: visible !important;
+  }
+  body.printing-receipt .receipt-print-target {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    right: 0 !important;
+    margin: 0 auto !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #FFFFFF !important;
+    border-radius: 0 !important;
+    z-index: 99999 !important;
+  }
+  .receipt-print-80 {
+    width: 76mm !important;
+    max-width: 76mm !important;
+    padding: 2mm !important;
+    margin: 0 auto !important;
+    font-family: "JetBrains Mono", monospace !important;
+    color: #000000 !important;
+  }
+  .receipt-print-58 {
+    width: 54mm !important;
+    max-width: 54mm !important;
+    padding: 1.5mm !important;
+    margin: 0 auto !important;
+    font-family: "JetBrains Mono", monospace !important;
+    color: #000000 !important;
+  }
+  .receipt-print-a4 {
+    width: 190mm !important;
+    max-width: 190mm !important;
+    padding: 10mm !important;
+    margin: 0 auto !important;
+    color: #000000 !important;
+  }
+  .receipt-logo-thermal {
+    filter: grayscale(100%) contrast(135%);
+  }
+  .label-sheet-print {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+  @page {
+    margin: 4mm;
+  }
+}

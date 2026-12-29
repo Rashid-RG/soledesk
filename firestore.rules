@@ -1,0 +1,184 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net — default deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Helpers
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isStoreOwner(storeId) {
+      return isSignedIn() && request.auth.uid == storeId;
+    }
+
+    function isValidStoreProfile(data) {
+      return data.keys().hasAll(['ownerId', 'storeName', 'currencyCode', 'taxMode', 'primarySizeScale', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'storeName', 'currencyCode', 'taxMode', 'primarySizeScale', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 120
+        && data.currencyCode is string && data.currencyCode.size() >= 1 && data.currencyCode.size() <= 8
+        && data.taxMode in ['exclusive', 'inclusive']
+        && data.primarySizeScale in ['EU', 'US_M', 'US_W', 'UK']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSyncRecord(data) {
+      return data.keys().hasAll(['ownerId', 'collectionName', 'docId', 'operation', 'summary', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'collectionName', 'docId', 'operation', 'summary', 'amountCents', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.collectionName is string && data.collectionName.size() >= 1 && data.collectionName.size() <= 40 && data.collectionName.matches('^[a-zA-Z0-9_]+$')
+        && data.docId is string && data.docId.size() >= 1 && data.docId.size() <= 128 && data.docId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.operation in ['SET', 'UPDATE', 'DELETE']
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240
+        && (!('amountCents' in data) || (data.amountCents is int || data.amountCents is float))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSaleRecord(data) {
+      return data.keys().hasAll(['ownerId', 'receiptNo', 'status', 'grandTotalCents', 'taxCents', 'pairCount', 'cashierName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'receiptNo', 'status', 'grandTotalCents', 'taxCents', 'pairCount', 'cashierName', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.receiptNo is string && data.receiptNo.size() >= 1 && data.receiptNo.size() <= 40
+        && data.status in ['COMPLETED', 'PARTIALLY_RETURNED', 'EXCHANGED', 'VOIDED']
+        && (data.grandTotalCents is int || data.grandTotalCents is float) && data.grandTotalCents >= 0
+        && (data.taxCents is int || data.taxCents is float) && data.taxCents >= 0
+        && (data.pairCount is int || data.pairCount is float) && data.pairCount >= 0
+        && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerPrivate(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'phone', 'loyaltyPoints', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'phone', 'email', 'loyaltyPoints', 'preferredEuSize', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 32
+        && (!('email' in data) || (data.email is string && data.email.size() <= 120))
+        && (data.loyaltyPoints is int || data.loyaltyPoints is float) && data.loyaltyPoints >= 0
+        && (!('preferredEuSize' in data) || (data.preferredEuSize is int || data.preferredEuSize is float))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSyncEntity(data) {
+      return data.keys().hasAll(['ownerId', 'collectionName', 'docId', 'payloadJson', 'deleted', 'clientUpdatedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'collectionName', 'docId', 'payloadJson', 'deleted', 'clientUpdatedAt', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.collectionName in ['meta', 'settings', 'styles', 'variants', 'sales', 'heldSales', 'exchanges', 'storeCredits', 'customers', 'suppliers', 'purchaseOrders', 'stockTransfers', 'creditPayments', 'shifts', 'movements', 'auditLogs']
+        && data.docId is string && data.docId.size() >= 1 && data.docId.size() <= 100 && data.docId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.payloadJson is string && data.payloadJson.size() <= 900000
+        && data.deleted is bool
+        && data.clientUpdatedAt is string && data.clientUpdatedAt.size() >= 1 && data.clientUpdatedAt.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /stores/{storeId} {
+      allow get: if isValidId(storeId) && isStoreOwner(storeId);
+      allow create: if isValidId(storeId)
+        && isStoreOwner(storeId)
+        && isValidStoreProfile(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(storeId)
+        && isStoreOwner(storeId)
+        && isValidStoreProfile(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'currencyCode', 'taxMode', 'primarySizeScale', 'updatedAt']);
+      allow delete: if false;
+
+      match /syncRecords/{mutationId} {
+        allow get: if isValidId(storeId) && isValidId(mutationId) && isStoreOwner(storeId);
+        allow list: if isStoreOwner(storeId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(storeId) && isValidId(mutationId)
+          && isStoreOwner(storeId)
+          && isValidSyncRecord(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(storeId) && isValidId(mutationId)
+          && isStoreOwner(storeId)
+          && isValidSyncRecord(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['summary', 'amountCents', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /sales/{saleId} {
+        allow get: if isValidId(storeId) && isValidId(saleId) && isStoreOwner(storeId);
+        allow list: if isStoreOwner(storeId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(storeId) && isValidId(saleId)
+          && isStoreOwner(storeId)
+          && isValidSaleRecord(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(storeId) && isValidId(saleId)
+          && isStoreOwner(storeId)
+          && isValidSaleRecord(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && existing().status != 'VOIDED'
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /customersPrivate/{customerId} {
+        allow get: if isValidId(storeId) && isValidId(customerId) && isStoreOwner(storeId);
+        allow list: if isStoreOwner(storeId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(storeId) && isValidId(customerId)
+          && isStoreOwner(storeId)
+          && isValidCustomerPrivate(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(storeId) && isValidId(customerId)
+          && isStoreOwner(storeId)
+          && isValidCustomerPrivate(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'loyaltyPoints', 'preferredEuSize', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /entities/{entityKey} {
+        allow get: if isValidId(storeId) && isValidId(entityKey) && isStoreOwner(storeId);
+        allow list: if isStoreOwner(storeId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(storeId) && isValidId(entityKey)
+          && isStoreOwner(storeId)
+          && isValidSyncEntity(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(storeId) && isValidId(entityKey)
+          && isStoreOwner(storeId)
+          && isValidSyncEntity(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().collectionName == existing().collectionName
+          && incoming().docId == existing().docId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'deleted', 'clientUpdatedAt', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+  }
+}
