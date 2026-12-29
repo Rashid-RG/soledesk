@@ -6,7 +6,7 @@ import { commitSnapshot, RegisterChangedError, type StoredRegister } from '../st
 
 const field = 'mt-1.5 block min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-base font-normal outline-none focus:border-teal-700 focus:ring-2 focus:ring-teal-100';
 
-export function ShopSetup({ onCreated }: { onCreated: (store: StoredRegister) => void }) {
+export function ShopSetup({ onCreated, onRecover }: { onRecover: () => void; onCreated: (store: StoredRegister) => void }) {
   const [shop, setShop] = useState('');
   const [owner, setOwner] = useState('');
   const [pin, setPin] = useState('');
@@ -64,6 +64,9 @@ export function ShopSetup({ onCreated }: { onCreated: (store: StoredRegister) =>
           {error && <p role="alert" className="text-red-700">{error}</p>}
           <button type="submit" className="min-h-12 w-full rounded-lg bg-teal-700 text-white font-semibold hover:bg-teal-800 disabled:opacity-60">
             {saving ? 'Saving shop…' : 'Create shop'}
+          </button>
+          <button type="button" className="w-full py-1 text-teal-800 font-semibold" onClick={onRecover}>
+            Recover an existing shop
           </button>
         </fieldset>
       </form>

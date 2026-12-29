@@ -9,7 +9,7 @@ const DB_VERSION = 3;
 const SNAPSHOT_KEY = 'active-snapshot';
 export const CURRENT_SCHEMA_VERSION = 2;
 
-const COLLECTION_STORES = [
+export const COLLECTION_STORES = [
   'styles',
   'variants',
   'movements',
@@ -287,9 +287,49 @@ export function normalizeSnapshot(raw: POSDatabaseSnapshot): POSDatabaseSnapshot
   };
 }
 
+// None of this device-specific metadata is part of a portable shop snapshot.
+export interface Protection {
+  shopId: string;
+  generation: string;
+  ownerId: string;
+  key: CryptoKey;
+  resetVerifier: string | null;
+}
+
+export interface Rollback {
+  key: CryptoKey;
+  bytes: Uint8Array<ArrayBuffer>;
+}
+
+export interface RecoveryWrite {
+  protection?: Protection;
+  rollback?: Rollback;
+  resetLogin?: string;
+}
+
+export async function readRollback() {
+  return (await getDB()).get('meta', 'rollback') as Promise<Rollback | undefined>;
+}
+
+export interface BackupFolder {
+  directory: FileSystemDirectoryHandle;
+  id: string;
+  last?: { revision: number; verifiedAt: string; filename: string; slot: number; generation: string };
+}
+
+export async function readFolder() {
+  return (await getDB()).get('meta', 'backup-folder') as Promise<BackupFolder | undefined>;
+}
+
+export async function saveFolder(folder: BackupFolder) {
+  await (await getDB()).put('meta', folder, 'backup-folder');
+}
+
 export interface StoredRegister {
   snapshot: POSDatabaseSnapshot;
   revision: number;
+  protection?: Protection;
+  hasRollback?: boolean;
 }
 
 export class RegisterChangedError extends Error {
@@ -309,12 +349,14 @@ function revisionOf(value: unknown): number {
 export async function commitSnapshot(
   previous: StoredRegister | null,
   snapshot: POSDatabaseSnapshot,
+  recovery?: RecoveryWrite,
 ): Promise<StoredRegister> {
   const before = previous?.snapshot;
-  const dirty = COLLECTION_STORES.filter(name => !before || before[name] !== snapshot[name]);
+  const dirty = COLLECTION_STORES.filter(name => recovery || !before || before[name] !== snapshot[name]);
   const revision = (previous?.revision ?? 0) + 1;
   const db = await getDB();
-  const tx = db.transaction(['meta', ...dirty], 'readwrite', { durability: 'strict' });
+  const tx = db.transaction(['meta', ...dirty, ...(recovery && !previous ? ['snapshots' as const] : [])],
+    'readwrite', { durability: 'strict' });
   // Attach immediately: a failed request can also reject tx.done before the catch below.
   const done = tx.done;
   void done.catch(() => {});
@@ -326,6 +368,15 @@ export async function commitSnapshot(
       throw new RegisterChangedError();
     }
 
+    if (recovery && !previous) {
+      if (await meta.count() || await tx.objectStore('snapshots').count()) throw new RegisterChangedError();
+      for (const name of COLLECTION_STORES) {
+        if (await tx.objectStore(name).count()) throw new RegisterChangedError();
+      }
+    }
+    if (recovery?.protection) await meta.put(recovery.protection, 'protection');
+    if (recovery?.rollback) await meta.put(recovery.rollback, 'rollback');
+    if (recovery?.resetLogin) await meta.delete('pin-attempts:login-' + recovery.resetLogin);
     await meta.put(revision, 'revision');
     await meta.put(snapshot.schemaVersion ?? CURRENT_SCHEMA_VERSION, 'schemaVersion');
     if (before?.settings !== snapshot.settings) await meta.put(snapshot.settings, 'settings');
@@ -347,9 +398,41 @@ export async function commitSnapshot(
         oldRows.delete(row.id);
       }
       for (const key of oldRows.keys()) await store.delete(key);
+      // Read back inside this same transaction. Any mismatch still aborts every store.
+      if (recovery) {
+        const rows = await store.getAll();
+        const expected = new Map((snapshot[name] ?? []).map(row => [row.id, JSON.stringify(row)]));
+        if (rows.length !== expected.size || rows.some(row => expected.get(row.id) !== JSON.stringify(row))) {
+          throw new Error('Recovery verification failed for ' + name);
+        }
+      }
+    }
+    if (recovery) {
+      for (const field of ['settings', 'counters', 'schemaVersion'] as const) {
+        if (JSON.stringify(await meta.get(field)) !== JSON.stringify(snapshot[field])) {
+          throw new Error('Recovery metadata mismatch.');
+        }
+      }
+      if (recovery.protection) {
+        const saved = await meta.get('protection') as Protection;
+        const expected = recovery.protection;
+        if (saved.generation !== expected.generation || saved.shopId !== expected.shopId ||
+          saved.ownerId !== expected.ownerId || saved.resetVerifier !== expected.resetVerifier ||
+          saved.key.algorithm.name !== 'AES-GCM' || saved.key.extractable) {
+          throw new Error('Recovery key was not saved.');
+        }
+      }
+      if (recovery.rollback) {
+        const copy = await meta.get('rollback') as Rollback;
+        const expected = recovery.rollback.bytes;
+        if (copy.bytes.length !== expected.length || !expected.every((b, i) => b === copy.bytes[i])) {
+          throw new Error('Rollback copy mismatch.');
+        }
+      }
     }
     await done;
-    return { snapshot, revision };
+    return { snapshot, revision, protection: recovery?.protection ?? previous?.protection,
+      hasRollback: !!(recovery?.rollback || previous?.hasRollback) };
   } catch (error) {
     // A synchronous error (e.g. DataCloneError) does not automatically abort prior requests.
     try { tx.abort(); } catch { /* already aborted */ }
@@ -362,9 +445,9 @@ export async function loadLocalSnapshot(): Promise<StoredRegister | null> {
   const db = await getDB();
   const tx = db.transaction(['meta', 'snapshots', ...COLLECTION_STORES], 'readonly');
   const meta = tx.objectStore('meta');
-  const [settings, version, counters, revision, metaCount, rows] = await Promise.all([
+  const [settings, version, counters, revision, metaCount, protection, rollbackCount, rows] = await Promise.all([
     meta.get('settings'), meta.get('schemaVersion'), meta.get('counters'), meta.get('revision'),
-    meta.count(),
+    meta.count(), meta.get('protection'), meta.count('rollback'),
     Promise.all(COLLECTION_STORES.map(async name =>
       [name, await tx.objectStore(name).getAll()] as const)),
     tx.done,
@@ -398,7 +481,8 @@ export async function loadLocalSnapshot(): Promise<StoredRegister | null> {
   snapshot.exchanges.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   snapshot.shifts.sort((a, b) => Date.parse(b.openedAt) - Date.parse(a.openedAt));
   snapshot.syncOutbox.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  return { snapshot, revision: revisionOf(revision) };
+  return { snapshot, revision: revisionOf(revision), protection: protection as Protection | undefined,
+    hasRollback: !!rollbackCount };
 }
 
 export function exportSnapshotJson(snapshot: POSDatabaseSnapshot): string {
@@ -456,6 +540,13 @@ export function parseImportedSnapshot(rawJson: string, local?: POSDatabaseSnapsh
 // Keep it outside snapshots so reload, changing dialogs and restoring a backup cannot reset it.
 let checkingPin = false;
 export async function checkStaffPin(scope: string, candidates: string[], pin: string): Promise<void> {
+  return checkLimited(scope, 'PIN', async () => {
+    for (const candidate of candidates) if (await matchesPin(candidate, pin)) return true;
+    return false;
+  });
+}
+
+export async function checkLimited(scope: string, label: string, verify: () => Promise<boolean>): Promise<void> {
   if (checkingPin) throw new Error('A PIN check is already in progress.');
   checkingPin = true;
   const key = 'pin-attempts:' + scope;
@@ -469,14 +560,12 @@ export async function checkStaffPin(scope: string, candidates: string[], pin: st
     const count = (state && !state.until ? state.count : 0) + 1;
     // Reserve the attempt before asynchronous verification, even if the window closes.
     await db.put('meta', { count, until: count >= 5 ? now + 30_000 : 0 }, key);
-    for (const candidate of candidates) {
-      if (await matchesPin(candidate, pin)) {
-        await db.delete('meta', key);
-        return;
-      }
+    if (await verify()) {
+      await db.delete('meta', key);
+      return;
     }
     throw new Error(count >= 5 ? 'Too many attempts. Try again in 30 seconds.' :
-      'Incorrect PIN. ' + (5 - count) + ' attempts left.');
+      'Incorrect ' + label + '. ' + (5 - count) + ' attempts left.');
   } finally {
     checkingPin = false;
   }

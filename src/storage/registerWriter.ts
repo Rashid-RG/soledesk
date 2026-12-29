@@ -1,5 +1,5 @@
 import type { POSDatabaseSnapshot } from '../types/pos';
-import { commitSnapshot, RegisterChangedError, type StoredRegister } from './idbStore';
+import { commitSnapshot, RegisterChangedError, type RecoveryWrite, type StoredRegister } from './idbStore';
 
 export type Change = (snapshot: POSDatabaseSnapshot) => POSDatabaseSnapshot;
 export type WriteState = 'ready' | 'saving' | 'retry' | 'stale';
@@ -16,8 +16,17 @@ export class RegisterWriter {
     private stored: StoredRegister,
     private readonly publish: (snapshot: POSDatabaseSnapshot) => void,
     private readonly status: (state: WriteState) => void,
+    private readonly onCommit?: (store: StoredRegister) => void,
   ) {
     this.draft = stored.snapshot;
+  }
+
+  get current() { return this.stored; }
+
+  private notifyCommitted() {
+    // An observer must never turn a committed sale into an apparent checkout failure.
+    try { this.onCommit?.(this.stored); }
+    catch { console.error('Could not schedule a backup. Reopen the register to retry.'); }
   }
 
   get unsaved() {
@@ -28,7 +37,7 @@ export class RegisterWriter {
   update(change: Change) {
     if (this.stale) return;
     if (this.exclusive) {
-      // A background sync acknowledgement can arrive during a local transaction.
+      // Preserve edits queued during a local transaction.
       this.deferred.push(change);
       return;
     }
@@ -43,6 +52,7 @@ export class RegisterWriter {
         try {
           while (this.draft !== this.stored.snapshot) {
             this.stored = await commitSnapshot(this.stored, this.draft);
+            this.notifyCommitted();
           }
           if (!this.exclusive) this.status('ready');
         } catch (err) {
@@ -61,7 +71,7 @@ export class RegisterWriter {
     if (!this.stale) void this.flush().catch(() => {});
   }
 
-  async transact(change: Change) {
+  async transact(change: Change, recovery?: RecoveryWrite) {
     if (this.exclusive) throw new Error('A transaction is already being saved.');
     if (this.stale) throw new RegisterChangedError();
     this.exclusive = true;
@@ -69,9 +79,10 @@ export class RegisterWriter {
     try {
       await this.flush();
       const next = change(this.stored.snapshot);
-      this.stored = await commitSnapshot(this.stored, next);
+      this.stored = await commitSnapshot(this.stored, next, recovery);
       this.draft = next;
       this.publish(next);
+      this.notifyCommitted();
     } catch (err) {
       if (err instanceof RegisterChangedError) this.stale = true;
       throw err;

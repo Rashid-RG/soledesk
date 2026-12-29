@@ -24,6 +24,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineBanner } from './components/OfflineBanner';
 import { ToastStack } from './components/ToastStack';
 import { PinLockScreen } from './components/PinLockScreen';
+import { Recovery } from './components/Recovery';
 import { ManagerPinModal } from './components/ManagerPinModal';
 import { canSignIn } from './domain/staff';
 
@@ -102,9 +103,11 @@ class AppErrorBoundary extends React.Component<
 }
 
 const Session: React.FC = () => {
-  const { isLocked, db, activeStore, unlockWithOperator } = usePOS();
+  const [reset, setReset] = useState(false);
+  const { isLocked, db, activeStore, unlockWithOperator, backup } = usePOS();
   if (isLocked) {
-    return <PinLockScreen settings={db.settings} activeStore={activeStore}
+    if (reset) return <Recovery reset={backup.resetOwner} onCancel={() => setReset(false)} />;
+    return <PinLockScreen onReset={backup.canReset ? () => setReset(true) : undefined} settings={db.settings} activeStore={activeStore}
       operators={db.settings.operators.filter(op => canSignIn(op, db.settings))}
       onUnlock={unlockWithOperator} />;
   }
@@ -118,15 +121,15 @@ const POSShell: React.FC = () => {
     activeStore,
     switchStore,
     lowStockStyleCount,
-    pendingSyncCount,
+    backup,
     isOnline,
-    cloudUser,
     lockCounter,
     verifyManagerPin,
     pushToast,
   } = usePOS();
 
   const [activePage, setActivePage] = useState<NavPage>('register');
+  const [openBackups, setOpenBackups] = useState(false);
   const [labelStyleId, setLabelStyleId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [pendingGate, setPendingGate] = useState<{
@@ -147,6 +150,7 @@ const POSShell: React.FC = () => {
       pushToast('Sign in as a manager to manage suppliers.', 'warn');
       return;
     }
+    setOpenBackups(false);
     setActivePage(page);
     setMobileNavOpen(false);
   };
@@ -191,7 +195,6 @@ const POSShell: React.FC = () => {
             const Icon = item.icon;
             const active = activePage === item.id;
             const showLowCount = item.id === 'suppliers' && lowStockStyleCount > 0;
-            const showSyncCount = item.id === 'settings' && pendingSyncCount > 0;
             return (
               <button
                 key={item.id}
@@ -214,11 +217,6 @@ const POSShell: React.FC = () => {
                     title={`${lowStockStyleCount} style(s) need restocking`}
                   >
                     {lowStockStyleCount}
-                  </span>
-                )}
-                {showSyncCount && (
-                  <span className="text-[11px] font-numeric font-semibold text-[#0F766E]">
-                    {pendingSyncCount}
                   </span>
                 )}
               </button>
@@ -251,7 +249,7 @@ const POSShell: React.FC = () => {
             <div className="min-w-0">
               <div className="font-semibold text-[#111827] truncate">{activeOperator.name}</div>
               <div className="text-[11px] text-[#6B7280] mt-0.5 capitalize">
-                {owner ? 'Owner' : activeOperator.role} · {isOnline ? (cloudUser ? 'Cloud linked' : 'Local ready') : 'Offline'}
+                {owner ? 'Owner' : activeOperator.role} · {isOnline ? 'Local ready' : 'Offline'}
               </div>
             </div>
             <button
@@ -356,6 +354,16 @@ const POSShell: React.FC = () => {
           </span>
         </header>
 
+        {(backup.status.error || (owner && (!backup.canReset || (!backup.status.pending && !backup.status.folder)))) && activePage !== 'settings' && (
+            <div role="status" className="no-print bg-amber-50 px-5 py-2 text-xs text-amber-900">
+              {backup.status.error ? 'Backup needs attention. Changes are saved on this counter.' :
+                !backup.canReset ? 'Set up your owner recovery key.' : 'Choose a folder for automatic backups.'}
+              {owner && <button className="ml-2 font-semibold underline" onClick={() => {
+                setOpenBackups(true);
+                setActivePage('settings');
+              }}>Open backups</button>}
+            </div>
+          )}
         <main className="flex-1 min-h-0 overflow-y-auto">
           <Suspense
             fallback={
@@ -379,7 +387,7 @@ const POSShell: React.FC = () => {
             {activePage === 'customers' && <CustomersPage />}
             {activeOperator.role === 'manager' && activePage === 'suppliers' && <SuppliersPage />}
             {activePage === 'reports' && <ReportsPage />}
-            {owner && activePage === 'settings' && <SettingsPage />}
+            {owner && activePage === 'settings' && <SettingsPage openBackups={openBackups} />}
           </Suspense>
         </main>
       </div>

@@ -4,6 +4,8 @@ import { JSDOM } from 'jsdom';
 import { build } from 'esbuild';
 import { openDB } from 'idb';
 import { createSeedDatabase } from '../src/data/seedData.ts';
+import { seal } from '../src/storage/backup.ts';
+import { normalizeSnapshot } from '../src/storage/idbStore.ts';
 import { hashPin } from '../src/domain/pinCrypto.ts';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -184,7 +186,7 @@ test('owner approval protects staff changes and locking ends the settings sessio
   assert.equal(screen.queryByText('Settings'), null);
   await enterPin('829481');
   await click('Settings');
-  await click('Sync & Operators');
+  await click('Staff');
   await click('Add Staff');
   fill(await screen.findByLabelText('Staff name'), 'Test cashier');
   fill(screen.getByLabelText('Staff PIN'), '731089');
@@ -207,7 +209,7 @@ test('owner approval protects staff changes and locking ends the settings sessio
   await enterPin('731089');
   await click('Settings');
   await screen.findByText(/Ask the owner/);
-  assert.equal(screen.queryByText('Sync & Operators'), null);
+  assert.equal(screen.queryByText('Staff'), null);
   await click('Customers');
   await screen.findByText('Customers & Loyalty');
   assert.equal(screen.queryByText('Export CSV'), null);
@@ -224,13 +226,30 @@ test('restore rejects a cashier PIN, retains local staff and locks after owner a
   await enterPin('829481');
   await click('Settings');
   await click('Windows App & Backups');
-  await screen.findByText('Restore Backup');
+  await click('Create recovery key');
+  const code = container.querySelector('code').textContent;
+  fill(screen.getByLabelText('Confirm the last 8 characters'), code.slice(-8));
+  await click('Activate recovery');
+  fill(await screen.findByLabelText('Owner PIN'), '829481');
+  await click('Approve');
+  await screen.findByText('Choose backup folder');
   const before = await readLedger();
   const local = before.meta.find(row => row.operators);
-  const backup = createSeedDatabase();
-  fireEvent.change(container.querySelector('input[accept="application/json"]'), {
-    target: { files: [{ text: async () => JSON.stringify(backup) }] },
+  const backup = normalizeSnapshot(createSeedDatabase());
+  const protection = before.meta.find(row => row.resetVerifier);
+  backup.settings = { ...backup.settings,
+    operators: local.operators, ownerOperatorId: local.ownerOperatorId, activeOperatorId: local.activeOperatorId,
+  };
+  const bytes = await seal({ snapshot: backup, protection, revision: 1 });
+  const input = screen.getByLabelText('Verify a backup to restore');
+  const submitFile = data => fireEvent.change(input, {
+    target: { files: [{ size: data.byteLength, arrayBuffer: async () => data.buffer }] },
   });
+  submitFile(new TextEncoder().encode(JSON.stringify(backup)));
+  await screen.findByText(/Plain JSON cannot be verified/);
+  assert.equal(screen.queryByText('Replace records'), null);
+  submitFile(bytes);
+  await click('Replace records');
   fill(await screen.findByLabelText('Owner PIN'), '731089');
   await click('Approve');
   await screen.findByText(/Incorrect PIN/);
@@ -241,13 +260,34 @@ test('restore rejects a cashier PIN, retains local staff and locks after owner a
   const restored = await readLedger();
   assert.equal(restored.sales.length, backup.sales.length);
   assert.deepEqual(restored.meta.find(row => row.operators).operators, local.operators);
-  assert.equal(screen.queryByText(backup.settings.operators[0].name), null);
+  assert.equal(screen.queryByText(createSeedDatabase().settings.operators[0].name), null);
+  await enterPin('829481');
+  await click('Settings');
+  await click('Windows App & Backups');
+  await click('Review undo copy');
+  await click('Undo last restore');
+  fill(await screen.findByLabelText('Owner PIN'), '829481');
+  await click('Approve');
+  await screen.findByText('Sign in to open register');
+  assert.deepEqual((await readLedger()).sales, before.sales);
+  await click('Forgot owner PIN?');
+  fill(await screen.findByLabelText('Recovery key'), code);
+  fill(screen.getByLabelText('New owner PIN'), '285714');
+  fill(screen.getByLabelText('Confirm new PIN'), '285714');
+  await click('Change owner PIN');
+  await click('Back to sign-in');
+  await screen.findByText('Sign in to open register');
+  assert.equal(screen.queryByText('Forgot owner PIN?'), null);
+  await enterPin('285714');
+  await screen.findByText('Your catalog is empty');
 });
 
 test('late checkout abort preserves split payment, retry and double-click save exactly once', async t => {
   // An existing pre-registration shop has its own PIN, starter accounts, and stock.
   const seed = createSeedDatabase();
   const db = await openDB('soledesk-pos-db');
+  await db.delete('meta', 'protection');
+  await db.delete('meta', 'rollback');
   const settings = { ...seed.settings, setupCompleted: true, requirePinLogin: false,
     operators: seed.settings.operators.map((op, i) => i ? op : { ...op, pin: hashPin('4851') }) };
   await db.put('meta', settings, 'settings');

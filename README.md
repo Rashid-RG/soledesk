@@ -12,7 +12,8 @@ SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for f
   - Per-collection IndexedDB (`DB_VERSION = 3`) with atomic dirty-diff writes and automatic migration from legacy v2 snapshots.
   - Local PBKDF2-SHA256 staff PINs with independent random salts and 600,000 iterations. Five failed attempts trigger a 30-second pause that survives reloading. Sign-in limits apply per account. Manager and owner approval prompts share one limit.
   - Persisted monotonic document counters per store/type.
-- **Cloud Backup & Bidirectional Sync**: Optional Firebase Auth (Google, verified email) + Firestore sync using `stores/{storeId}/entities/{entityKey}` with record merging (union sales with terminal `VOIDED` protection, soft-delete tombstones, branch stock merging, cursor-paginated pull).
+- **Protected backups** use an owner-selected folder, rotating encrypted files,
+  readback verification, restore previews, one local undo copy and owner PIN recovery.
 
 ## TEST branch • Single-counter validation
 
@@ -32,7 +33,8 @@ stock or issue the same receipt number. Keep multi-counter operation out of this
   stale writer using this build from replacing a more recent local transaction.
 - The test suite simulates storage failures, stale writes, concurrent windows and restart.
   Before a live pilot, repeat checkout and recovery on actual hardware, including sleep
-  and power interruption. Cloud synchronization is separate from the local commit.
+  and power interruption. The pilot keeps the local outbox for compatibility.
+  Firestore login, automatic uploads and cloud merging are disabled in the app.
 
 ## Registering a shop on TEST
 
@@ -41,7 +43,7 @@ stock or issue the same receipt number. Keep multi-counter operation out of this
 2. Review the main branch, tax settings and receipt details in **Settings**.
    New shops start in LKR with simplified receipts, 0% default tax and SSCL off.
    LankaQR starts disabled. Confirm merchant and bank details before testing it.
-3. In **Settings → Sync & Operators**, add a cashier or manager with a unique PIN.
+3. In **Settings → Staff**, add a cashier or manager with a unique PIN.
    The owner must confirm staff changes and restores with the current owner PIN.
    Add products in **Inventory**, then open the shift in **Reports**.
 4. Lock the counter before handing it over. Each staff member signs in with a PIN.
@@ -55,15 +57,65 @@ stock or issue the same receipt number. Keep multi-counter operation out of this
   Where that account is absent, only a single eligible manager can be inferred.
   Unchanged starter PINs are disabled. Earlier personal PINs upgrade their stored
   verifier at sign-in. Use a new 6–8 digit PIN when editing credentials.
-- If only starter accounts remain or ownership is unclear, preserve the profile
-  and seek assistance. There is no self-service owner PIN recovery or reset to
-  sample data. Use a separate profile to try a new shop.
-- New JSON backups and sync data omit staff accounts and PIN verifiers. A restore
-  replaces business records, keeps local staff and locks the register. On a fresh
-  profile, register the owner first and review branch assignments after restore.
-  Protect the files as sensitive business data. Older backups may contain PIN hashes.
+- Preserve older profiles with only starter accounts or unclear ownership.
+  Recovery requires prior enrollment. There is no default reset PIN.
+- Keep legacy JSON backups private. They lack authenticated shop identity and
+  cannot be restored by this build. Make a protected backup from the original
+  register before testing a move. Earlier JSON files may include PIN verifiers.
 - PIN checks control access in the app on a trusted counter. Anyone with direct
   access to the browser database can read or change local data. Restrict OS access.
+
+## Protecting the counter
+
+1. Sign in as the owner and select **Open backups** or **Settings → Windows App & Backups**.
+   Select **Create recovery key**. Store all eight groups of characters separately
+   from the backup files, confirm the last group and enter your owner PIN.
+   Anyone with the key and a backup can read the shop data. Never send the key to support.
+2. Select **Choose backup folder** and grant read/write access to a dedicated
+   synced folder or external drive. Check **Last verified in folder**. This is
+   local readback verification. Check the remote copy with the sync provider.
+   A folder on the same disk alone leaves the shop exposed to loss of that disk.
+3. Once enrolled and connected, the app saves after local commits, combining
+   changes for roughly 1.5 seconds. It also runs on startup and tries to flush
+   when hidden. It cannot run while closed. An interrupted or offline backup
+   can lag behind the register. Before closing, use **Back up now** and check
+   the verified time. Reconnect if folder permissions expire. Backup failure
+   leaves local billing available.
+4. Each folder selection and key starts a series of seven rotating snapshots.
+   These are the latest writes, not seven days of history. Use **Download encrypted
+   backup** for a separate archive or where folder access is unsupported. Manual
+   downloads do not advance the verified folder time. Keep the newest working
+   file and its matching key. The current file size limit is 64 MiB.
+
+Backups use AES-256-GCM with a fresh random IV and a random 256-bit recovery key.
+The browser keeps a non-exportable encryption key and a separate reset verifier.
+The encrypted payload contains business records including historical staff names
+on invoices and audits. It excludes login accounts, PIN verifiers and recovery
+credentials. Local IndexedDB records remain accessible to the device user.
+
+## Recovery drill on disposable data
+
+- **Forgotten owner PIN** — Choose **Forgot owner PIN?** on the lock screen.
+  Use the saved key and a new PIN. The reset is rate-limited and single-use
+  on this register. Sign in and issue a new key immediately. The previous key
+  continues to decrypt files made with it. Keep it for those files.
+- **Existing register** — Hold the basket. In Backups, select a file from the
+  current key series. Check the shop, date, invoice count, sales and stock before
+  authorizing replacement with the current owner PIN. This replaces later records.
+  The app checks file authentication, shop ID, all collections, unique IDs, invoice
+  and payment totals, balances and stock. It preserves local staff and the highest
+  document counters. The replacement and encrypted pre-restore copy commit
+  together after transactional readback. The register then locks. To reverse it,
+  sign in and select **Review undo copy**. Each replacement updates the undo copy.
+- **Replacement counter** — Stop using the old counter first. On a fresh profile
+  select **Recover an existing shop** before creating a shop. Provide the latest
+  protected file and its original key. Check the preview, create a new owner and
+  sign in. Issue a fresh key, reconnect the folder and add staff. Verify invoice
+  numbers, stock, customer balances, shifts and any payments since the backup
+  before trading. A fresh profile cannot detect newer records on another device.
+- **Missing key or unreadable database** — Keep the original profile and backups.
+  If the owner can still sign in, issue a replacement key and verify a new file.
+  Without the matching key there is no fallback to decrypt a protected backup.
 
 ## Development
 
@@ -85,21 +137,18 @@ npm run dev
 | `npm run build` | Build production bundle and PWA service worker to `dist/` |
 | `npm run preview` | Preview the production build locally |
 
-## Deployment (Firebase)
+## TEST deployment scope
 
-1. Verify `firebase-applet-config.json` points to your Firebase project and Google Sign-In is enabled.
-2. Deploy Firestore security rules and Hosting:
-   ```bash
-   npx firebase-tools deploy --only firestore:rules,hosting
-   ```
-3. Follow the registration steps above on a disposable counter profile first.
+Serve the production build over HTTPS to a disposable single counter. The legacy
+Firebase client and rules remain in the repository for separate review. This
+build does not connect to them. Keep older clients closed during testing.
 
 ## Pre-Production Checklist
 
 - Confirm the shop contains only intended accounts, branches and business records.
 - Test your physical USB HID barcode scanner and `80mm`/`58mm` receipt or label printer.
 - Confirm VAT, SSCL, and IRD Tax Invoice formatting/numbering requirements with your accountant.
-- Run a live two-device sync check (**Push Full Store** → **Pull & Merge**) against your deployed Firestore rules.
+- Verify the off-site file, expired permissions, fresh-profile restore and rollback on the intended equipment.
 - Visually confirm LankaQR payments in your bank app/SMS before finalizing QR sales (no bank webhook integration is included).
 
 ## Notes

@@ -2,14 +2,10 @@ import React, { useRef, useState } from 'react';
 import {
   Building2,
   Check,
-  Cloud,
-  CloudOff,
-  Download,
   Image as ImageIcon,
   Pencil,
   Plus,
   Printer,
-  RefreshCw,
   Trash2,
   Upload,
   X,
@@ -28,7 +24,7 @@ import type {
   TaxMode,
 } from '../types/pos';
 import { ALL_RETAIL_CATEGORIES } from '../data/shop';
-import { exportSnapshotJson, parseImportedSnapshot } from '../storage/idbStore';
+import { BackupPanel } from '../components/BackupPanel';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ManagerPinModal } from '../components/ManagerPinModal';
 import { hasMerchant } from '../domain/lankaQr';
@@ -36,25 +32,13 @@ import { newPinError } from '../domain/pinCrypto';
 import { isStarter } from '../domain/staff';
 import { ReceiptModal } from '../components/ReceiptModal';
 
-type SettingsTab = 'branches' | 'tax' | 'categories' | 'sync' | 'app';
+type SettingsTab = 'branches' | 'tax' | 'categories' | 'staff' | 'app';
 
-export const SettingsPage: React.FC = () => {
+export const SettingsPage: React.FC<{ openBackups?: boolean }> = ({ openBackups }) => {
   const {
     db,
-    isOnline,
     activeOperator,
     activeStore,
-    pendingSyncCount,
-    failedSyncCount,
-    cloudUser,
-    isSyncing,
-    lastSyncedAt,
-    signInCloud,
-    signOutCloud,
-    drainSyncOutbox,
-    retryFailedSync,
-    pushFullBackupToCloud,
-    pullFromCloud,
     lockCounter,
     upsertOperator,
     deleteOperator,
@@ -63,15 +47,13 @@ export const SettingsPage: React.FC = () => {
     upsertStore,
     deleteStore,
     applySriLankaPreset,
-    importBackupSnapshot,
     pushToast,
   } = usePOS();
 
   const { isInstallable, isInstalled, install } = usePWAInstall();
-  const fileRef = useRef<HTMLInputElement>(null);
   const companyLogoInputRef = useRef<HTMLInputElement>(null);
   const branchLogoInputRef = useRef<HTMLInputElement>(null);
-  const [tab, setTab] = useState<SettingsTab>('branches');
+  const [tab, setTab] = useState<SettingsTab>(openBackups ? 'app' : 'branches');
   const [previewReceipt, setPreviewReceipt] = useState<Sale | null>(null);
 
   // Branch editor modal state
@@ -208,35 +190,6 @@ export const SettingsPage: React.FC = () => {
     setEditingBranch(null);
   };
 
-  const handleDownloadBackup = () => {
-    const json = exportSnapshotJson(db);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `soledesk-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    pushToast('Exported local JSON backup', 'ok');
-  };
-
-  const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const snap = parseImportedSnapshot(text, db.settings);
-      setApproval({
-        title: 'Replace local records?',
-        description: `Restore ${snap.settings.storeName} with ${snap.sales.length} invoices. This replaces local business records and keeps this register’s staff. Sign in again after restoring.`,
-        run: pin => importBackupSnapshot(snap, pin),
-      });
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Invalid backup file.', 'error');
-    }
-    e.target.value = '';
-  };
-
   const handleCompanyLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -330,7 +283,7 @@ export const SettingsPage: React.FC = () => {
             Multi-Store & System Settings
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
-            Configure store branches, Sri Lanka tax & receipts, product categories, operators, cloud sync, and Windows installation.
+            Configure store branches, Sri Lanka tax & receipts, product categories, staff, protected backups, and Windows installation.
           </p>
         </div>
 
@@ -347,7 +300,7 @@ export const SettingsPage: React.FC = () => {
             { id: 'branches', label: 'Branches & Stores' },
             { id: 'tax', label: 'Sri Lanka Tax & Receipts' },
             { id: 'categories', label: 'Products & Categories' },
-            { id: 'sync', label: 'Sync & Operators' },
+            { id: 'staff', label: 'Staff' },
             { id: 'app', label: 'Windows App & Backups' },
           ] as Array<{ id: SettingsTab; label: string }>
         ).map((t) => (
@@ -866,117 +819,8 @@ export const SettingsPage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 4: SYNC & OPERATORS */}
-      {tab === 'sync' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-          <section className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                {isOnline && cloudUser ? (
-                  <Cloud className="w-5 h-5 text-[#0F766E]" />
-                ) : (
-                  <CloudOff className="w-5 h-5 text-[#6B7280]" />
-                )}
-                <div>
-                  <h2 className="text-base font-semibold text-[#111827]">Background Cloud Sync</h2>
-                  <p className="text-xs text-[#6B7280]">
-                    {cloudUser
-                      ? `Signed in as ${cloudUser.email}`
-                      : 'Running offline-first on local IndexedDB storage'}
-                  </p>
-                </div>
-              </div>
-              <span
-                className={`text-xs font-semibold ${isOnline ? 'text-[#15803D]' : 'text-[#B45309]'}`}
-              >
-                {isOnline ? 'Online' : 'Offline'}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-3 gap-3 bg-[#F6F7F9] border border-[#E2E6EC] rounded-lg p-3.5 text-xs">
-              <div>
-                <div className="text-[#6B7280]">Pending Queue</div>
-                <div className="text-lg font-bold font-numeric text-[#111827] mt-0.5">
-                  {pendingSyncCount}
-                </div>
-              </div>
-              <div>
-                <div className="text-[#6B7280]">Failed Retries</div>
-                <div
-                  className={`text-lg font-bold font-numeric mt-0.5 ${
-                    failedSyncCount > 0 ? 'text-[#DC2626]' : 'text-[#111827]'
-                  }`}
-                >
-                  {failedSyncCount}
-                </div>
-              </div>
-              <div>
-                <div className="text-[#6B7280]">Last Sync</div>
-                <div className="text-xs font-numeric font-semibold text-[#111827] mt-2">
-                  {lastSyncedAt ? new Date(lastSyncedAt).toLocaleTimeString() : 'Local only'}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {!cloudUser ? (
-                <button
-                  type="button"
-                  onClick={signInCloud}
-                  className="min-h-[40px] px-4 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D645E]"
-                >
-                  Connect Google Cloud Sync
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    disabled={!isOnline || isSyncing}
-                    onClick={drainSyncOutbox}
-                    className="min-h-[40px] px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D645E] disabled:opacity-40"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                    {isSyncing ? 'Syncing…' : 'Sync Queue'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!isOnline || isSyncing}
-                    onClick={pushFullBackupToCloud}
-                    className="min-h-[40px] px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9] disabled:opacity-40"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    Push Full Store
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!isOnline || isSyncing}
-                    onClick={pullFromCloud}
-                    className="min-h-[40px] px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9] disabled:opacity-40"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Pull & Merge
-                  </button>
-                  {failedSyncCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={retryFailedSync}
-                      className="min-h-[40px] px-3.5 rounded-lg border border-[#FECACA] text-xs font-semibold text-[#DC2626]"
-                    >
-                      Retry Failed
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={signOutCloud}
-                    className="min-h-[40px] px-3.5 rounded-lg border border-[#E2E6EC] text-xs font-medium text-[#4B5563]"
-                  >
-                    Disconnect
-                  </button>
-                </>
-              )}
-            </div>
-          </section>
-
+      {tab === 'staff' && (
+        <div className="max-w-2xl">
           <section className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -1067,6 +911,7 @@ export const SettingsPage: React.FC = () => {
       {/* TAB 5: WINDOWS APP & BACKUPS */}
       {tab === 'app' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+          <BackupPanel />
           <div className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-3">
             <h2 className="text-base font-semibold text-[#111827]">Windows Counter Installation</h2>
             <p className="text-xs text-[#6B7280] leading-relaxed">
@@ -1092,40 +937,6 @@ export const SettingsPage: React.FC = () => {
             )}
           </div>
 
-          <div className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-4">
-            <h2 className="text-base font-semibold text-[#111827]">Local Database Backup</h2>
-            <p className="text-xs text-[#6B7280]">
-              Export or restore business records as JSON. Staff accounts and PINs stay on this register.
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={handleDownloadBackup}
-                className="min-h-[40px] px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] text-xs font-medium text-[#111827] hover:bg-[#F6F7F9]"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Export JSON Backup
-              </button>
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                className="min-h-[40px] px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] text-xs font-medium text-[#111827] hover:bg-[#F6F7F9]"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                Restore Backup
-              </button>
-              <input
-                ref={fileRef}
-                type="file"
-                accept="application/json"
-                onChange={handleRestoreFile}
-                className="hidden"
-              />
-            </div>
-            <div className="pt-3 border-t border-[#F1F3F5] text-xs text-[#6B7280]">
-              Built and maintained by <strong className="text-[#111827]">RS Nextward</strong>.
-            </div>
-          </div>
         </div>
       )}
 

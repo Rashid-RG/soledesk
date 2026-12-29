@@ -3,7 +3,7 @@ import { WifiOff } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
 
 export const OfflineBanner: React.FC = () => {
-  const { isOnline, pendingSyncCount } = usePOS();
+  const { isOnline } = usePOS();
   if (isOnline) return null;
 
   return (
@@ -15,7 +15,6 @@ export const OfflineBanner: React.FC = () => {
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
       <span>
         Offline Mode — Saving locally
-        {pendingSyncCount > 0 ? ` (${pendingSyncCount} pending sync)` : ''}
       </span>
     </div>
   );

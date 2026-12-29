@@ -6,6 +6,7 @@ interface PinLockScreenProps {
   settings: StoreSettings;
   activeStore: StoreBranch;
   operators: OperatorAccount[];
+  onReset?: () => void;
   onUnlock: (id: string, pin: string) => Promise<void>;
 }
 
@@ -13,6 +14,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   settings,
   activeStore,
   operators,
+  onReset,
   onUnlock,
 }) => {
   const [selectedOpId, setSelectedOpId] = useState<string>(
@@ -181,6 +183,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
 
           <div className="text-[11px] text-[#9CA3AF] flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F1F3F5]">
             <div className="flex items-center gap-3">
+              {onReset && <button type="button" disabled={checking} className="text-teal-800 font-semibold text-sm" onClick={onReset}>Forgot owner PIN?</button>}
               <span>Powered by {settings.companyName || 'RS Nextward'}</span>
             </div>
           </div>

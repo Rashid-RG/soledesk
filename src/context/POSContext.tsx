@@ -1,5 +1,4 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
 import type {
   AuditLogEntry,
   CartItem,
@@ -48,24 +47,9 @@ import { checkStaffPin, type StoredRegister } from '../storage/idbStore';
 import { RegisterWriter, type Change, type WriteState } from '../storage/registerWriter';
 import { RegisterGate, StorageNotice } from './RegisterGate';
 import { validateCheckout } from '../domain/checkout';
-import {
-  auth,
-  ensureStoreProfile,
-  pullCloudEntities,
-  pushCustomerToCloud,
-  pushDeletedEntityToCloud,
-  pushEntityToCloud,
-  pushFullSnapshotToCloud,
-  pushOutboxMutationToCloud,
-  pushSaleToCloud,
-  signInWithGooglePopup,
-  signOutGoogle,
-  testConnection,
-} from '../firebase/client';
-import {
-  mergeCloudEntitiesIntoSnapshot,
-  type SyncCollectionName,
-} from '../domain/syncMerge';
+import { readRollback } from '../storage/idbStore';
+import { auditRecovery, enroll, inspect, prepareOwnerReset, prepareRestore, seal, type Backup } from '../storage/backup';
+import { AutomaticBackup, type BackupStatus } from '../storage/automaticBackup';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
 export interface ToastMessage {
@@ -97,8 +81,6 @@ interface POSContextValue {
   activeShift: ShiftSession | null;
   lowStockVariants: ShoeVariant[];
   lowStockStyleCount: number;
-  pendingSyncCount: number;
-  failedSyncCount: number;
 
   // Cart state
   cart: CartItem[];
@@ -155,7 +137,6 @@ interface POSContextValue {
   upsertStore: (branch: StoreBranch) => void;
   deleteStore: (storeId: string) => void;
   applySriLankaPreset: () => void;
-  importBackupSnapshot: (snapshot: POSDatabaseSnapshot, ownerPin: string) => Promise<void>;
 
   // Inter-Branch Transfers & Customer Credit
   createStockTransfer: (input: {
@@ -174,22 +155,27 @@ interface POSContextValue {
     note?: string;
   }) => Promise<CreditPayment | null>;
 
-  // Cloud Sync
-  cloudUser: User | null;
-  authReady: boolean;
-  isSyncing: boolean;
-  lastSyncedAt: string | null;
-  signInCloud: () => Promise<void>;
-  signOutCloud: () => Promise<void>;
-  drainSyncOutbox: () => Promise<void>;
-  retryFailedSync: () => Promise<void>;
-  pushFullBackupToCloud: () => Promise<void>;
-  pullFromCloud: () => Promise<void>;
+  backup: {
+    status: BackupStatus;
+    configured: boolean;
+    canReset: boolean;
+    canUndo: boolean;
+    activate: (code: string, pin: string) => Promise<void>;
+    save: (folder?: FileSystemDirectoryHandle) => Promise<void>;
+    download: () => Promise<Uint8Array<ArrayBuffer>>;
+    preview: (bytes?: Uint8Array<ArrayBuffer>) => Promise<RestorePreview>;
+    resetOwner: (code: string, pin: string) => Promise<void>;
+  };
 
   // Toasts
   toasts: ToastMessage[];
   pushToast: (text: string, tone?: ToastMessage['tone']) => void;
   dismissToast: (id: string) => void;
+}
+
+export interface RestorePreview {
+  backup: Backup;
+  approve: (pin: string) => Promise<void>;
 }
 
 const POSContext = createContext<POSContextValue | null>(null);
@@ -226,10 +212,12 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   const [db, setDb] = useState(initial.snapshot);
   const dbRef = useRef(db);
   const [writeState, setWriteState] = useState<WriteState>('ready');
+  const [backupStatus, setBackupStatus] = useState<BackupStatus>({});
+  const [automatic] = useState(() => new AutomaticBackup(setBackupStatus));
   const [writer] = useState(() => new RegisterWriter(initial, snapshot => {
     dbRef.current = snapshot;
     setDb(snapshot);
-  }, setWriteState));
+  }, setWriteState, store => automatic.schedule(store)));
   const writing = writeState !== 'ready';
 
   const isOnline = useOnlineStatus();
@@ -241,11 +229,17 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   const [loyaltyPointsToRedeem, setLoyaltyPointsToRedeem] = useState(0);
   const [cartNote, setCartNote] = useState('');
 
-  // Cloud auth & sync
-  const [cloudUser, setCloudUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  useEffect(() => {
+    automatic.start(writer.current);
+    const flush = () => {
+      if (document.visibilityState === 'hidden' && writer.current.protection) void automatic.run();
+    };
+    document.addEventListener('visibilitychange', flush);
+    return () => {
+      document.removeEventListener('visibilitychange', flush);
+      automatic.stop();
+    };
+  }, [automatic, writer]);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -283,16 +277,6 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     }
   }, [writer, pushToast]);
 
-  // Firebase Auth listener & startup connection check
-  useEffect(() => {
-    testConnection();
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setCloudUser(u);
-      setAuthReady(true);
-    });
-    return unsub;
-  }, []);
-
   const activeOperator = useMemo(
     () =>
       db.settings.operators.find((o) => o.id === db.settings.activeOperatorId) ??
@@ -327,16 +311,6 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     }
     return affected.size;
   }, [lowStockVariants, db.styles]);
-
-  const pendingSyncCount = useMemo(
-    () => db.syncOutbox.filter((i) => i.status === 'PENDING' || i.status === 'SYNCING').length,
-    [db.syncOutbox],
-  );
-
-  const failedSyncCount = useMemo(
-    () => db.syncOutbox.filter((i) => i.status === 'FAILED').length,
-    [db.syncOutbox],
-  );
 
   const appendOutbox = (
     list: SyncOutboxItem[],
@@ -2012,339 +1986,65 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     pushToast('Applied Sri Lanka preset (LKR Rs. · 18% VAT Tax Invoice · +94)', 'ok');
   }, [requireOwner, updateDb, pushToast]);
 
-  const importBackupSnapshot = useCallback(
-    async (snapshot: POSDatabaseSnapshot, ownerPin: string) => {
-      const local = await authorizeOwner(ownerPin);
-      const next = { ...snapshot, settings: withLocalStaff(snapshot.settings, local) };
-      if (!await commitDb(() => next)) throw new Error('Restore failed. Check storage and retry.');
-      clearCart();
-      lockCounter();
+  // Single-counter pilot. Only verified whole-shop restores may replace the ledger.
+  const backup: POSContextValue['backup'] = {
+    status: backupStatus,
+    configured: !!writer.current.protection,
+    canReset: !!writer.current.protection?.resetVerifier,
+    canUndo: !!writer.current.hasRollback,
+    async activate(code, pin) {
+      const start = session.current;
+      const settings = await authorizeOwner(pin);
+      const protection = await enroll(code, activeOperator.id, writer.current.protection?.shopId);
+      if (start !== session.current || settings !== dbRef.current.settings) throw new Error('Sign in again.');
+      await writer.transact(prev => auditRecovery(prev, 'RECOVERY_ENROLLED', 'Issued a new recovery key'),
+        { protection });
     },
-    [authorizeOwner, commitDb, clearCart, lockCounter],
-  );
-
-  // Cloud Sync Engine
-  const signInCloud = useCallback(async () => {
-    try {
-      const u = await signInWithGooglePopup();
-      await ensureStoreProfile(u, dbRef.current.settings);
-      pushToast(`Connected cloud sync as ${u.email}`, 'ok');
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Google Sign-In failed.', 'error');
-    }
-  }, [pushToast]);
-
-  const signOutCloud = useCallback(async () => {
-    await signOutGoogle();
-    pushToast('Disconnected cloud sync (offline-local mode active)', 'info');
-  }, [pushToast]);
-
-  const drainOutboxItems = useCallback(
-    async (explicitPending?: SyncOutboxItem[]) => {
-      if (!cloudUser || !isOnline || isSyncing) return;
-      const pending =
-        explicitPending ?? dbRef.current.syncOutbox.filter((i) => i.status === 'PENDING');
-      if (pending.length === 0) {
-        try {
-          await ensureStoreProfile(cloudUser, dbRef.current.settings);
-          setLastSyncedAt(new Date().toISOString());
-          pushToast('Everything is already synced', 'ok');
-        } catch {
-          pushToast('Sync check could not reach Firestore', 'warn');
-        }
-        return;
-      }
-
-      setIsSyncing(true);
-      let syncedCount = 0;
-      let failedCount = 0;
-      try {
-        await ensureStoreProfile(cloudUser, dbRef.current.settings);
-        for (const item of [...pending].reverse()) {
-          try {
-            await pushOutboxMutationToCloud(cloudUser, item);
-            const snap = dbRef.current;
-            if (item.operation === 'DELETE') {
-              const deleteMap: Record<string, SyncCollectionName> = {
-                styles: 'styles',
-                variants: 'variants',
-                customers: 'customers',
-                suppliers: 'suppliers',
-                purchaseOrders: 'purchaseOrders',
-                stockTransfers: 'stockTransfers',
-              };
-              const targetCol = deleteMap[item.collection];
-              if (targetCol) {
-                await pushDeletedEntityToCloud(cloudUser, targetCol, item.docId);
-              }
-            } else if (item.collection === 'sales') {
-              const sale = snap.sales.find((s) => s.id === item.docId);
-              if (sale) {
-                await pushSaleToCloud(cloudUser, sale);
-                await pushEntityToCloud(cloudUser, {
-                  collectionName: 'sales',
-                  docId: sale.id,
-                  payloadJson: JSON.stringify(sale),
-                  deleted: false,
-                  clientUpdatedAt: sale.createdAt,
-                });
-                if (snap.counters) {
-                  await pushEntityToCloud(cloudUser, {
-                    collectionName: 'meta',
-                    docId: 'counters',
-                    payloadJson: JSON.stringify(snap.counters),
-                    deleted: false,
-                    clientUpdatedAt: new Date().toISOString(),
-                  });
-                }
-              }
-            } else if (item.collection === 'customers') {
-              const cust = snap.customers.find((c) => c.id === item.docId);
-              if (cust) {
-                await pushCustomerToCloud(cloudUser, cust);
-                await pushEntityToCloud(cloudUser, {
-                  collectionName: 'customers',
-                  docId: cust.id,
-                  payloadJson: JSON.stringify(cust),
-                  deleted: false,
-                  clientUpdatedAt: cust.updatedAt,
-                });
-              }
-            } else if (item.collection === 'styles') {
-              const style = snap.styles.find((s) => s.id === item.docId);
-              if (style) {
-                await pushEntityToCloud(cloudUser, {
-                  collectionName: 'styles',
-                  docId: style.id,
-                  payloadJson: JSON.stringify(style),
-                  deleted: false,
-                  clientUpdatedAt: style.updatedAt,
-                });
-                const styleVariants = snap.variants.filter((v) => v.styleId === style.id);
-                await Promise.all(
-                  styleVariants.map((v) =>
-                    pushEntityToCloud(cloudUser, {
-                      collectionName: 'variants',
-                      docId: v.id,
-                      payloadJson: JSON.stringify(v),
-                      deleted: false,
-                      clientUpdatedAt: v.updatedAt,
-                    }),
-                  ),
-                );
-              }
-            } else if (item.collection === 'exchanges') {
-              const ex = snap.exchanges.find((e) => e.id === item.docId);
-              if (ex) {
-                await pushEntityToCloud(cloudUser, {
-                  collectionName: 'exchanges',
-                  docId: ex.id,
-                  payloadJson: JSON.stringify(ex),
-                  deleted: false,
-                  clientUpdatedAt: ex.createdAt,
-                });
-                if (ex.issuedCreditNoteId) {
-                  const cn = snap.storeCredits.find((c) => c.id === ex.issuedCreditNoteId);
-                  if (cn) {
-                    await pushEntityToCloud(cloudUser, {
-                      collectionName: 'storeCredits',
-                      docId: cn.id,
-                      payloadJson: JSON.stringify(cn),
-                      deleted: false,
-                      clientUpdatedAt: cn.updatedAt,
-                    });
-                  }
-                }
-              }
-            } else if (item.collection === 'purchaseOrders') {
-              const po = snap.purchaseOrders.find((p) => p.id === item.docId);
-              if (po) {
-                await pushEntityToCloud(cloudUser, {
-                  collectionName: 'purchaseOrders',
-                  docId: po.id,
-                  payloadJson: JSON.stringify(po),
-                  deleted: false,
-                  clientUpdatedAt: po.updatedAt,
-                });
-              }
-            } else if (item.collection === 'stockTransfers') {
-              const tr = (snap.stockTransfers ?? []).find((t) => t.id === item.docId);
-              if (tr) {
-                await pushEntityToCloud(cloudUser, {
-                  collectionName: 'stockTransfers',
-                  docId: tr.id,
-                  payloadJson: JSON.stringify(tr),
-                  deleted: false,
-                  clientUpdatedAt: tr.receivedAt || tr.createdAt,
-                });
-              }
-            } else if (item.collection === 'creditPayments') {
-              const cp = (snap.creditPayments ?? []).find((p) => p.id === item.docId);
-              if (cp) {
-                await pushEntityToCloud(cloudUser, {
-                  collectionName: 'creditPayments',
-                  docId: cp.id,
-                  payloadJson: JSON.stringify(cp),
-                  deleted: false,
-                  clientUpdatedAt: cp.createdAt,
-                });
-              }
-            } else if (item.collection === 'stockAdjustments') {
-              const mov = snap.movements.find((m) => m.id === item.docId);
-              if (mov) {
-                await pushEntityToCloud(cloudUser, {
-                  collectionName: 'movements',
-                  docId: mov.id,
-                  payloadJson: JSON.stringify(mov),
-                  deleted: false,
-                  clientUpdatedAt: mov.createdAt,
-                });
-                const v = snap.variants.find((vr) => vr.id === mov.variantId);
-                if (v) {
-                  await pushEntityToCloud(cloudUser, {
-                    collectionName: 'variants',
-                    docId: v.id,
-                    payloadJson: JSON.stringify(v),
-                    deleted: false,
-                    clientUpdatedAt: v.updatedAt,
-                  });
-                }
-              }
-            } else if (item.collection === 'suppliers') {
-              const sup = snap.suppliers.find((s) => s.id === item.docId);
-              if (sup) {
-                await pushEntityToCloud(cloudUser, {
-                  collectionName: 'suppliers',
-                  docId: sup.id,
-                  payloadJson: JSON.stringify(sup),
-                  deleted: false,
-                  clientUpdatedAt: sup.createdAt,
-                });
-              }
-            }
-
-            syncedCount += 1;
-            updateDb((prev) => ({
-              ...prev,
-              sales:
-                item.collection === 'sales'
-                  ? prev.sales.map((s) =>
-                      s.id === item.docId ? { ...s, syncStatus: 'SYNCED' as const } : s,
-                    )
-                  : prev.sales,
-              syncOutbox: prev.syncOutbox.map((m) =>
-                m.id === item.id
-                  ? { ...m, status: 'SYNCED' as const, lastError: undefined, updatedAt: new Date().toISOString() }
-                  : m,
-              ),
-            }));
-          } catch (err) {
-            failedCount += 1;
-            const msg = err instanceof Error ? err.message : 'Sync failed';
-            updateDb((prev) => ({
-              ...prev,
-              syncOutbox: prev.syncOutbox.map((m) =>
-                m.id === item.id
-                  ? {
-                      ...m,
-                      status: 'FAILED' as const,
-                      attempts: m.attempts + 1,
-                      lastError: msg.slice(0, 180),
-                      updatedAt: new Date().toISOString(),
-                    }
-                  : m,
-              ),
-            }));
-          }
-        }
-        if (syncedCount > 0) {
-          setLastSyncedAt(new Date().toISOString());
-        }
-        if (failedCount === 0) {
-          pushToast(`Synced ${syncedCount} queued change(s) to cloud`, 'ok');
-        } else if (syncedCount > 0) {
-          pushToast(`Synced ${syncedCount} change(s); ${failedCount} failed and queued for retry.`, 'warn');
-        } else {
-          pushToast(`Cloud sync failed for ${failedCount} item(s). Check connection or permissions.`, 'error');
-        }
-      } catch (err) {
-        pushToast(err instanceof Error ? err.message : 'Cloud sync interrupted', 'error');
-      } finally {
-        setIsSyncing(false);
-      }
+    async save(directory) {
+      requireOwner();
+      await automatic.run(directory);
     },
-    [cloudUser, isOnline, isSyncing, updateDb, pushToast],
-  );
-
-  const drainSyncOutbox = useCallback(async () => {
-    await drainOutboxItems();
-  }, [drainOutboxItems]);
-
-  const retryFailedSync = useCallback(async () => {
-    const now = new Date().toISOString();
-    const toRetry = dbRef.current.syncOutbox
-      .filter((m) => m.status === 'FAILED')
-      .map((m) => ({ ...m, status: 'PENDING' as const, updatedAt: now }));
-    if (toRetry.length === 0) return;
-    updateDb((prev) => ({
-      ...prev,
-      syncOutbox: prev.syncOutbox.map((m) =>
-        m.status === 'FAILED' ? { ...m, status: 'PENDING' as const, updatedAt: now } : m,
-      ),
-    }));
-    await drainOutboxItems(toRetry);
-  }, [updateDb, drainOutboxItems]);
-
-  const pushFullBackupToCloud = useCallback(async () => {
-    if (!cloudUser || !isOnline || isSyncing) return;
-    setIsSyncing(true);
-    try {
-      const { pushed, failed } = await pushFullSnapshotToCloud(cloudUser, dbRef.current);
-      if (failed === 0) {
-        setLastSyncedAt(new Date().toISOString());
-        pushToast(`Full cloud backup complete (${pushed} records uploaded)`, 'ok');
-      } else {
-        pushToast(`Uploaded ${pushed} records; ${failed} failed.`, 'warn');
-      }
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Full cloud backup failed', 'error');
-    } finally {
-      setIsSyncing(false);
-    }
-  }, [cloudUser, isOnline, isSyncing, pushToast]);
-
-  const pullFromCloud = useCallback(async () => {
-    if (!cloudUser || !isOnline || isSyncing) return;
-    setIsSyncing(true);
-    try {
+    async download() {
       const start = session.current;
       requireOwner();
-      const envelopes = await pullCloudEntities(cloudUser);
-      if (start !== session.current) return;
-      if (envelopes.length === 0) {
-        pushToast('No cloud backup records found yet for this account.', 'info');
-        return;
-      }
-      const { merged, appliedCount } = mergeCloudEntitiesIntoSnapshot(dbRef.current, envelopes);
-      if (!await commitDb(() => merged)) return;
-      setLastSyncedAt(new Date().toISOString());
-      pushToast(`Pulled & merged ${appliedCount} cloud record(s)`, 'ok');
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Could not pull cloud records', 'error');
-    } finally {
-      setIsSyncing(false);
-    }
-  }, [cloudUser, isOnline, isSyncing, pushToast, commitDb, requireOwner]);
-
-  // Automatically drain outbox when returning online while signed in
-  useEffect(() => {
-    if (!isLocked && !writing && isOnline && cloudUser && pendingSyncCount > 0 && !isSyncing) {
-      const timer = setTimeout(() => {
-        drainSyncOutbox();
-      }, 1500);
-      return () => clearTimeout(timer);
-    }
-  }, [isLocked, writing, isOnline, cloudUser, pendingSyncCount, isSyncing, drainSyncOutbox]);
+      if (writer.unsaved) throw new Error('Wait for changes to finish saving.');
+      const store = writer.current;
+      const bytes = await seal(store);
+      await inspect(bytes, store.protection!.key, store.protection!.shopId);
+      if (session.current !== start) throw new Error('Sign in again.');
+      return bytes;
+    },
+    async preview(file) {
+      const start = session.current;
+      requireOwner();
+      if (writer.unsaved || cart.length) throw new Error('Save changes and hold the basket before restoring.');
+      const store = writer.current;
+      const { protection } = store;
+      if (!protection) throw new Error('Set up recovery first.');
+      const undo = file ? undefined : await readRollback();
+      const bytes = file ?? undo?.bytes;
+      if (!bytes) throw new Error('No rollback copy available.');
+      const backup = await inspect(bytes, undo?.key ?? protection.key, protection.shopId);
+      return { backup, approve: async pin => {
+        await authorizeOwner(pin);
+        const { next, rollback } = await prepareRestore(store, bytes, undo?.key);
+        if (start !== session.current || writer.current !== store || writer.unsaved) {
+          throw new Error('Register changed. Verify the file again.');
+        }
+        await writer.transact(() => next, { rollback });
+        clearCart();
+        lockCounter();
+      } };
+    },
+    async resetOwner(code, pin) {
+      if (!isLocked) throw new Error('Lock the counter first.');
+      const store = writer.current;
+      const { next, options } = await prepareOwnerReset(store, code, pin);
+      if (writer.current !== store || writer.unsaved) throw new Error('Register changed. Retry recovery.');
+      await writer.transact(() => next, options);
+      lockCounter();
+    },
+  };
 
   const value: POSContextValue = {
     writing,
@@ -2355,8 +2055,6 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     activeShift,
     lowStockVariants,
     lowStockStyleCount,
-    pendingSyncCount,
-    failedSyncCount,
     cart,
     cartDiscount,
     selectedCustomerId,
@@ -2403,21 +2101,11 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     upsertStore,
     deleteStore,
     applySriLankaPreset,
-    importBackupSnapshot,
+    backup,
     createStockTransfer,
     receiveStockTransfer,
     cancelStockTransfer,
     recordCreditPayment,
-    cloudUser,
-    authReady,
-    isSyncing,
-    lastSyncedAt,
-    signInCloud,
-    signOutCloud,
-    drainSyncOutbox,
-    retryFailedSync,
-    pushFullBackupToCloud,
-    pullFromCloud,
     toasts,
     pushToast,
     dismissToast,

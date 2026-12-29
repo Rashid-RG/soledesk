@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Recovery } from '../components/Recovery';
 import { ShopSetup } from '../components/ShopSetup';
 import { loadLocalSnapshot, type StoredRegister } from '../storage/idbStore';
 
@@ -24,6 +25,7 @@ export function StorageNotice({ title, message, retry }: {
 // Acquire before reading anything and hold until unmount or browser teardown. No expiry on sleep.
 export function RegisterGate({ children }: { children: (store: StoredRegister, created: boolean) => React.ReactNode }) {
   const [store, setStore] = useState<StoredRegister | null>();
+  const [recover, setRecover] = useState(false);
   const [created, setCreated] = useState(false);
   const [failure, setFailure] = useState<'busy' | 'storage' | 'unsupported' | null>(null);
 
@@ -65,7 +67,8 @@ export function RegisterGate({ children }: { children: (store: StoredRegister, c
     />;
   }
   if (store === null) {
-    return <ShopSetup onCreated={initial => { setCreated(true); setStore(initial); }} />;
+    if (recover) return <Recovery onCancel={() => setRecover(false)} onRecovered={setStore} />;
+    return <ShopSetup onRecover={() => setRecover(true)} onCreated={initial => { setCreated(true); setStore(initial); }} />;
   }
   return store ? children(store, created) : (
     <div role="status" className="flex min-h-screen items-center justify-center">Opening local store database…</div>
