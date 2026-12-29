@@ -10,7 +10,7 @@ SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for f
 - **Shifts, Reports & Exports**: Opening float, cash in/out adjustments, denomination counting, Z-report expected cash reconciliation (including cash credit repayments), and UTF-8 BOM CSV exports for Excel/IRD filing.
 - **Offline Storage & Security**:
   - Per-collection IndexedDB (`DB_VERSION = 3`) with atomic dirty-diff writes and automatic migration from legacy v2 snapshots.
-  - Salted SHA-256 operator PIN hashing (`sha256$<salt>$<hex>`), per-action manager approval, and 5-attempt / 30s lockout throttling.
+  - Local PBKDF2-SHA256 staff PINs with independent random salts and 600,000 iterations. Five failed attempts trigger a 30-second pause that survives reloading. Sign-in limits apply per account. Manager and owner approval prompts share one limit.
   - Persisted monotonic document counters per store/type.
 - **Cloud Backup & Bidirectional Sync**: Optional Firebase Auth (Google, verified email) + Firestore sync using `stores/{storeId}/entities/{entityKey}` with record merging (union sales with terminal `VOIDED` protection, soft-delete tombstones, branch stock merging, cursor-paginated pull).
 
@@ -27,12 +27,43 @@ stock or issue the same receipt number. Keep multi-counter operation out of this
 - If checkout fails, leave the payment screen open. Fix local storage and retry the save
   without taking payment again. The unsaved basket and payment details are in memory.
   After an unexpected shutdown, check invoices and any external payment record first.
-- If the database cannot open, keep site data intact and retry. A completely empty
-  browser profile still initializes with sample data. The revision check prevents a
+- If the database cannot open, keep site data intact and retry. Only an empty database
+  opens registration. No sample transactions or users are loaded. The revision check prevents a
   stale writer using this build from replacing a more recent local transaction.
 - The test suite simulates storage failures, stale writes, concurrent windows and restart.
   Before a live pilot, repeat checkout and recovery on actual hardware, including sleep
   and power interruption. Cloud synchronization is separate from the local commit.
+
+## Registering a shop on TEST
+
+1. Open a fresh browser profile on the counter. Enter the shop name, owner name and
+   a private 6–8 digit PIN twice. The shop opens only after local storage saves it.
+2. Review the main branch, tax settings and receipt details in **Settings**.
+   New shops start in LKR with simplified receipts, 0% default tax and SSCL off.
+   LankaQR starts disabled. Confirm merchant and bank details before testing it.
+3. In **Settings → Sync & Operators**, add a cashier or manager with a unique PIN.
+   The owner must confirm staff changes and restores with the current owner PIN.
+   Add products in **Inventory**, then open the shift in **Reports**.
+4. Lock the counter before handing it over. Each staff member signs in with a PIN.
+   Assigned cashiers sign in at their branch. Managers can change branches, manage
+   suppliers and approve sensitive actions. Only the owner can open Settings.
+
+### Existing profiles and recovery limits
+
+- Before testing an upgrade, back up the existing shop and confirm the owner has
+  a personal manager PIN. The original configured manager is recognized as owner.
+  Where that account is absent, only a single eligible manager can be inferred.
+  Unchanged starter PINs are disabled. Earlier personal PINs upgrade their stored
+  verifier at sign-in. Use a new 6–8 digit PIN when editing credentials.
+- If only starter accounts remain or ownership is unclear, preserve the profile
+  and seek assistance. There is no self-service owner PIN recovery or reset to
+  sample data. Use a separate profile to try a new shop.
+- New JSON backups and sync data omit staff accounts and PIN verifiers. A restore
+  replaces business records, keeps local staff and locks the register. On a fresh
+  profile, register the owner first and review branch assignments after restore.
+  Protect the files as sensitive business data. Older backups may contain PIN hashes.
+- PIN checks control access in the app on a trusted counter. Anyone with direct
+  access to the browser database can read or change local data. Restrict OS access.
 
 ## Development
 
@@ -61,11 +92,11 @@ npm run dev
    ```bash
    npx firebase-tools deploy --only firestore:rules,hosting
    ```
-3. On first launch at the store counter, run **Register / Setup Shop** to configure shop details, branch info, LankaQR merchant ID, and replace starter demo PINs.
+3. Follow the registration steps above on a disposable counter profile first.
 
 ## Pre-Production Checklist
 
-- Replace starter demo staff PINs and catalog items via **Register / Setup Shop**.
+- Confirm the shop contains only intended accounts, branches and business records.
 - Test your physical USB HID barcode scanner and `80mm`/`58mm` receipt or label printer.
 - Confirm VAT, SSCL, and IRD Tax Invoice formatting/numbering requirements with your accountant.
 - Run a live two-device sync check (**Push Full Store** → **Pull & Merge**) against your deployed Firestore rules.

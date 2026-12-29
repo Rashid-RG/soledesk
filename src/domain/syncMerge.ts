@@ -1,3 +1,4 @@
+import { sharedSettings, withLocalStaff } from './staff';
 import type {
   AuditLogEntry,
   CreditPayment,
@@ -231,7 +232,7 @@ export function extractSyncEntities(snapshot: POSDatabaseSnapshot): CloudEntityE
   if (snapshot.counters) {
     push('meta', 'counters', snapshot.counters, snapshot.settings.updatedAt);
   }
-  push('settings', 'default', snapshot.settings, snapshot.settings.updatedAt);
+  push('settings', 'default', sharedSettings(snapshot.settings), snapshot.settings.updatedAt);
 
   for (const item of snapshot.styles) push('styles', item.id, item, item.updatedAt);
   for (const item of snapshot.variants) push('variants', item.id, item, item.updatedAt);
@@ -298,11 +299,11 @@ export function mergeCloudEntitiesIntoSnapshot(
     const remoteMs = Date.parse(settingsEntry.clientUpdatedAt) || getRecordTimestamp(settingsEntry.data);
     const localMs = getRecordTimestamp(local.settings);
     if (remoteMs > localMs) {
-      settings = {
+      settings = withLocalStaff({
         ...local.settings,
         ...settingsEntry.data,
         activeStoreId: local.settings.activeStoreId,
-      };
+      }, local.settings);
     }
   }
 

@@ -1,3 +1,4 @@
+import { hasMerchant } from './lankaQr';
 import type { CartItem, POSDatabaseSnapshot, TenderEntry } from '../types/pos';
 
 export function validateCheckout(
@@ -33,6 +34,9 @@ export function validateCheckout(
   let paid = 0;
   let onAccount = 0;
   for (const tender of tenders) {
+    if (tender.method === 'QR' && !hasMerchant(db.settings.lankaQrMerchantId, db.settings.lankaQrBankCode)) {
+      throw new Error('Configure LankaQR in Settings first.');
+    }
     const amount = tender.amountCents;
     if (!Number.isSafeInteger(amount) || amount <= 0 || !tender.id || paymentIds.has(tender.id)) {
       throw new Error('Check the payment amounts and duplicate lines.');

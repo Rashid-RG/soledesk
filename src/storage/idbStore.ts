@@ -1,12 +1,8 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { DocumentCounters, POSDatabaseSnapshot } from '../types/pos';
-import {
-  ALL_RETAIL_CATEGORIES,
-  DEFAULT_SETTINGS,
-  DEFAULT_STORES,
-  createSeedDatabase,
-} from '../data/seedData';
-import { hashPin, isHashedPin } from '../domain/pinCrypto';
+import { ALL_RETAIL_CATEGORIES, registerDefaults, mainBranch } from '../data/shop';
+import { hashPin, isHashedPin, matchesPin } from '../domain/pinCrypto';
+import { resolveOwner, sharedSettings, withLocalStaff } from '../domain/staff';
 
 const DB_NAME = 'soledesk-pos-db';
 const DB_VERSION = 3;
@@ -169,22 +165,13 @@ function backfillCounters(
 export function normalizeSnapshot(raw: POSDatabaseSnapshot): POSDatabaseSnapshot {
   if ((raw.schemaVersion ?? 1) > CURRENT_SCHEMA_VERSION) throw new Error('Unsupported store version.');
   const settings = raw.settings;
-  const stores =
-    Array.isArray(settings.stores) && settings.stores.length > 0
-      ? settings.stores.map((s) => ({
-          ...s,
-          tinNumber: s.tinNumber || (s.vatNumber ? s.vatNumber.split('-')[0] : '114567890'),
-        }))
-      : [
-          {
-            ...DEFAULT_STORES[0],
-            name: settings.storeName || DEFAULT_STORES[0].name,
-            address: settings.storeAddress || DEFAULT_STORES[0].address,
-            phone: settings.storePhone || DEFAULT_STORES[0].phone,
-            receiptFooter: settings.receiptFooter || DEFAULT_STORES[0].receiptFooter,
-          },
-          ...DEFAULT_STORES.slice(1),
-        ];
+  const stores = Array.isArray(settings.stores) && settings.stores.length
+    ? settings.stores
+    : [{
+        ...mainBranch(settings.storeName || settings.shopName || 'Main branch', ''),
+        id: settings.activeStoreId || 'store-main', address: settings.storeAddress || '',
+        phone: settings.storePhone || '', receiptFooter: settings.receiptFooter || '',
+      }];
 
   const activeStoreId = stores.some((s) => s.id === settings.activeStoreId)
     ? settings.activeStoreId
@@ -192,10 +179,12 @@ export function normalizeSnapshot(raw: POSDatabaseSnapshot): POSDatabaseSnapshot
 
   const activeStore = stores.find((s) => s.id === activeStoreId) ?? stores[0];
 
-  const rawOperators =
-    Array.isArray(settings.operators) && settings.operators.length > 0
-      ? settings.operators
-      : DEFAULT_SETTINGS.operators;
+  const rawOperators = settings.operators;
+  if (!Array.isArray(rawOperators) || !rawOperators.length ||
+      new Set(rawOperators.map(op => op.id)).size !== rawOperators.length ||
+      rawOperators.some(op => !op.id || !op.pin || (!isHashedPin(op.pin) && !/^\d{4,8}$/.test(op.pin)))) {
+    throw new Error('Missing or invalid staff accounts.');
+  }
   const operators = rawOperators.map((op) => ({
     ...op,
     pin: isHashedPin(op.pin) ? op.pin : hashPin(op.pin),
@@ -205,7 +194,7 @@ export function normalizeSnapshot(raw: POSDatabaseSnapshot): POSDatabaseSnapshot
     : operators[0].id;
 
   const normalizedSettings = {
-    ...DEFAULT_SETTINGS,
+    ...registerDefaults,
     ...settings,
     companyName: settings.companyName || 'RS Nextward',
     countryCode: settings.countryCode || 'LK',
@@ -215,10 +204,11 @@ export function normalizeSnapshot(raw: POSDatabaseSnapshot): POSDatabaseSnapshot
     taxLabel: settings.taxLabel || 'VAT',
     invoiceMode: settings.invoiceMode ?? 'TAX_INVOICE',
     showLogoOnReceipt: settings.showLogoOnReceipt ?? true,
-    requirePinLogin: settings.requirePinLogin ?? true,
-    lankaQrMerchantId: settings.lankaQrMerchantId || '10498271001',
+    requirePinLogin: true,
+    ownerOperatorId: resolveOwner({ ...settings, operators })?.id ?? settings.ownerOperatorId,
+    lankaQrMerchantId: settings.lankaQrMerchantId || '',
     lankaQrMerchantName: settings.lankaQrMerchantName || activeStore.name,
-    lankaQrBankCode: settings.lankaQrBankCode || '7010',
+    lankaQrBankCode: settings.lankaQrBankCode || '',
     lankaQrCity: settings.lankaQrCity || activeStore.city || 'Colombo',
     ssclEnabled: settings.ssclEnabled ?? false,
     ssclRateBps: typeof settings.ssclRateBps === 'number' ? settings.ssclRateBps : 125,
@@ -368,7 +358,7 @@ export async function commitSnapshot(
   }
 }
 
-export async function loadLocalSnapshot(): Promise<StoredRegister> {
+export async function loadLocalSnapshot(): Promise<StoredRegister | null> {
   const db = await getDB();
   const tx = db.transaction(['meta', 'snapshots', ...COLLECTION_STORES], 'readonly');
   const meta = tx.objectStore('meta');
@@ -381,7 +371,7 @@ export async function loadLocalSnapshot(): Promise<StoredRegister> {
   ]);
 
   if (!settings) {
-    // Missing metadata must never turn a populated store into a new demo installation.
+    // Missing metadata must never reopen registration for a populated store.
     if (metaCount || rows.some(([, records]) => records.length)) {
       throw new Error('Store metadata missing.');
     }
@@ -392,7 +382,7 @@ export async function loadLocalSnapshot(): Promise<StoredRegister> {
       throw new Error('Incomplete previous store.');
     }
     // Keep the original legacy blob and migrate even USD stores without replacing their records.
-    return commitSnapshot(null, legacy ? normalizeSnapshot(legacy) : createSeedDatabase());
+    return legacy ? commitSnapshot(null, normalizeSnapshot(legacy)) : null;
   }
 
   const raw = {
@@ -418,14 +408,14 @@ export function exportSnapshotJson(snapshot: POSDatabaseSnapshot): string {
       vendor: 'RS Nextward',
       schemaVersion: CURRENT_SCHEMA_VERSION,
       exportedAt: new Date().toISOString(),
-      data: snapshot,
+      data: { ...snapshot, settings: sharedSettings(snapshot.settings) },
     },
     null,
     2,
   );
 }
 
-export function parseImportedSnapshot(rawJson: string): POSDatabaseSnapshot {
+export function parseImportedSnapshot(rawJson: string, local?: POSDatabaseSnapshot['settings']): POSDatabaseSnapshot {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
@@ -457,5 +447,37 @@ export function parseImportedSnapshot(rawJson: string): POSDatabaseSnapshot {
       ids.add(row.id);
     }
   }
-  return normalizeSnapshot(candidate as unknown as POSDatabaseSnapshot);
+  const backup = candidate as unknown as POSDatabaseSnapshot;
+  if (local) backup.settings = withLocalStaff(backup.settings, local);
+  return normalizeSnapshot(backup);
+}
+
+// One local limit per sign-in account and one shared across all manager approval prompts.
+// Keep it outside snapshots so reload, changing dialogs and restoring a backup cannot reset it.
+let checkingPin = false;
+export async function checkStaffPin(scope: string, candidates: string[], pin: string): Promise<void> {
+  if (checkingPin) throw new Error('A PIN check is already in progress.');
+  checkingPin = true;
+  const key = 'pin-attempts:' + scope;
+  try {
+    const db = await getDB();
+    const state = await db.get('meta', key) as { count: number; until: number } | undefined;
+    const now = Date.now();
+    if (state && state.until > now) {
+      throw new Error('Too many attempts. Try again in ' + Math.ceil((state.until - now) / 1000) + ' seconds.');
+    }
+    const count = (state && !state.until ? state.count : 0) + 1;
+    // Reserve the attempt before asynchronous verification, even if the window closes.
+    await db.put('meta', { count, until: count >= 5 ? now + 30_000 : 0 }, key);
+    for (const candidate of candidates) {
+      if (await matchesPin(candidate, pin)) {
+        await db.delete('meta', key);
+        return;
+      }
+    }
+    throw new Error(count >= 5 ? 'Too many attempts. Try again in 30 seconds.' :
+      'Incorrect PIN. ' + (5 - count) + ' attempts left.');
+  } finally {
+    checkingPin = false;
+  }
 }

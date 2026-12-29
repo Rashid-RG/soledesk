@@ -26,6 +26,7 @@ import {
   getTenderLabel,
   parseMoneyToCents,
 } from '../domain/posMath';
+import { hasMerchant } from '../domain/lankaQr';
 import { LankaQrModal } from './LankaQrModal';
 
 interface SplitTenderModalProps {
@@ -50,6 +51,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
   onClose,
   onConfirm,
 }) => {
+  const qrReady = hasMerchant(settings.lankaQrMerchantId, settings.lankaQrBankCode);
   const sym = settings.currencySymbol;
   const quickBills = settings.currencyCode === 'LKR' ? QUICK_BILLS_LKR : QUICK_BILLS_DEFAULT;
   const [tenders, setTenders] = useState<TenderEntry[]>([]);
@@ -259,7 +261,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
                 { id: 'BANK_TRANSFER' as TenderMethod, label: 'Bank Transfer', icon: Building2 },
                 { id: 'CREDIT' as TenderMethod, label: 'Credit Acct', icon: FileSpreadsheet },
                 { id: 'STORE_CREDIT' as TenderMethod, label: 'Store Credit', icon: Ticket },
-              ].map((m) => {
+              ].filter(m => m.id !== 'QR' || qrReady).map((m) => {
                 const Icon = m.icon;
                 const active = activeMethod === m.id;
                 return (
@@ -530,7 +532,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
         </div>
       </div>
 
-      {showLankaQr && (
+      {qrReady && showLankaQr && (
         <LankaQrModal
           amountCents={Math.min(
             parseMoneyToCents(amountInput) || summary.balanceDueCents,

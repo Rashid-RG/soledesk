@@ -10,7 +10,6 @@ import {
   Plus,
   Printer,
   RefreshCw,
-  RotateCcw,
   Trash2,
   Upload,
   X,
@@ -28,9 +27,13 @@ import type {
   StoreBranch,
   TaxMode,
 } from '../types/pos';
-import { ALL_RETAIL_CATEGORIES } from '../data/seedData';
+import { ALL_RETAIL_CATEGORIES } from '../data/shop';
 import { exportSnapshotJson, parseImportedSnapshot } from '../storage/idbStore';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { ManagerPinModal } from '../components/ManagerPinModal';
+import { hasMerchant } from '../domain/lankaQr';
+import { newPinError } from '../domain/pinCrypto';
+import { isStarter } from '../domain/staff';
 import { ReceiptModal } from '../components/ReceiptModal';
 
 type SettingsTab = 'branches' | 'tax' | 'categories' | 'sync' | 'app';
@@ -52,7 +55,7 @@ export const SettingsPage: React.FC = () => {
     retryFailedSync,
     pushFullBackupToCloud,
     pullFromCloud,
-    switchOperator,
+    lockCounter,
     upsertOperator,
     deleteOperator,
     updateSettings,
@@ -60,7 +63,6 @@ export const SettingsPage: React.FC = () => {
     upsertStore,
     deleteStore,
     applySriLankaPreset,
-    resetDemoData,
     importBackupSnapshot,
     pushToast,
   } = usePOS();
@@ -74,8 +76,13 @@ export const SettingsPage: React.FC = () => {
 
   // Branch editor modal state
   const [editingBranch, setEditingBranch] = useState<StoreBranch | null>(null);
+  const [approval, setApproval] = useState<{
+    title: string; description: string; run: (pin: string) => Promise<void>;
+  } | null>(null);
+
   // Operator editor modal state
   const [editingOperator, setEditingOperator] = useState<OperatorAccount | null>(null);
+  const [confirmStaffPin, setConfirmStaffPin] = useState('');
   const [operatorPinDraft, setOperatorPinDraft] = useState('');
 
   // Tax & Receipts form state
@@ -99,15 +106,14 @@ export const SettingsPage: React.FC = () => {
   const [scale, setScale] = useState<SizeScale>(db.settings.primarySizeScale);
   const [receiptWidth, setReceiptWidth] = useState<'80mm' | '58mm' | 'a4'>(db.settings.receiptWidth);
   const [receiptFooter, setReceiptFooter] = useState(db.settings.receiptFooter);
-  const [requirePinLogin, setRequirePinLogin] = useState(db.settings.requirePinLogin !== false);
   const [lankaQrMerchantName, setLankaQrMerchantName] = useState(
     db.settings.lankaQrMerchantName ?? activeStore.name,
   );
   const [lankaQrMerchantId, setLankaQrMerchantId] = useState(
-    db.settings.lankaQrMerchantId ?? '10498271001',
+    db.settings.lankaQrMerchantId ?? '',
   );
   const [lankaQrBankCode, setLankaQrBankCode] = useState(
-    db.settings.lankaQrBankCode ?? '7010',
+    db.settings.lankaQrBankCode ?? '',
   );
   const [lankaQrCity, setLankaQrCity] = useState(
     db.settings.lankaQrCity ?? activeStore.city ?? 'Colombo',
@@ -135,10 +141,9 @@ export const SettingsPage: React.FC = () => {
       primarySizeScale: scale,
       receiptWidth,
       receiptFooter: receiptFooter.trim(),
-      requirePinLogin,
       lankaQrMerchantName: lankaQrMerchantName.trim() || activeStore.name,
-      lankaQrMerchantId: lankaQrMerchantId.trim() || '10498271001',
-      lankaQrBankCode: lankaQrBankCode.trim() || '7010',
+      lankaQrMerchantId: lankaQrMerchantId.trim(),
+      lankaQrBankCode: lankaQrBankCode.trim(),
       lankaQrCity: lankaQrCity.trim() || activeStore.city || 'Colombo',
     });
   };
@@ -220,8 +225,12 @@ export const SettingsPage: React.FC = () => {
     if (!file) return;
     try {
       const text = await file.text();
-      const snap = parseImportedSnapshot(text);
-      await importBackupSnapshot(snap);
+      const snap = parseImportedSnapshot(text, db.settings);
+      setApproval({
+        title: 'Replace local records?',
+        description: `Restore ${snap.settings.storeName} with ${snap.sales.length} invoices. This replaces local business records and keeps this register’s staff. Sign in again after restoring.`,
+        run: pin => importBackupSnapshot(snap, pin),
+      });
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Invalid backup file.', 'error');
     }
@@ -763,7 +772,9 @@ export const SettingsPage: React.FC = () => {
               <div>
                 <h3 className="text-sm font-semibold text-[#111827]">Dynamic LankaQR & Security</h3>
                 <p className="text-[11px] text-[#6B7280] mt-0.5">
-                  Configure your bank-issued EMVCo LankaQR merchant details and counter PIN lock behavior.
+                  {hasMerchant(lankaQrMerchantId.trim(), lankaQrBankCode.trim())
+                    ? 'Check both numbers with your bank before accepting a QR payment.'
+                    : 'LankaQR is off. Enter your bank-issued merchant ID and bank code to enable it.'}
                 </p>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
@@ -781,7 +792,7 @@ export const SettingsPage: React.FC = () => {
                   <input
                     value={lankaQrMerchantId}
                     onChange={(e) => setLankaQrMerchantId(e.target.value)}
-                    placeholder="10498271001"
+                    placeholder="Bank-issued merchant ID"
                     className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
                   />
                 </div>
@@ -790,7 +801,7 @@ export const SettingsPage: React.FC = () => {
                   <input
                     value={lankaQrBankCode}
                     onChange={(e) => setLankaQrBankCode(e.target.value)}
-                    placeholder="7010"
+                    placeholder="Bank code"
                     className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
                   />
                 </div>
@@ -804,15 +815,7 @@ export const SettingsPage: React.FC = () => {
                   />
                 </div>
               </div>
-              <label className="inline-flex items-center gap-2 text-xs font-medium text-[#111827] cursor-pointer pt-1">
-                <input
-                  type="checkbox"
-                  checked={requirePinLogin}
-                  onChange={(e) => setRequirePinLogin(e.target.checked)}
-                  className="w-4 h-4 accent-[#0F766E]"
-                />
-                Require Staff PIN login on startup
-              </label>
+              <p className="text-xs text-slate-600">Staff sign in with a PIN whenever the register opens.</p>
             </div>
           </div>
 
@@ -979,15 +982,15 @@ export const SettingsPage: React.FC = () => {
               <div>
                 <h2 className="text-base font-semibold text-[#111827]">Counter Operators</h2>
                 <p className="text-xs text-[#6B7280]">
-                  Add, edit, or switch active cashiers and managers. Manager PIN protects high discounts and voids.
+                  Add cashiers and managers here. Lock the counter to switch staff.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => {
-                  setOperatorPinDraft('');
+                  setOperatorPinDraft(''); setConfirmStaffPin('');
                   setEditingOperator({
-                    id: `op-${Date.now().toString(36)}`,
+                    id: 'op-' + crypto.randomUUID(),
                     name: '',
                     role: 'cashier',
                     pin: '',
@@ -1011,17 +1014,14 @@ export const SettingsPage: React.FC = () => {
                       isActive ? 'bg-[#ECFDF5] border-[#0F766E]' : 'bg-white border-[#E2E6EC]'
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => switchOperator(op.id)}
-                      className="text-left flex-1 min-w-0"
-                    >
+                    <div className="text-left flex-1 min-w-0">
                       <div className="text-sm font-semibold text-[#111827] truncate">{op.name}</div>
                       <div className="text-xs text-[#6B7280]">
-                        {op.role}
+                        {op.id === db.settings.ownerOperatorId ? 'Owner' : op.role}
+                        {isStarter(op) && ' · Disabled until you set a new PIN'}
                         {branch ? ` · Assigned: ${branch.code}` : ''}
                       </div>
-                    </button>
+                    </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       {isActive && (
                         <span className="text-xs font-semibold text-[#0F766E] mr-1">Active</span>
@@ -1029,7 +1029,7 @@ export const SettingsPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
-                          setOperatorPinDraft('');
+                          setOperatorPinDraft(''); setConfirmStaffPin('');
                           setEditingOperator(op);
                         }}
                         aria-label={`Edit ${op.name}`}
@@ -1040,7 +1040,11 @@ export const SettingsPage: React.FC = () => {
                       {!isActive && (
                         <button
                           type="button"
-                          onClick={() => deleteOperator(op.id)}
+                          onClick={() => setApproval({
+                            title: 'Remove staff account?',
+                            description: `Remove ${op.name} from this register? Past invoices will stay unchanged.`,
+                            run: pin => deleteOperator(op.id, pin),
+                          })}
                           aria-label={`Remove ${op.name}`}
                           className="p-1.5 rounded-lg border border-[#E2E6EC] bg-white text-[#6B7280] hover:text-[#DC2626]"
                         >
@@ -1053,7 +1057,8 @@ export const SettingsPage: React.FC = () => {
               })}
             </div>
             <p className="text-[11px] text-[#6B7280] pt-1">
-              PINs are stored locally as salted SHA-256 hashes · Cashier limit: {db.settings.managerApprovalDiscountPct}% discount.
+              Staff PINs stay on this device. Cashier discount limit is {db.settings.managerApprovalDiscountPct}%.
+              <button type="button" onClick={lockCounter} className="block mt-2 font-semibold text-teal-700">Lock and switch staff</button>
             </p>
           </section>
         </div>
@@ -1090,7 +1095,7 @@ export const SettingsPage: React.FC = () => {
           <div className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-4">
             <h2 className="text-base font-semibold text-[#111827]">Local Database Backup</h2>
             <p className="text-xs text-[#6B7280]">
-              Export or restore all stores, products, variants, sales, credit notes, and customer records as JSON.
+              Export or restore business records as JSON. Staff accounts and PINs stay on this register.
             </p>
             <div className="flex flex-wrap gap-2">
               <button
@@ -1108,14 +1113,6 @@ export const SettingsPage: React.FC = () => {
               >
                 <Upload className="w-3.5 h-3.5" />
                 Restore Backup
-              </button>
-              <button
-                type="button"
-                onClick={resetDemoData}
-                className="min-h-[40px] px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#FECACA] text-xs font-medium text-[#DC2626] hover:bg-[#FEF2F2]"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Reset Starter Data
               </button>
               <input
                 ref={fileRef}
@@ -1342,8 +1339,14 @@ export const SettingsPage: React.FC = () => {
         </div>
       )}
 
+      {approval && (
+        <ManagerPinModal title={approval.title} description={approval.description}
+          pinLabel="Owner PIN" verifyPin={approval.run}
+          onApproved={() => setApproval(null)} onClose={() => setApproval(null)} />
+      )}
+
       {/* Add / Edit Operator Modal */}
-      {editingOperator && (
+      {editingOperator && !approval && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
           role="dialog"
@@ -1354,23 +1357,24 @@ export const SettingsPage: React.FC = () => {
             onSubmit={(e) => {
               e.preventDefault();
               if (!editingOperator.name.trim()) return;
-              const isExisting = db.settings.operators.some((o) => o.id === editingOperator.id);
-              const cleanedPin = operatorPinDraft.replace(/[^\d]/g, '').slice(0, 8);
-              if (!isExisting && cleanedPin.length < 4) {
-                pushToast('Enter a numeric PIN of at least 4 digits for new staff.', 'warn');
-                return;
+              const existing = db.settings.operators.find(o => o.id === editingOperator.id);
+              if (operatorPinDraft || !existing || isStarter(existing)) {
+                const message = newPinError(operatorPinDraft) ??
+                  (operatorPinDraft !== confirmStaffPin ? 'The PINs do not match.' : '');
+                if (message) {
+                  pushToast(message, 'warn');
+                  return;
+                }
               }
-              if (cleanedPin.length > 0 && cleanedPin.length < 4) {
-                pushToast('PIN must be at least 4 digits (or leave blank to keep current PIN).', 'warn');
-                return;
-              }
-              upsertOperator({
-                ...editingOperator,
-                name: editingOperator.name.trim(),
-                pin: cleanedPin.length >= 4 ? cleanedPin : editingOperator.pin,
+              setApproval({
+                title: 'Confirm staff changes',
+                description: `Save changes for ${editingOperator.name.trim()} on this register.`,
+                run: async pin => {
+                  await upsertOperator(editingOperator, operatorPinDraft, pin);
+                  setOperatorPinDraft(''); setConfirmStaffPin('');
+                  setEditingOperator(null);
+                },
               });
-              setOperatorPinDraft('');
-              setEditingOperator(null);
             }}
             className="w-full max-w-sm bg-white border border-[#E2E6EC] rounded-xl shadow-xl p-6 space-y-4 text-xs"
           >
@@ -1382,7 +1386,7 @@ export const SettingsPage: React.FC = () => {
               </h2>
               <button
                 type="button"
-                onClick={() => setEditingOperator(null)}
+                onClick={() => { setOperatorPinDraft(''); setConfirmStaffPin(''); setEditingOperator(null); }}
                 aria-label="Close operator modal"
                 className="p-1.5 text-[#6B7280] hover:bg-[#EEF1F5] rounded-lg"
               >
@@ -1393,6 +1397,8 @@ export const SettingsPage: React.FC = () => {
               <label className="block font-medium text-[#4B5563] mb-1">Full Name</label>
               <input
                 required
+                aria-label="Staff name"
+                maxLength={80}
                 value={editingOperator.name}
                 onChange={(e) => setEditingOperator({ ...editingOperator, name: e.target.value })}
                 className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
@@ -1402,6 +1408,8 @@ export const SettingsPage: React.FC = () => {
               <div>
                 <label className="block font-medium text-[#4B5563] mb-1">Role</label>
                 <select
+                  aria-label="Staff role"
+                  disabled={editingOperator.id === db.settings.ownerOperatorId}
                   value={editingOperator.role}
                   onChange={(e) =>
                     setEditingOperator({ ...editingOperator, role: e.target.value as OperatorRole })
@@ -1416,7 +1424,7 @@ export const SettingsPage: React.FC = () => {
                 <label className="block font-medium text-[#4B5563] mb-1">
                   {db.settings.operators.some((o) => o.id === editingOperator.id)
                     ? 'New PIN (optional)'
-                    : 'PIN (4–8 digits)'}
+                    : 'PIN (6–8 digits)'}
                 </label>
                 <input
                   type="password"
@@ -1428,22 +1436,34 @@ export const SettingsPage: React.FC = () => {
                       ? 'Leave blank to keep'
                       : '••••'
                   }
+                  aria-label="Staff PIN"
+                  autoComplete="new-password"
                   value={operatorPinDraft}
                   onChange={(e) => setOperatorPinDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 8))}
                   className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
                 />
               </div>
             </div>
+            {operatorPinDraft && (
+              <label className="block font-medium text-[#4B5563]">Confirm staff PIN
+                <input type="password" inputMode="numeric" autoComplete="new-password" required
+                  maxLength={8} value={confirmStaffPin}
+                  onChange={e => setConfirmStaffPin(e.target.value.replace(/\D/g, ''))}
+                  className="mt-1 w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]" />
+              </label>
+            )}
             <div>
               <label className="block font-medium text-[#4B5563] mb-1">Assigned Branch</label>
               <select
+                aria-label="Assigned branch"
                 value={editingOperator.assignedStoreId ?? ''}
                 onChange={(e) =>
                   setEditingOperator({ ...editingOperator, assignedStoreId: e.target.value })
                 }
                 className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white"
               >
-                {db.settings.stores.map((b) => (
+                <option value="" disabled>Select a branch</option>
+                {db.settings.stores.filter(b => b.active).map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.code} — {b.name}
                   </option>
@@ -1453,7 +1473,7 @@ export const SettingsPage: React.FC = () => {
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setEditingOperator(null)}
+                onClick={() => { setOperatorPinDraft(''); setConfirmStaffPin(''); setEditingOperator(null); }}
                 className="min-h-[38px] px-4 rounded-lg border border-[#E2E6EC]"
               >
                 Cancel

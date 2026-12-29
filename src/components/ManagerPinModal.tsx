@@ -1,13 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { ShieldCheck, X } from 'lucide-react';
-
-const MAX_ATTEMPTS = 5;
-const LOCKOUT_SECONDS = 30;
 
 interface ManagerPinModalProps {
   title: string;
   description: string;
-  verifyPin: (pin: string) => boolean;
+  verifyPin: (pin: string) => Promise<void>;
+  pinLabel?: string;
   onApproved: () => void;
   onClose: () => void;
 }
@@ -16,50 +14,30 @@ export const ManagerPinModal: React.FC<ManagerPinModalProps> = ({
   title,
   description,
   verifyPin,
+  pinLabel = 'Manager PIN',
   onApproved,
   onClose,
 }) => {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
-  const [attempts, setAttempts] = useState(0);
-  const [lockedUntil, setLockedUntil] = useState<number | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  const remainingSec = lockedUntil ? Math.max(0, Math.ceil((lockedUntil - nowMs) / 1000)) : 0;
-  const isLocked = remainingSec > 0;
-
-  useEffect(() => {
-    if (!lockedUntil) return;
-    const timer = setInterval(() => {
-      const current = Date.now();
-      setNowMs(current);
-      if (current >= lockedUntil) {
-        setLockedUntil(null);
-        setAttempts(0);
-        setError('');
-      }
-    }, 500);
-    return () => clearInterval(timer);
-  }, [lockedUntil]);
-
-  const handleSubmit = (e: React.FormEvent) => {
+  const [checking, setChecking] = useState(false);
+  const pending = useRef(false);
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isLocked) return;
-    if (verifyPin(pin.trim())) {
-      setError('');
-      setAttempts(0);
-      onApproved();
-    } else {
-      const next = attempts + 1;
-      setAttempts(next);
+    if (pending.current) return;
+    pending.current = true;
+    setChecking(true);
+    setError('');
+    try {
+      await verifyPin(pin);
       setPin('');
-      if (next >= MAX_ATTEMPTS) {
-        setLockedUntil(Date.now() + LOCKOUT_SECONDS * 1000);
-        setNowMs(Date.now());
-        setError(`Too many invalid attempts. Locked for ${LOCKOUT_SECONDS}s.`);
-      } else {
-        setError(`Invalid manager PIN (${MAX_ATTEMPTS - next} tries left).`);
-      }
+      await onApproved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not verify the PIN.');
+      setPin('');
+    } finally {
+      pending.current = false;
+      setChecking(false);
     }
   };
 
@@ -86,7 +64,7 @@ export const ManagerPinModal: React.FC<ManagerPinModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            disabled={checking} onClick={onClose}
             aria-label="Cancel manager approval"
             className="p-1.5 rounded-lg text-[#6B7280] hover:bg-[#EEF1F5]"
           >
@@ -96,17 +74,18 @@ export const ManagerPinModal: React.FC<ManagerPinModalProps> = ({
 
         <div>
           <label htmlFor="mgr-pin-input" className="block text-xs font-medium text-[#4B5563] mb-1">
-            Manager PIN
+            {pinLabel}
           </label>
           <input
             id="mgr-pin-input"
             type="password"
             inputMode="numeric"
+            autoComplete="off"
             autoFocus
-            disabled={isLocked}
+            disabled={checking}
             value={pin}
             onChange={(e) => {
-              setPin(e.target.value);
+              setPin(e.target.value.replace(/\D/g, '').slice(0, 8));
               setError('');
             }}
             placeholder="••••"
@@ -114,7 +93,7 @@ export const ManagerPinModal: React.FC<ManagerPinModalProps> = ({
           />
           {error && (
             <p className="text-xs font-medium text-[#DC2626] mt-1.5">
-              {isLocked ? `Too many attempts. Try again in ${remainingSec}s.` : error}
+              {error}
             </p>
           )}
         </div>
@@ -122,17 +101,17 @@ export const ManagerPinModal: React.FC<ManagerPinModalProps> = ({
         <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
-            onClick={onClose}
+            disabled={checking} onClick={onClose}
             className="min-h-[40px] px-4 rounded-lg border border-[#E2E6EC] text-xs font-medium text-[#4B5563]"
           >
             Cancel
           </button>
           <button
             type="submit"
-            disabled={pin.length < 4 || isLocked}
+            disabled={pin.length < 4 || checking}
             className="min-h-[40px] px-5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D645E] disabled:opacity-40"
           >
-            {isLocked ? `Locked (${remainingSec}s)` : 'Approve'}
+            {checking ? 'Checking…' : 'Approve'}
           </button>
         </div>
       </form>

@@ -1,17 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Delete, Lock, ShieldCheck, User } from 'lucide-react';
 import type { OperatorAccount, StoreBranch, StoreSettings } from '../types/pos';
-import { isStarterDefaultPin, verifyOperatorPin } from '../domain/pinCrypto';
-
-const MAX_PIN_ATTEMPTS = 5;
-const LOCKOUT_SECONDS = 30;
 
 interface PinLockScreenProps {
   settings: StoreSettings;
   activeStore: StoreBranch;
   operators: OperatorAccount[];
-  onUnlock: (operator: OperatorAccount) => void;
-  onOpenSetup?: () => void;
+  onUnlock: (id: string, pin: string) => Promise<void>;
 }
 
 export const PinLockScreen: React.FC<PinLockScreenProps> = ({
@@ -19,62 +14,33 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   activeStore,
   operators,
   onUnlock,
-  onOpenSetup,
 }) => {
   const [selectedOpId, setSelectedOpId] = useState<string>(
     settings.activeOperatorId || operators[0]?.id || '',
   );
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
-  const [failedAttempts, setFailedAttempts] = useState(0);
-  const [lockedUntil, setLockedUntil] = useState<number | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  const selectedOp = operators.find((o) => o.id === selectedOpId) ?? operators[0];
+  const [checking, setChecking] = useState(false);
+  const pending = useRef(false);
+  const selectedOp = operators.find(o => o.id === selectedOpId) ?? operators[0];
   const logoUrl = activeStore.logoDataUrl || settings.companyLogoDataUrl;
 
-  const lockoutRemainingSec = lockedUntil ? Math.max(0, Math.ceil((lockedUntil - nowMs) / 1000)) : 0;
-  const isThrottled = lockoutRemainingSec > 0;
-
-  useEffect(() => {
-    if (!lockedUntil) return;
-    const timer = setInterval(() => {
-      const current = Date.now();
-      setNowMs(current);
-      if (current >= lockedUntil) {
-        setLockedUntil(null);
-        setFailedAttempts(0);
-        setError('');
-      }
-    }, 500);
-    return () => clearInterval(timer);
-  }, [lockedUntil]);
-
-  const submitPin = (candidate: string) => {
-    if (!selectedOp || isThrottled) return;
-    if (verifyOperatorPin(selectedOp.pin, candidate)) {
-      setError('');
+  const submitPin = async (candidate: string) => {
+    if (!selectedOp || pending.current) return;
+    pending.current = true;
+    setChecking(true);
+    try {
+      await onUnlock(selectedOp.id, candidate);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not sign in. Try again.');
       setPin('');
-      setFailedAttempts(0);
-      setLockedUntil(null);
-      onUnlock(selectedOp);
-    } else {
-      const nextAttempts = failedAttempts + 1;
-      setFailedAttempts(nextAttempts);
-      setPin('');
-      if (nextAttempts >= MAX_PIN_ATTEMPTS) {
-        const until = Date.now() + LOCKOUT_SECONDS * 1000;
-        setLockedUntil(until);
-        setNowMs(Date.now());
-        setError(`Too many incorrect attempts. Locked for ${LOCKOUT_SECONDS}s.`);
-      } else {
-        setError(`Incorrect PIN for ${selectedOp.name} (${MAX_PIN_ATTEMPTS - nextAttempts} tries left).`);
-      }
+      pending.current = false;
+      setChecking(false);
     }
   };
 
   const appendDigit = (digit: string) => {
-    if (isThrottled) return;
+    if (checking) return;
     setError('');
     setPin((prev) => {
       if (prev.length >= 8) return prev;
@@ -83,20 +49,21 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   };
 
   const handleBackspace = () => {
-    if (isThrottled) return;
+    if (checking) return;
     setError('');
     setPin((prev) => prev.slice(0, -1));
   };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isThrottled) return;
+      if (checking || e.repeat) return;
       if (e.key >= '0' && e.key <= '9') {
         appendDigit(e.key);
       } else if (e.key === 'Backspace') {
         handleBackspace();
       } else if (e.key === 'Enter' && pin.length >= 4) {
-        submitPin(pin);
+        e.preventDefault();
+        void submitPin(pin);
       } else if (e.key === 'Escape') {
         setPin('');
         setError('');
@@ -106,10 +73,15 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  const hasStarterPins = useMemo(
-    () => operators.some((o) => isStarterDefaultPin(o.pin, o.id)),
-    [operators],
-  );
+  if (!operators.length) {
+    return (
+      <div role="alert" className="max-w-lg mx-auto my-16 p-6 bg-white rounded-xl">
+        <h1 className="font-bold text-xl">Existing register found</h1>
+        <p className="mt-2">No eligible staff PIN is available. Starter accounts are disabled. Keep this profile intact and contact the shop owner for help.</p>
+        <p className="mt-2">To start a separate shop, use a new browser profile.</p>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -158,6 +130,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
                   return (
                     <button
                       key={op.id}
+                      disabled={checking}
                       type="button"
                       onClick={() => {
                         setSelectedOpId(op.id);
@@ -187,7 +160,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
                             {op.name}
                           </div>
                           <div className="text-xs text-[#6B7280] capitalize">
-                            {op.role}
+                            {op.id === settings.ownerOperatorId ? 'Owner' : op.role}
                             {branch ? ` · ${branch.code}` : ''}
                           </div>
                         </div>
@@ -197,7 +170,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
                           op.role === 'manager' ? 'text-[#0F766E]' : 'text-[#6B7280]'
                         }`}
                       >
-                        {op.role === 'manager' ? 'Full Access' : 'Cashier'}
+                        {op.id === settings.ownerOperatorId ? 'Owner' : op.role === 'manager' ? 'Manager' : 'Cashier'}
                       </span>
                     </button>
                   );
@@ -209,26 +182,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
           <div className="text-[11px] text-[#9CA3AF] flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F1F3F5]">
             <div className="flex items-center gap-3">
               <span>Powered by {settings.companyName || 'RS Nextward'}</span>
-              {onOpenSetup && (
-                <button
-                  type="button"
-                  onClick={onOpenSetup}
-                  className="font-semibold text-[#0F766E] hover:underline"
-                >
-                  Register / Setup Shop
-                </button>
-              )}
             </div>
-            {hasStarterPins && !settings.setupCompleted && (
-              <span className="font-numeric text-[#6B7280]">
-                Demo PINs: 1234 (Mgr) · 2468 (Cashier)
-              </span>
-            )}
-            {hasStarterPins && settings.setupCompleted && (
-              <span className="text-[#B45309] font-medium">
-                Warning: default staff PIN detected — change in Settings
-              </span>
-            )}
           </div>
         </div>
 
@@ -251,8 +205,8 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
               )}
             </div>
             {error && (
-              <div className="text-xs font-medium text-[#DC2626] mt-2">
-                {isThrottled ? `Too many attempts. Try again in ${lockoutRemainingSec}s.` : error}
+              <div role="alert" className="text-xs font-medium text-[#DC2626] mt-2">
+                {error}
               </div>
             )}
           </div>
@@ -262,7 +216,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
               <button
                 key={digit}
                 type="button"
-                disabled={isThrottled}
+                disabled={checking}
                 onClick={() => appendDigit(digit)}
                 className="h-14 rounded-xl bg-white border border-[#E2E6EC] text-lg font-bold font-numeric text-[#111827] hover:bg-[#ECFDF5] hover:border-[#0F766E] active:scale-[0.97] transition-all disabled:opacity-40"
               >
@@ -271,7 +225,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
             ))}
             <button
               type="button"
-              disabled={isThrottled}
+              disabled={checking}
               onClick={() => {
                 setPin('');
                 setError('');
@@ -282,7 +236,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
             </button>
             <button
               type="button"
-              disabled={isThrottled}
+              disabled={checking}
               onClick={() => appendDigit('0')}
               className="h-14 rounded-xl bg-white border border-[#E2E6EC] text-lg font-bold font-numeric text-[#111827] hover:bg-[#ECFDF5] hover:border-[#0F766E] active:scale-[0.97] transition-all disabled:opacity-40"
             >
@@ -290,7 +244,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
             </button>
             <button
               type="button"
-              disabled={isThrottled}
+              disabled={checking}
               onClick={handleBackspace}
               aria-label="Backspace"
               className="h-14 rounded-xl bg-white border border-[#E2E6EC] flex items-center justify-center text-[#4B5563] hover:bg-[#EEF1F5] disabled:opacity-40"
@@ -301,11 +255,11 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
 
           <button
             type="button"
-            disabled={pin.length < 4 || isThrottled}
+            disabled={pin.length < 4 || checking}
             onClick={() => submitPin(pin)}
             className="min-h-[48px] w-full rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E] disabled:opacity-40 transition-colors"
           >
-            {isThrottled ? `Locked (${lockoutRemainingSec}s)` : 'Unlock Counter'}
+            {checking ? 'Checking…' : 'Unlock Counter'}
           </button>
         </div>
       </div>

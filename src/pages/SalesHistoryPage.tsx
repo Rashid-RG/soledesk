@@ -95,14 +95,16 @@ export const SalesHistoryPage: React.FC = () => {
             Search any invoice, reprint 80mm / 58mm / A4 Tax Invoices, resend via WhatsApp, or void with manager approval.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handleExportCsv}
-          className="min-h-[42px] px-4 inline-flex items-center gap-2 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
-        >
-          <Download className="w-4 h-4" />
-          Export CSV
-        </button>
+        {activeOperator.role === 'manager' && (
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="min-h-[42px] px-4 inline-flex items-center gap-2 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
+          >
+            <Download className="w-4 h-4" />
+            Export CSV
+          </button>
+        )}
       </div>
 
       {/* KPI Strip */}
@@ -114,13 +116,13 @@ export const SalesHistoryPage: React.FC = () => {
         <div className="bg-white border border-[#E2E6EC] rounded-xl p-4">
           <div className="text-xs text-[#6B7280]">Net Sales Value</div>
           <div className="text-2xl font-bold font-numeric text-[#111827] mt-1">
-            {formatMoney(grossSalesCents, sym)}
+            {activeOperator.role === 'manager' ? formatMoney(grossSalesCents, sym) : 'Manager Only'}
           </div>
         </div>
         <div className="bg-white border border-[#E2E6EC] rounded-xl p-4">
           <div className="text-xs text-[#6B7280]">{taxLabel} Collected</div>
           <div className="text-2xl font-bold font-numeric text-[#0F766E] mt-1">
-            {formatMoney(totalTaxCents, sym)}
+            {activeOperator.role === 'manager' ? formatMoney(totalTaxCents, sym) : 'Manager Only'}
           </div>
         </div>
         <div className="bg-white border border-[#E2E6EC] rounded-xl p-4">

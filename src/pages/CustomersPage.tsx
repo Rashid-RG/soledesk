@@ -1,3 +1,4 @@
+import { hasMerchant } from '../domain/lankaQr';
 import React, { useMemo, useState } from 'react';
 import { Banknote, Download, MessageCircle, Pencil, Plus, Search, Trash2, User, X } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
@@ -15,7 +16,8 @@ import { buildCustomersCsv, downloadCsv } from '../domain/csv';
 type SettlementMethod = Exclude<TenderMethod, 'CREDIT' | 'STORE_CREDIT'>;
 
 export const CustomersPage: React.FC = () => {
-  const { db, upsertCustomer, deleteCustomer, recordCreditPayment, pushToast } = usePOS();
+  const { db, activeOperator, upsertCustomer, deleteCustomer, recordCreditPayment, pushToast } = usePOS();
+  const isManager = activeOperator.role === 'manager';
   const sym = db.settings.currencySymbol;
 
   const [query, setQuery] = useState('');
@@ -176,14 +178,16 @@ export const CustomersPage: React.FC = () => {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="min-h-[42px] px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
-          >
-            <Download className="w-4 h-4" />
-            Export CSV
-          </button>
+          {isManager && (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="min-h-[42px] px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
+            >
+              <Download className="w-4 h-4" />
+              Export CSV
+            </button>
+          )}
           <button
             type="button"
             onClick={openNewCustomer}
@@ -275,14 +279,16 @@ export const CustomersPage: React.FC = () => {
                     <Pencil className="w-3.5 h-3.5" />
                     Edit
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => deleteCustomer(selected.id)}
-                    aria-label={`Delete ${selected.name}`}
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[#E2E6EC] text-[#6B7280] hover:text-[#DC2626] hover:border-[#FECACA] hover:bg-[#FEF2F2]"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {isManager && (
+                    <button
+                      type="button"
+                      onClick={() => deleteCustomer(selected.id)}
+                      aria-label={`Delete ${selected.name}`}
+                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[#E2E6EC] text-[#6B7280] hover:text-[#DC2626] hover:border-[#FECACA] hover:bg-[#FEF2F2]"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                   <a
                     href={buildWhatsAppUrl(
                       selected.phone,
@@ -570,6 +576,7 @@ export const CustomersPage: React.FC = () => {
                 <input
                   type="text"
                   inputMode="decimal"
+                  disabled={!isManager}
                   value={creditLimitInput}
                   onChange={(e) => setCreditLimitInput(e.target.value)}
                   placeholder="e.g. 50000.00 (leave blank for no limit)"
@@ -660,7 +667,9 @@ export const CustomersPage: React.FC = () => {
                   <option value="CASH">Cash</option>
                   <option value="BANK_TRANSFER">Bank Transfer</option>
                   <option value="CARD">Card</option>
-                  <option value="QR">LankaQR</option>
+                  {hasMerchant(db.settings.lankaQrMerchantId, db.settings.lankaQrBankCode) && (
+                    <option value="QR">LankaQR</option>
+                  )}
                   <option value="KOKO">Koko (3×)</option>
                   <option value="MINTPAY">Mintpay</option>
                 </select>

@@ -42,12 +42,12 @@ import {
   getTenderLabel,
   pruneSyncOutbox,
 } from '../domain/posMath';
-import { hashPin, verifyOperatorPin } from '../domain/pinCrypto';
-import type { StoredRegister } from '../storage/idbStore';
+import { needsPinUpgrade, protectPin } from '../domain/pinCrypto';
+import { canSignIn, prepareOperator, withLocalStaff } from '../domain/staff';
+import { checkStaffPin, type StoredRegister } from '../storage/idbStore';
 import { RegisterWriter, type Change, type WriteState } from '../storage/registerWriter';
 import { RegisterGate, StorageNotice } from './RegisterGate';
 import { validateCheckout } from '../domain/checkout';
-import { createSeedDatabase } from '../data/seedData';
 import {
   auth,
   ensureStoreProfile,
@@ -143,21 +143,19 @@ interface POSContextValue {
   // Shift & Settings
   isLocked: boolean;
   lockCounter: () => void;
-  unlockWithOperator: (operator: OperatorAccount) => void;
+  unlockWithOperator: (id: string, pin: string) => Promise<void>;
   openShift: (openingFloatCents: number) => Promise<void>;
   addCashAdjustment: (type: 'CASH_IN' | 'CASH_OUT', amountCents: number, reason: string) => Promise<boolean>;
   closeShift: (closingCountedCents: number, denominations: Record<string, number>) => Promise<ShiftSession | null>;
-  switchOperator: (operatorId: string) => void;
-  upsertOperator: (operator: OperatorAccount) => void;
-  deleteOperator: (operatorId: string) => void;
-  verifyManagerPin: (pin: string) => boolean;
+  upsertOperator: (operator: OperatorAccount, pin: string, ownerPin: string) => Promise<void>;
+  deleteOperator: (operatorId: string, ownerPin: string) => Promise<void>;
+  verifyManagerPin: (pin: string) => Promise<void>;
   updateSettings: (patch: Partial<StoreSettings>) => void;
   switchStore: (storeId: string) => void;
   upsertStore: (branch: StoreBranch) => void;
   deleteStore: (storeId: string) => void;
   applySriLankaPreset: () => void;
-  resetDemoData: () => Promise<void>;
-  importBackupSnapshot: (snapshot: POSDatabaseSnapshot) => Promise<void>;
+  importBackupSnapshot: (snapshot: POSDatabaseSnapshot, ownerPin: string) => Promise<void>;
 
   // Inter-Branch Transfers & Customer Credit
   createStockTransfer: (input: {
@@ -219,11 +217,12 @@ function adjustVariantBranchStock(
 }
 
 export const POSProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  return <RegisterGate>{store => <OpenRegister initial={store}>{children}</OpenRegister>}</RegisterGate>;
+  return <RegisterGate>{(store, created) => <OpenRegister initial={store} created={created}>{children}</OpenRegister>}</RegisterGate>;
 };
 
-function OpenRegister({ initial, children }: { initial: StoredRegister; children: React.ReactNode }) {
-  const [isLocked, setIsLocked] = useState(initial.snapshot.settings.requirePinLogin === true);
+function OpenRegister({ initial, created, children }: { initial: StoredRegister; created: boolean; children: React.ReactNode }) {
+  const [isLocked, setIsLocked] = useState(!created);
+  const session = useRef(0);
   const [db, setDb] = useState(initial.snapshot);
   const dbRef = useRef(db);
   const [writeState, setWriteState] = useState<WriteState>('ready');
@@ -1211,7 +1210,11 @@ function OpenRegister({ initial, children }: { initial: StoredRegister; children
     (customer: Customer) => {
       const now = new Date().toISOString();
       updateDb((prev) => {
-        const exists = prev.customers.some((c) => c.id === customer.id);
+        const existing = prev.customers.find(c => c.id === customer.id);
+        const exists = !!existing;
+        if (activeOperator.role !== 'manager') {
+          customer = { ...customer, creditLimitCents: existing?.creditLimitCents };
+        }
         const customers = exists
           ? prev.customers.map((c) => (c.id === customer.id ? { ...customer, updatedAt: now } : c))
           : [{ ...customer, createdAt: now, updatedAt: now }, ...prev.customers];
@@ -1225,11 +1228,12 @@ function OpenRegister({ initial, children }: { initial: StoredRegister; children
       });
       pushToast(`Saved customer "${customer.name}"`, 'ok');
     },
-    [updateDb, pushToast],
+    [activeOperator, updateDb, pushToast],
   );
 
   const deleteCustomer = useCallback(
     (customerId: string) => {
+      if (activeOperator.role !== 'manager') return;
       const target = dbRef.current.customers.find((c) => c.id === customerId);
       if (!target) return;
       updateDb((prev) => ({
@@ -1524,122 +1528,106 @@ function OpenRegister({ initial, children }: { initial: StoredRegister; children
     [activeShift, activeOperator, commitDb, pushToast],
   );
 
-  const switchOperator = useCallback(
-    (operatorId: string) => {
-      const target = dbRef.current.settings.operators.find((o) => o.id === operatorId);
-      if (!target) return;
-      updateDb((prev) => ({
-        ...prev,
-        settings: { ...prev.settings, activeOperatorId: target.id, updatedAt: new Date().toISOString() },
-      }));
-      pushToast(`Active operator: ${target.name}`, 'info');
-    },
-    [updateDb, pushToast],
-  );
-
-  const upsertOperator = useCallback(
-    (operator: OperatorAccount) => {
-      const securedOperator: OperatorAccount = {
-        ...operator,
-        pin: hashPin(operator.pin),
-      };
-      updateDb((prev) => {
-        const exists = prev.settings.operators.some((o) => o.id === securedOperator.id);
-        const operators = exists
-          ? prev.settings.operators.map((o) => (o.id === securedOperator.id ? securedOperator : o))
-          : [...prev.settings.operators, securedOperator];
-        return {
-          ...prev,
-          settings: { ...prev.settings, operators, updatedAt: new Date().toISOString() },
-          auditLogs: appendAudit(
-            prev.auditLogs,
-            activeOperator,
-            exists ? 'OPERATOR_UPDATED' : 'OPERATOR_CREATED',
-            `${securedOperator.name} (${securedOperator.role})`,
-            securedOperator.id,
-          ),
-        };
-      });
-      pushToast(`Saved operator "${securedOperator.name}"`, 'ok');
-    },
-    [activeOperator, updateDb, pushToast],
-  );
-
-  const deleteOperator = useCallback(
-    (operatorId: string) => {
-      const ops = dbRef.current.settings.operators;
-      const target = ops.find((o) => o.id === operatorId);
-      if (!target) return;
-      if (target.id === dbRef.current.settings.activeOperatorId) {
-        pushToast('Switch to another operator before removing the active account.', 'warn');
-        return;
-      }
-      if (target.role === 'manager' && ops.filter((o) => o.role === 'manager').length <= 1) {
-        pushToast('At least one manager account is required.', 'warn');
-        return;
-      }
-      updateDb((prev) => ({
-        ...prev,
-        settings: {
-          ...prev.settings,
-          operators: prev.settings.operators.filter((o) => o.id !== operatorId),
-          updatedAt: new Date().toISOString(),
-        },
-        auditLogs: appendAudit(
-          prev.auditLogs,
-          activeOperator,
-          'OPERATOR_DELETED',
-          `Removed operator ${target.name}`,
-          operatorId,
-        ),
-      }));
-      pushToast(`Removed operator "${target.name}"`, 'info');
-    },
-    [activeOperator, updateDb, pushToast],
-  );
-
-  const verifyManagerPin = useCallback((pin: string): boolean => {
-    return dbRef.current.settings.operators.some(
-      (o) => o.role === 'manager' && verifyOperatorPin(o.pin, pin),
-    );
-  }, []);
-
-  const updateSettings = useCallback(
-    (patch: Partial<StoreSettings>) => {
-      updateDb((prev) => ({
-        ...prev,
-        settings: { ...prev.settings, ...patch, updatedAt: new Date().toISOString() },
-      }));
-      pushToast('Store settings saved', 'ok');
-    },
-    [updateDb, pushToast],
-  );
-
   const lockCounter = useCallback(() => {
+    session.current++;
+    setToasts([]);
     setIsLocked(true);
   }, []);
 
-  const unlockWithOperator = useCallback(
-    (operator: OperatorAccount) => {
-      updateDb((prev) => ({
+  const unlockWithOperator = useCallback(async (id: string, pin: string) => {
+    const settings = dbRef.current.settings;
+    const op = settings.operators.find(o => o.id === id);
+    if (!isLocked || !op || !canSignIn(op, settings)) throw new Error('Select an available staff account.');
+    await checkStaffPin('login-' + id, [op.pin], pin);
+    const upgraded = needsPinUpgrade(op.pin) ? await protectPin(pin) : op.pin;
+    const ok = await commitDb(prev => {
+      if (prev.settings.operators !== settings.operators) throw new Error('Staff changed.');
+      return {
         ...prev,
         settings: {
-          ...prev.settings,
-          activeOperatorId: operator.id,
+          ...prev.settings, activeOperatorId: id, requirePinLogin: true,
+          operators: prev.settings.operators.map(o => o.id === id ? { ...o, pin: upgraded } : o),
           updatedAt: new Date().toISOString(),
         },
-        auditLogs: appendAudit(
-          prev.auditLogs,
-          operator,
-          'OPERATOR_SIGN_IN',
-          `${operator.name} (${operator.role}) signed in`,
-          operator.id,
-        ),
+        auditLogs: appendAudit(prev.auditLogs, op, 'OPERATOR_SIGN_IN', op.name + ' signed in', op.id),
+      };
+    });
+    if (!ok) throw new Error('Sign-in was not saved. Check storage and retry.');
+    setIsLocked(false);
+    pushToast('Welcome, ' + op.name, 'ok');
+  }, [isLocked, commitDb, pushToast]);
+
+  const verifyManagerPin = useCallback(async (pin: string) => {
+    const start = session.current;
+    const settings = dbRef.current.settings;
+    const managers = settings.operators.filter(op => op.role === 'manager' && canSignIn(op, settings));
+    if (isLocked) throw new Error('Sign in first.');
+    await checkStaffPin('approval', managers.map(op => op.pin), pin);
+    if (session.current !== start || settings.operators !== dbRef.current.settings.operators) {
+      throw new Error('Session changed. Try again.');
+    }
+  }, [isLocked]);
+
+  const requireOwner = useCallback(() => {
+    const settings = dbRef.current.settings;
+    if (isLocked || activeOperator.role !== 'manager' || activeOperator.id !== settings.ownerOperatorId ||
+        activeOperator.id !== settings.activeOperatorId) throw new Error('Owner sign-in required.');
+    return settings;
+  }, [activeOperator, isLocked]);
+
+  const authorizeOwner = useCallback(async (pin: string) => {
+    const settings = requireOwner();
+    const start = session.current;
+    await checkStaffPin('approval', [activeOperator.pin], pin);
+    if (session.current !== start || dbRef.current.settings !== settings) throw new Error('Sign in again.');
+    return settings;
+  }, [requireOwner, activeOperator]);
+
+  const upsertOperator = useCallback(async (input: OperatorAccount, pin: string, ownerPin: string) => {
+    const start = session.current;
+    const settings = await authorizeOwner(ownerPin);
+    const secured = await prepareOperator(settings, input, pin);
+    if (start !== session.current || settings !== dbRef.current.settings) throw new Error('Shop changed. Try again.');
+    const exists = settings.operators.some(o => o.id === secured.id);
+    const operators = exists
+      ? settings.operators.map(o => o.id === secured.id ? secured : o)
+      : [...settings.operators, secured];
+    const saved = await commitDb(prev => ({
+      ...prev,
+      settings: { ...prev.settings, operators, updatedAt: new Date().toISOString() },
+      auditLogs: appendAudit(prev.auditLogs, activeOperator, exists ? 'OPERATOR_UPDATED' : 'OPERATOR_CREATED',
+        secured.name + ' (' + secured.role + ')', secured.id),
+    }));
+    if (!saved) throw new Error('Could not save staff changes. Please retry.');
+    pushToast('Saved ' + secured.name, 'ok');
+  }, [authorizeOwner, activeOperator, commitDb, pushToast]);
+
+  const deleteOperator = useCallback(async (id: string, ownerPin: string) => {
+    const settings = await authorizeOwner(ownerPin);
+    const target = settings.operators.find(o => o.id === id);
+    if (!target || id === settings.ownerOperatorId || id === settings.activeOperatorId) {
+      throw new Error('The owner and signed-in account cannot be removed.');
+    }
+    const saved = await commitDb(prev => ({
+      ...prev,
+      settings: { ...prev.settings, operators: prev.settings.operators.filter(o => o.id !== id),
+        updatedAt: new Date().toISOString() },
+      auditLogs: appendAudit(prev.auditLogs, activeOperator, 'OPERATOR_DELETED', target.name, id),
+    }));
+    if (!saved) throw new Error('Could not remove this account. Please retry.');
+    pushToast('Removed ' + target.name, 'info');
+  }, [authorizeOwner, activeOperator, commitDb, pushToast]);
+
+  const updateSettings = useCallback(
+    (patch: Partial<StoreSettings>) => {
+      requireOwner();
+      updateDb(prev => ({
+        ...prev,
+        settings: withLocalStaff({ ...prev.settings, ...patch, updatedAt: new Date().toISOString() }, prev.settings),
       }));
-      setIsLocked(false);
-      pushToast(`Welcome, ${operator.name}`, 'ok');
+      pushToast('Store settings saved', 'ok');
     },
-    [updateDb, pushToast],
+    [requireOwner, updateDb, pushToast],
   );
 
   const createStockTransfer = useCallback(
@@ -1897,7 +1885,8 @@ function OpenRegister({ initial, children }: { initial: StoredRegister; children
 
   const switchStore = useCallback(
     (storeId: string) => {
-      const target = dbRef.current.settings.stores.find((s) => s.id === storeId);
+      if (activeOperator.role === 'cashier' && activeOperator.assignedStoreId) return;
+      const target = dbRef.current.settings.stores.find((s) => s.id === storeId && s.active);
       if (!target) return;
       updateDb((prev) => ({
         ...prev,
@@ -1930,6 +1919,7 @@ function OpenRegister({ initial, children }: { initial: StoredRegister; children
 
   const upsertStore = useCallback(
     (branch: StoreBranch) => {
+      requireOwner();
       const now = new Date().toISOString();
       updateDb((prev) => {
         const exists = prev.settings.stores.some((s) => s.id === branch.id);
@@ -1963,12 +1953,16 @@ function OpenRegister({ initial, children }: { initial: StoredRegister; children
       });
       pushToast(`Saved branch "${branch.name}"`, 'ok');
     },
-    [activeOperator, updateDb, pushToast],
+    [activeOperator, requireOwner, updateDb, pushToast],
   );
 
   const deleteStore = useCallback(
     (storeId: string) => {
-      const prevStores = dbRef.current.settings.stores;
+      const prevStores = requireOwner().stores;
+      if (dbRef.current.settings.operators.some(op => op.assignedStoreId === storeId)) {
+        pushToast('Reassign staff before removing this branch.', 'warn');
+        return;
+      }
       if (prevStores.length <= 1) {
         pushToast('At least one active store branch is required.', 'warn');
         return;
@@ -1991,10 +1985,11 @@ function OpenRegister({ initial, children }: { initial: StoredRegister; children
       }));
       pushToast('Branch removed', 'info');
     },
-    [activeStore, updateDb, pushToast],
+    [activeStore, requireOwner, updateDb, pushToast],
   );
 
   const applySriLankaPreset = useCallback(() => {
+    requireOwner();
     updateDb((prev) => ({
       ...prev,
       settings: {
@@ -2015,25 +2010,17 @@ function OpenRegister({ initial, children }: { initial: StoredRegister; children
       },
     }));
     pushToast('Applied Sri Lanka preset (LKR Rs. · 18% VAT Tax Invoice · +94)', 'ok');
-  }, [updateDb, pushToast]);
-
-  const resetDemoData = useCallback(async () => {
-    if (!window.confirm('Replace all local records with starter data? This removes sales and stock history.')) return;
-    if (!await commitDb(() => createSeedDatabase())) return;
-    clearCart();
-    setIsLocked(true);
-    pushToast('Store reset to starter catalog', 'info');
-  }, [commitDb, clearCart, pushToast]);
+  }, [requireOwner, updateDb, pushToast]);
 
   const importBackupSnapshot = useCallback(
-    async (snapshot: POSDatabaseSnapshot) => {
-      if (!window.confirm(`Replace this register with the backup for ${snapshot.settings.storeName} (${snapshot.sales.length} invoices)? Local changes will be lost.`)) return;
-      if (!await commitDb(() => snapshot)) return;
+    async (snapshot: POSDatabaseSnapshot, ownerPin: string) => {
+      const local = await authorizeOwner(ownerPin);
+      const next = { ...snapshot, settings: withLocalStaff(snapshot.settings, local) };
+      if (!await commitDb(() => next)) throw new Error('Restore failed. Check storage and retry.');
       clearCart();
-      setIsLocked(snapshot.settings.requirePinLogin === true);
-      pushToast('Backup restored locally', 'ok');
+      lockCounter();
     },
-    [commitDb, clearCart, pushToast],
+    [authorizeOwner, commitDb, clearCart, lockCounter],
   );
 
   // Cloud Sync Engine
@@ -2330,7 +2317,10 @@ function OpenRegister({ initial, children }: { initial: StoredRegister; children
     if (!cloudUser || !isOnline || isSyncing) return;
     setIsSyncing(true);
     try {
+      const start = session.current;
+      requireOwner();
       const envelopes = await pullCloudEntities(cloudUser);
+      if (start !== session.current) return;
       if (envelopes.length === 0) {
         pushToast('No cloud backup records found yet for this account.', 'info');
         return;
@@ -2344,17 +2334,17 @@ function OpenRegister({ initial, children }: { initial: StoredRegister; children
     } finally {
       setIsSyncing(false);
     }
-  }, [cloudUser, isOnline, isSyncing, pushToast, commitDb]);
+  }, [cloudUser, isOnline, isSyncing, pushToast, commitDb, requireOwner]);
 
   // Automatically drain outbox when returning online while signed in
   useEffect(() => {
-    if (!writing && isOnline && cloudUser && pendingSyncCount > 0 && !isSyncing) {
+    if (!isLocked && !writing && isOnline && cloudUser && pendingSyncCount > 0 && !isSyncing) {
       const timer = setTimeout(() => {
         drainSyncOutbox();
       }, 1500);
       return () => clearTimeout(timer);
     }
-  }, [writing, isOnline, cloudUser, pendingSyncCount, isSyncing, drainSyncOutbox]);
+  }, [isLocked, writing, isOnline, cloudUser, pendingSyncCount, isSyncing, drainSyncOutbox]);
 
   const value: POSContextValue = {
     writing,
@@ -2405,7 +2395,6 @@ function OpenRegister({ initial, children }: { initial: StoredRegister; children
     openShift,
     addCashAdjustment,
     closeShift,
-    switchOperator,
     upsertOperator,
     deleteOperator,
     verifyManagerPin,
@@ -2414,7 +2403,6 @@ function OpenRegister({ initial, children }: { initial: StoredRegister; children
     upsertStore,
     deleteStore,
     applySriLankaPreset,
-    resetDemoData,
     importBackupSnapshot,
     createStockTransfer,
     receiveStockTransfer,

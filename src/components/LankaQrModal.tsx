@@ -33,8 +33,8 @@ export const LankaQrModal: React.FC<LankaQrModalProps> = ({
     settings.shopName?.trim() ||
     branch.name;
   const merchantCity = settings.lankaQrCity?.trim() || branch.city || 'Colombo';
-  const merchantId = settings.lankaQrMerchantId?.trim() || '10498271001';
-  const bankCode = settings.lankaQrBankCode?.trim() || '7010';
+  const merchantId = settings.lankaQrMerchantId?.trim() || '';
+  const bankCode = settings.lankaQrBankCode?.trim() || '';
 
   const payload = buildLankaQrPayload({
     merchantId,

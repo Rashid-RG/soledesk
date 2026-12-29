@@ -8,13 +8,20 @@ import { commitSnapshot, loadLocalSnapshot, parseImportedSnapshot, RegisterChang
 import { RegisterWriter, type WriteState } from './registerWriter';
 import type { CartItem, POSDatabaseSnapshot, TenderEntry } from '../types/pos';
 
+async function existingRegister() {
+  const store = await loadLocalSnapshot();
+  assert.ok(store);
+  return store;
+}
+
 test('initialization must finish before opening, even on the first launch', async t => {
   const original = IDBObjectStore.prototype.put;
   const mock = t.mock.method(IDBObjectStore.prototype, 'put', function (this: IDBObjectStore, row: unknown, key?: IDBValidKey) {
     if (this.name === 'sales') throw new DOMException('Quota reached', 'QuotaExceededError');
     return original.call(this, row, key);
   });
-  await assert.rejects(loadLocalSnapshot(), /Quota reached/);
+  assert.equal(await loadLocalSnapshot(), null);
+  await assert.rejects(commitSnapshot(null, createSeedDatabase()), /Quota reached/);
   mock.mock.restore();
   const db = await openDB('soledesk-pos-db');
   assert.equal(await db.count('meta'), 0);
@@ -32,8 +39,8 @@ test('legacy data survives migration and restart without inventing branch stock'
   const db = await openDB('soledesk-pos-db');
   await db.put('snapshots', legacy, 'active-snapshot');
   db.close();
-  await loadLocalSnapshot();
-  const { snapshot } = await loadLocalSnapshot();
+  await existingRegister();
+  const { snapshot } = await existingRegister();
   assert.ok(snapshot.sales.some(s => s.receiptNo === 'SD-261229-0900'));
   assert.equal(snapshot.counters?.receiptSeqByStore['store-cmb'], 900);
   const variant = snapshot.variants.find(v => v.id === legacy.variants[0].id)!;
@@ -42,29 +49,29 @@ test('legacy data survives migration and restart without inventing branch stock'
 });
 
 test('a competing writer cannot erase a newer transaction, including after a restart', async () => {
-  const [a, b] = await Promise.all([loadLocalSnapshot(), loadLocalSnapshot()]);
+  const [a, b] = await Promise.all([existingRegister(), existingRegister()]);
   const update = (name: string) => ({ ...a.snapshot, settings: { ...a.snapshot.settings, shopName: name } });
   const results = await Promise.allSettled([commitSnapshot(a, update('A')), commitSnapshot(b, update('B'))]);
   const winner = results.findIndex(r => r.status === 'fulfilled');
   assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
   const loser = results[1 - winner];
   assert.ok(loser.status === 'rejected' && loser.reason instanceof RegisterChangedError);
-  const current = await loadLocalSnapshot();
+  const current = await existingRegister();
   assert.equal(current.snapshot.settings.shopName, winner === 0 ? 'A' : 'B');
   assert.equal(current.revision, a.revision + 1);
 });
 
 test('late duplicate ID aborts every store and the revision together', async () => {
-  const initial = await loadLocalSnapshot();
+  const initial = await existingRegister();
   const s = initial.snapshot;
   await assert.rejects(commitSnapshot(initial, {
     ...s, variants: [], sales: [], customers: [], auditLogs: [...s.auditLogs, s.auditLogs[0]],
   }), /duplicate/);
-  assert.deepEqual(await loadLocalSnapshot(), initial);
+  assert.deepEqual(await existingRegister(), initial);
 });
 
 test('async transaction abort rolls back and leaves no false success or later autosave', async t => {
-  const initial = await loadLocalSnapshot();
+  const initial = await existingRegister();
   const published: POSDatabaseSnapshot[] = [];
   const writer = new RegisterWriter(initial, s => published.push(s), () => {});
   const original = IDBObjectStore.prototype.put;
@@ -81,13 +88,13 @@ test('async transaction abort rolls back and leaves no false success or later au
   assert.equal(published.length, 0);
   assert.equal(writer.unsaved, false);
   await writer.transact(s => ({ ...s, settings: { ...s.settings, shopName: 'Retry' } }));
-  const reopened = await loadLocalSnapshot();
+  const reopened = await existingRegister();
   assert.deepEqual(reopened.snapshot.sales, initial.snapshot.sales);
   assert.equal(reopened.revision, initial.revision + 1);
 });
 
 test('pending edits save before a transaction, sync acknowledgements follow it, extra submits fail', async () => {
-  const start = await loadLocalSnapshot();
+  const start = await existingRegister();
   const states: WriteState[] = [];
   const writer = new RegisterWriter(start, () => {}, state => states.push(state));
   writer.update(s => ({ ...s, settings: { ...s.settings, shopName: 'Before' } }));
@@ -99,7 +106,7 @@ test('pending edits save before a transaction, sync acknowledgements follow it, 
   writer.update(s => ({ ...s, settings: { ...s.settings, shopName: 'After' } }));
   await transaction;
   await writer.transact(s => ({ ...s, heldSales: [] }));
-  const { snapshot } = await loadLocalSnapshot();
+  const { snapshot } = await existingRegister();
   assert.equal(snapshot.settings.shopName, 'After');
   assert.equal(snapshot.sales.filter(s => s.id === 'once').length, 1);
   assert.equal(states.at(-1), 'ready');
@@ -109,7 +116,7 @@ test('missing metadata cannot silently reseed a populated database or reopen the
   const db = await openDB('soledesk-pos-db');
   const rows = await db.getAll('sales');
   await db.delete('meta', 'settings');
-  await assert.rejects(loadLocalSnapshot(), /metadata missing/);
+  await assert.rejects(existingRegister(), /metadata missing/);
   assert.deepEqual(await db.getAll('sales'), rows);
   db.close();
 });

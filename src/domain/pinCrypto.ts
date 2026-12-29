@@ -1,9 +1,4 @@
-/**
- * Pure TypeScript synchronous SHA-256 + salted PIN hashing for offline-first POS kiosks.
- * Works identically in HTTPS browsers, HTTP LAN terminals, Tauri WebView2, and Node tests.
- * Format stored on OperatorAccount.pin: "sha256$<saltHex>$<digestHex>"
- */
-
+// Legacy PIN verification for pre-registration builds and test fixtures.
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -100,10 +95,12 @@ export function sha256Hex(input: string): string {
     .join('');
 }
 
+const modernPin = /^pbkdf2-sha256\$600000\$[0-9a-f]{32}\$[0-9a-f]{64}$/;
 const PIN_HASH_PREFIX = 'sha256$';
 const HASH_ITERATIONS = 500; // Fast enough for instant keypad check, raises offline brute-force cost
 
 export function isHashedPin(stored: string): boolean {
+  if (modernPin.test(stored)) return true;
   if (!stored.startsWith(PIN_HASH_PREFIX)) return false;
   const parts = stored.split('$');
   return parts.length === 3 && parts[1].length >= 8 && parts[2].length === 64;
@@ -111,13 +108,7 @@ export function isHashedPin(stored: string): boolean {
 
 function generateSaltHex(): string {
   const bytes = new Uint8Array(12);
-  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
-    globalThis.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
+  crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
@@ -148,6 +139,7 @@ export function hashPin(rawPin: string, explicitSalt?: string): string {
 export function verifyOperatorPin(storedPin: string, candidatePin: string): boolean {
   const candidate = candidatePin.trim();
   if (!storedPin || !candidate) return false;
+  if (modernPin.test(storedPin)) return false; // Web Crypto verification is asynchronous
   if (isHashedPin(storedPin)) {
     const [, salt, expectedDigest] = storedPin.split('$');
     return constantTimeEqual(deriveDigest(candidate, salt), expectedDigest);
@@ -158,6 +150,40 @@ export function verifyOperatorPin(storedPin: string, candidatePin: string): bool
 
 export function isStarterDefaultPin(storedPin: string, operatorId: string): boolean {
   if (operatorId === 'op-mgr') return verifyOperatorPin(storedPin, '1234');
+  if (operatorId === 'op-kdy') return verifyOperatorPin(storedPin, '3579');
   if (operatorId === 'op-csh') return verifyOperatorPin(storedPin, '2468');
   return false;
+}
+
+export function newPinError(pin: string): string | null {
+  if (!/^\d{6,8}$/.test(pin)) return 'Use 6 to 8 digits for a new PIN.';
+  if (/^(\d)\1+$/.test(pin) || '0123456789012345'.includes(pin) || '9876543210987654'.includes(pin)) {
+    return 'Choose a PIN without repeated or consecutive digits.';
+  }
+  return null;
+}
+
+const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+
+async function derivePin(pin: string, salt: Uint8Array<ArrayBuffer>) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', iterations: 600_000, salt }, key, 256,
+  );
+  return 'pbkdf2-sha256$600000$' + hex(salt) + '$' + hex(new Uint8Array(bits));
+}
+
+export function protectPin(pin: string) {
+  return derivePin(pin, crypto.getRandomValues(new Uint8Array(16)));
+}
+
+export function needsPinUpgrade(stored: string) {
+  return !modernPin.test(stored);
+}
+
+export async function matchesPin(stored: string, pin: string): Promise<boolean> {
+  if (!/^\d{4,8}$/.test(pin)) return false;
+  if (needsPinUpgrade(stored)) return verifyOperatorPin(stored, pin);
+  const salt = Uint8Array.from(stored.split('$')[2].match(/../g)!, pair => parseInt(pair, 16));
+  return constantTimeEqual(await derivePin(pin, salt), stored);
 }

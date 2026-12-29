@@ -78,7 +78,7 @@ export interface OperatorAccount {
   id: string;
   name: string;
   role: OperatorRole;
-  pin: string; // Stored locally as salted SHA-256 ("sha256$<salt>$<hex>"); legacy plaintext auto-migrates
+  pin: string; // Local PIN verifier. Legacy accounts upgrade on successful sign-in.
   assignedStoreId?: string;
 }
 
@@ -110,8 +110,8 @@ export interface StoreSettings {
   labelPreset: '50x30' | '60x40' | 'a4_grid';
   receiptWidth: '80mm' | '58mm' | 'a4';
   managerApprovalDiscountPct: number;
-  requirePinLogin?: boolean; // Lock counter on startup so staff sign in with PIN
-  setupCompleted?: boolean; // True once the shop owner completes the Shop Setup wizard
+  requirePinLogin?: boolean; // Legacy compatibility. Registered shops always lock on startup.
+  setupCompleted?: boolean; // Registration status. Existing data always blocks new setup.
   lankaQrMerchantId?: string;
   lankaQrMerchantName?: string;
   lankaQrBankCode?: string;
@@ -119,6 +119,7 @@ export interface StoreSettings {
   activeStoreId: string;
   stores: StoreBranch[];
   enabledCategories: ShoeCategory[];
+  ownerOperatorId?: string; // Local owner with exclusive access to staff and register settings
   activeOperatorId: string;
   operators: OperatorAccount[];
   updatedAt: string;

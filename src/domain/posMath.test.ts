@@ -358,7 +358,7 @@ test('LankaQR EMVCo payload contains required tags and valid CRC-16/CCITT-FALSE 
   assert.equal(crc16CcittFalse('123456789'), '29B1');
 
   const payload = buildLankaQrPayload({
-    merchantId: '10498271001',
+    merchantId: 'TEST0123',
     merchantName: 'SoleDesk Colombo',
     merchantCity: 'Colombo',
     bankCode: '7010',
@@ -377,7 +377,7 @@ test('LankaQR EMVCo payload contains required tags and valid CRC-16/CCITT-FALSE 
   assert.equal(trailingCrc, crc16CcittFalse(withoutCrc));
 });
 
-test('normalizeSnapshot backfills branchStock per store branch and LankaQR/PIN defaults', () => {
+test('normalizeSnapshot backfills branchStock per store branch and leaves an unconfigured merchant blank', () => {
   const seed = createSeedDatabase();
   const stripped: POSDatabaseSnapshot = {
     ...seed,
@@ -392,7 +392,7 @@ test('normalizeSnapshot backfills branchStock per store branch and LankaQR/PIN d
   };
   const normalized = normalizeSnapshot(stripped);
   assert.equal(normalized.settings.requirePinLogin, true);
-  assert.ok(Boolean(normalized.settings.lankaQrMerchantId));
+  assert.equal(normalized.settings.lankaQrMerchantId, '');
   assert.ok(Array.isArray(normalized.stockTransfers));
   assert.ok(Array.isArray(normalized.creditPayments));
 

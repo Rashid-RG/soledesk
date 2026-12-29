@@ -26,7 +26,7 @@ import { SCALE_LABELS, convertEuSize } from '../domain/sizes';
 import { SizeMatrixModal } from '../components/SizeMatrixModal';
 import { SplitTenderModal } from '../components/SplitTenderModal';
 import { ReceiptModal } from '../components/ReceiptModal';
-import { PinPromptModal } from '../components/PinPromptModal';
+import { ManagerPinModal } from '../components/ManagerPinModal';
 
 function renderCardSilhouette(style: ShoeStyle) {
   if (style.category === 'Backpacks') {
@@ -365,9 +365,10 @@ export const RegisterPage: React.FC = () => {
           {filteredStyles.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center py-16">
               <Footprints className="w-10 h-10 text-[#9CA3AF] mb-3" />
-              <p className="text-sm font-medium text-[#111827]">No matching products</p>
+              <p className="text-sm font-medium text-[#111827]">{db.styles.length ? 'No matching products' : 'Your catalog is empty'}</p>
               <p className="text-xs text-[#6B7280] mt-1">
-                Try another search term, clear category filter, or scan a barcode.
+                {db.styles.length ? 'Try another search term or scan a barcode.' :
+                  'Open Inventory to add your first product and its stock.'}
               </p>
             </div>
           ) : (
@@ -941,12 +942,13 @@ export const RegisterPage: React.FC = () => {
       )}
 
       {pendingPinDiscount && (
-        <PinPromptModal
+        <ManagerPinModal
           title="Manager Approval Required"
           description={`Discount exceeds cashier limit of ${db.settings.managerApprovalDiscountPct}%.`}
-          onVerify={verifyManagerPin}
+          verifyPin={verifyManagerPin}
           onApproved={() => {
             setCartDiscount(pendingPinDiscount);
+            setPendingPinDiscount(null);
             setShowDiscountForm(false);
             setDiscRaw('');
           }}

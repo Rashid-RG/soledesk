@@ -3,6 +3,8 @@ import 'fake-indexeddb/auto';
 import { JSDOM } from 'jsdom';
 import { build } from 'esbuild';
 import { openDB } from 'idb';
+import { createSeedDatabase } from '../src/data/seedData.ts';
+import { hashPin } from '../src/domain/pinCrypto.ts';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -28,7 +30,8 @@ navigator.locks = {
   },
 };
 
-const { screen, fireEvent, within, waitFor } = await import('@testing-library/dom');
+const { screen, fireEvent, within, waitFor, configure } = await import('@testing-library/dom');
+configure({ asyncUtilTimeout: 5000 });
 const temp = await mkdtemp(join(tmpdir(), 'soledesk-'));
 const outfile = join(temp, 'register.cjs');
 after(async () => {
@@ -80,7 +83,7 @@ test('an unavailable database pauses billing without opening sample data', async
 test('a second window is blocked until the first releases the register', async () => {
   const other = document.body.appendChild(document.createElement('div'));
   const first = mount(container);
-  await screen.findByText('Sign in to open register');
+  await screen.findByText('Set up your shop');
   const second = mount(other);
   await within(other).findByText('Register already open');
   assert.equal(within(other).queryByText('Register / Setup Shop'), null);
@@ -88,7 +91,7 @@ test('a second window is blocked until the first releases the register', async (
   first();
   await waitFor(() => assert.equal(held, false));
   const reopen = mount(other);
-  await within(other).findByText('Sign in to open register');
+  await within(other).findByText('Set up your shop');
   reopen();
   other.remove();
 });
@@ -109,17 +112,164 @@ async function readLedger() {
   }
 }
 
-test('late checkout abort preserves split payment, retry and double-click save exactly once', async t => {
+async function enterPin(pin) {
+  for (const digit of pin) await click(digit);
+  await click('Unlock Counter');
+}
+
+test('registration saves only one owner and one empty branch, rejects defaults and retries atomically', async t => {
   const close = mount(container);
-  await click('Register / Setup Shop');
-  const setup = within(await screen.findByRole('dialog', { name: 'Register and set up shop' }));
-  fill(setup.getByPlaceholderText(/Ceylon/), 'Disposable shop');
-  await click('Continue to Owner PIN');
-  for (const field of await setup.findAllByPlaceholderText('••••')) fill(field, '829481');
-  await click('Complete Shop Setup & Open');
-  await screen.findByText('Attach customer by phone');
-  await waitFor(async () => assert.ok((await readLedger()).meta.some(row => row.setupCompleted)));
+  await screen.findByText('Set up your shop');
+  fill(screen.getByLabelText('Shop name'), 'Disposable shop');
+  fill(screen.getByLabelText('Owner name'), 'Test owner');
+  fill(screen.getByLabelText('Owner PIN'), '123456');
+  fill(screen.getByLabelText('Confirm PIN'), '123456');
+  await click('Create shop');
+  await screen.findByText(/repeated or consecutive/);
+  fill(screen.getByLabelText('Owner PIN'), '829481');
+  await click('Create shop');
+  await screen.findByText(/PINs do not match/);
+  fill(screen.getByLabelText('Confirm PIN'), '829481');
+  const put = IDBObjectStore.prototype.put;
+  const fault = t.mock.method(IDBObjectStore.prototype, 'put', function (...args) {
+    if (this.name === 'auditLogs') throw new DOMException('Full', 'QuotaExceededError');
+    return put.apply(this, args);
+  });
+  await click('Create shop');
+  await screen.findByText(/Could not save your shop/);
+  assert.equal((await readLedger()).meta.length, 0);
+  fault.mock.restore();
+  await click('Create shop');
+  await screen.findByText('Your catalog is empty');
+  const db = await openDB('soledesk-pos-db');
+  const settings = await db.get('meta', 'settings');
+  assert.equal(settings.operators.length, 1);
+  assert.equal(settings.operators[0].id, settings.ownerOperatorId);
+  assert.match(settings.operators[0].pin, /^pbkdf2-sha256/);
+  assert.equal(settings.stores.length, 1);
+  assert.equal(settings.invoiceMode, 'SIMPLIFIED');
+  assert.equal(settings.defaultTaxRateBps, 0);
+  assert.equal(settings.lankaQrMerchantId, '');
+  for (const name of db.objectStoreNames) {
+    if (!['meta', 'auditLogs'].includes(name)) assert.equal(await db.count(name), 0, name);
+  }
+  assert.equal(await db.count('auditLogs'), 1);
+  db.close();
+  close();
+});
+
+test('a failed sign-in audit write leaves the counter locked and can be retried', async t => {
+  const close = mount(container);
+  t.after(close);
+  await screen.findByText('Sign in to open register');
   const before = await readLedger();
+  const put = IDBObjectStore.prototype.put;
+  const fault = t.mock.method(IDBObjectStore.prototype, 'put', function (...args) {
+    if (this.name === 'auditLogs') throw new DOMException('Full', 'QuotaExceededError');
+    return put.apply(this, args);
+  });
+  await enterPin('829481');
+  await screen.findByText(/Sign-in was not saved/);
+  assert.equal(screen.queryByText('Settings'), null);
+  assert.deepEqual(await readLedger(), before);
+  fault.mock.restore();
+  await enterPin('829481');
+  await screen.findByText('Your catalog is empty');
+});
+
+test('owner approval protects staff changes and locking ends the settings session', async () => {
+  const close = mount(container);
+  await screen.findByText('Sign in to open register');
+  assert.equal(screen.queryByText('Create shop'), null);
+  assert.equal(screen.queryByText('Settings'), null);
+  await enterPin('829481');
+  await click('Settings');
+  await click('Sync & Operators');
+  await click('Add Staff');
+  fill(await screen.findByLabelText('Staff name'), 'Test cashier');
+  fill(screen.getByLabelText('Staff PIN'), '731089');
+  fill(await screen.findByLabelText('Confirm staff PIN'), '731088');
+  await click('Save Operator');
+  await screen.findByText(/PINs do not match/);
+  fill(screen.getByLabelText('Confirm staff PIN'), '731089');
+  await click('Save Operator');
+  fill(await screen.findByLabelText('Owner PIN'), '554433');
+  await click('Approve');
+  await screen.findByText(/Incorrect PIN/);
+  assert.equal((await readLedger()).meta.find(row => row.operators).operators.length, 1);
+  fill(screen.getByLabelText('Owner PIN'), '829481');
+  await click('Approve');
+  await screen.findByLabelText('Edit Test cashier');
+  await click('Lock and switch staff');
+  await screen.findByText('Sign in to open register');
+  assert.equal(screen.queryByText('Add Staff'), null);
+  await click('Test cashier');
+  await enterPin('731089');
+  await click('Settings');
+  await screen.findByText(/Ask the owner/);
+  assert.equal(screen.queryByText('Sync & Operators'), null);
+  await click('Customers');
+  await screen.findByText('Customers & Loyalty');
+  assert.equal(screen.queryByText('Export CSV'), null);
+  await click('Suppliers');
+  await screen.findByText(/Sign in as a manager to manage suppliers/);
+  close();
+});
+
+test('restore rejects a cashier PIN, retains local staff and locks after owner approval', async t => {
+  const close = mount(container);
+  t.after(close);
+  await screen.findByText('Sign in to open register');
+  await click('Test owner');
+  await enterPin('829481');
+  await click('Settings');
+  await click('Windows App & Backups');
+  await screen.findByText('Restore Backup');
+  const before = await readLedger();
+  const local = before.meta.find(row => row.operators);
+  const backup = createSeedDatabase();
+  fireEvent.change(container.querySelector('input[accept="application/json"]'), {
+    target: { files: [{ text: async () => JSON.stringify(backup) }] },
+  });
+  fill(await screen.findByLabelText('Owner PIN'), '731089');
+  await click('Approve');
+  await screen.findByText(/Incorrect PIN/);
+  assert.deepEqual((await readLedger()).sales, before.sales);
+  fill(screen.getByLabelText('Owner PIN'), '829481');
+  await click('Approve');
+  await screen.findByText('Sign in to open register');
+  const restored = await readLedger();
+  assert.equal(restored.sales.length, backup.sales.length);
+  assert.deepEqual(restored.meta.find(row => row.operators).operators, local.operators);
+  assert.equal(screen.queryByText(backup.settings.operators[0].name), null);
+});
+
+test('late checkout abort preserves split payment, retry and double-click save exactly once', async t => {
+  // An existing pre-registration shop has its own PIN, starter accounts, and stock.
+  const seed = createSeedDatabase();
+  const db = await openDB('soledesk-pos-db');
+  const settings = { ...seed.settings, setupCompleted: true, requirePinLogin: false,
+    operators: seed.settings.operators.map((op, i) => i ? op : { ...op, pin: hashPin('4851') }) };
+  await db.put('meta', settings, 'settings');
+  await db.put('meta', seed.counters, 'counters');
+  for (const name of ['styles', 'variants', 'customers', 'storeCredits', 'sales', 'shifts']) {
+    const tx = db.transaction(name, 'readwrite');
+    await Promise.all(seed[name].map(row => tx.store.put(row)));
+    await tx.done;
+  }
+  db.close();
+  const close = mount(container);
+  await screen.findByText('Sign in to open register');
+  assert.equal(screen.queryByText('Register / Setup Shop'), null);
+  assert.equal(screen.queryByText(seed.settings.operators[1].name), null);
+  assert.equal(screen.queryByText(seed.settings.operators[2].name), null);
+  await enterPin('4851');
+  await screen.findByText('Attach customer by phone');
+  const before = await readLedger();
+  assert.equal(before.sales.length, seed.sales.length);
+  const migrated = before.meta.find(row => row.operators);
+  assert.equal(migrated.ownerOperatorId, 'op-mgr');
+  assert.match(migrated.operators[0].pin, /^pbkdf2-sha256/);
   const item = before.variants.find(v => v.stockQty >= 2);
   const note = before.storeCredits[0];
   const buyer = before.customers.find(c => c.id === note.customerId);
@@ -129,6 +279,7 @@ test('late checkout abort preserves split payment, retry and double-click save e
   fill(search, item.barcode);
   fireEvent.submit(search.closest('form'));
   await click(/^Charge /);
+  assert.equal(screen.queryByText('LankaQR'), null);
   await click('Store Credit');
   fill(await screen.findByPlaceholderText('CR-XXXXXX'), note.code);
   const dialog = within(screen.getByRole('dialog', { name: 'Split payment checkout' }));
@@ -181,4 +332,17 @@ test('late checkout abort preserves split payment, retry and double-click save e
   await screen.findByText('Sign in to open register');
   assert.deepEqual(await readLedger(), after);
   reopen();
+});
+
+test('starter-only legacy profiles preserve records and cannot reopen registration', async t => {
+  const db = await openDB('soledesk-pos-db');
+  await db.put('meta', createSeedDatabase().settings, 'settings');
+  db.close();
+  const before = await readLedger();
+  const close = mount(container);
+  t.after(close);
+  await screen.findByText('Existing register found');
+  assert.equal(screen.queryByText('Create shop'), null);
+  assert.equal(screen.queryByText('Unlock Counter'), null);
+  assert.deepEqual(await readLedger(), before);
 });

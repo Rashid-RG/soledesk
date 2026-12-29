@@ -1,3 +1,4 @@
+import { hasMerchant } from '../domain/lankaQr';
 import React, { useMemo, useState } from 'react';
 import { ArrowLeftRight, Receipt, Search, Ticket } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
@@ -27,7 +28,7 @@ const RETURN_REASONS: ReturnReason[] = [
 ];
 
 export const ExchangesPage: React.FC = () => {
-  const { db, processExchange, voidSale, verifyManagerPin, activeOperator } = usePOS();
+  const { db, processExchange, voidSale, verifyManagerPin, activeOperator, pushToast } = usePOS();
   const sym = db.settings.currencySymbol;
   const scale = db.settings.primarySizeScale;
 
@@ -110,7 +111,16 @@ export const ExchangesPage: React.FC = () => {
 
   const handleVoidSale = async () => {
     if (!selectedSale) return;
-    if (activeOperator.role !== 'manager' && !verifyManagerPin(voidPin)) return;
+    if (activeOperator.role !== 'manager') {
+      try {
+        await verifyManagerPin(voidPin);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Check the manager PIN.', 'error');
+        return;
+      } finally {
+        setVoidPin('');
+      }
+    }
     if (!await voidSale(selectedSale.id, note || 'Customer cancelled')) return;
     setShowVoidBox(false);
     setVoidPin('');
@@ -255,7 +265,7 @@ export const ExchangesPage: React.FC = () => {
                   {selectedSale.status !== 'VOIDED' && (
                     <button
                       type="button"
-                      onClick={() => setShowVoidBox((v) => !v)}
+                      onClick={() => { setVoidPin(''); setShowVoidBox(v => !v); }}
                       className="min-h-[38px] px-3 rounded-lg border border-[#FECACA] text-xs font-medium text-[#DC2626] hover:bg-[#FEF2F2]"
                     >
                       Void Sale
@@ -269,6 +279,7 @@ export const ExchangesPage: React.FC = () => {
                   {activeOperator.role !== 'manager' && (
                     <input
                       type="password"
+                      inputMode="numeric" maxLength={8} autoComplete="off"
                       value={voidPin}
                       onChange={(e) => setVoidPin(e.target.value)}
                       placeholder="Manager PIN"
@@ -515,7 +526,9 @@ export const ExchangesPage: React.FC = () => {
                   {settlement.direction === 'COLLECT' && (
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs text-[#4B5563]">Collect via:</span>
-                      {(['CASH', 'CARD', 'QR', 'KOKO', 'MINTPAY', 'BANK_TRANSFER'] as TenderMethod[]).map((m) => (
+                      {(['CASH', 'CARD', 'QR', 'KOKO', 'MINTPAY', 'BANK_TRANSFER'] as TenderMethod[])
+                        .filter(m => m !== 'QR' || hasMerchant(db.settings.lankaQrMerchantId, db.settings.lankaQrBankCode))
+                        .map((m) => (
                         <button
                           key={m}
                           type="button"

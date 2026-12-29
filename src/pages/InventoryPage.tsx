@@ -33,7 +33,7 @@ import {
   formatMoney,
   parseMoneyToCents,
 } from '../domain/posMath';
-import { ALL_RETAIL_CATEGORIES } from '../data/seedData';
+import { ALL_RETAIL_CATEGORIES } from '../data/shop';
 import { buildInventoryCsv, downloadCsv } from '../domain/csv';
 import { ManagerPinModal } from '../components/ManagerPinModal';
 
@@ -483,14 +483,16 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
               New Transfer
             </button>
           )}
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="min-h-[42px] px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
-          >
-            <Download className="w-4 h-4" />
-            Export CSV
-          </button>
+          {isManager && (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="min-h-[42px] px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
+            >
+              <Download className="w-4 h-4" />
+              Export CSV
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>

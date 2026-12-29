@@ -36,9 +36,15 @@ export function crc16CcittFalse(input: string): string {
   return crc.toString(16).toUpperCase().padStart(4, '0');
 }
 
+export function hasMerchant(merchantId?: string, bankCode?: string) {
+  return !!merchantId && !!bankCode && merchantId !== '10498271001' &&
+    /^[A-Za-z0-9-]{1,26}$/.test(merchantId) && /^[A-Za-z0-9]{1,8}$/.test(bankCode);
+}
+
 export function buildLankaQrPayload(opts: LankaQrOptions): string {
-  const bankCode = (opts.bankCode || '7010').replace(/[^A-Za-z0-9]/g, '').slice(0, 8);
-  const merchantId = (opts.merchantId || '0000000001').trim().slice(0, 26);
+  if (!hasMerchant(opts.merchantId, opts.bankCode)) throw new Error('Configure LankaQR in Settings first.');
+  const bankCode = opts.bankCode!;
+  const merchantId = opts.merchantId;
   const merchantName = (opts.merchantName || 'Lanka Retail Store').trim().slice(0, 25);
   const merchantCity = (opts.merchantCity || 'Colombo').trim().slice(0, 15);
   const mcc = (opts.mcc || '5661').replace(/\D/g, '').padStart(4, '0').slice(0, 4);

@@ -1,3 +1,5 @@
+// Test fixtures only. Never import these records into the register.
+import { ALL_RETAIL_CATEGORIES } from './shop';
 import type {
   AuditLogEntry,
   Customer,
@@ -21,21 +23,6 @@ import { hashPin } from '../domain/pinCrypto';
 const NOW = new Date();
 const isoAgo = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000).toISOString();
 const isoAhead = (days: number) => new Date(NOW.getTime() + days * 86_400_000).toISOString().slice(0, 10);
-
-export const ALL_RETAIL_CATEGORIES: ShoeCategory[] = [
-  'Running',
-  'Casual',
-  'Formal',
-  'Boots',
-  'Sandals',
-  'Kids',
-  'Handbags',
-  'Backpacks',
-  'Travel Bags',
-  'Wallets & Belts',
-  'Shoe Care',
-  'Accessories',
-];
 
 export const DEFAULT_STORES: StoreBranch[] = [
   {

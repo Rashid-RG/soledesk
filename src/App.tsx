@@ -25,7 +25,7 @@ import { OfflineBanner } from './components/OfflineBanner';
 import { ToastStack } from './components/ToastStack';
 import { PinLockScreen } from './components/PinLockScreen';
 import { ManagerPinModal } from './components/ManagerPinModal';
-import { ShopSetupWizardModal } from './components/ShopSetupWizardModal';
+import { canSignIn } from './domain/staff';
 
 const SalesHistoryPage = React.lazy(() =>
   import('./pages/SalesHistoryPage').then((m) => ({ default: m.SalesHistoryPage })),
@@ -101,6 +101,16 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
+const Session: React.FC = () => {
+  const { isLocked, db, activeStore, unlockWithOperator } = usePOS();
+  if (isLocked) {
+    return <PinLockScreen settings={db.settings} activeStore={activeStore}
+      operators={db.settings.operators.filter(op => canSignIn(op, db.settings))}
+      onUnlock={unlockWithOperator} />;
+  }
+  return <POSShell />;
+};
+
 const POSShell: React.FC = () => {
   const {
     db,
@@ -111,14 +121,8 @@ const POSShell: React.FC = () => {
     pendingSyncCount,
     isOnline,
     cloudUser,
-    isLocked,
     lockCounter,
-    unlockWithOperator,
     verifyManagerPin,
-    signInCloud,
-    updateSettings,
-    upsertStore,
-    upsertOperator,
     pushToast,
   } = usePOS();
 
@@ -130,21 +134,17 @@ const POSShell: React.FC = () => {
     description: string;
     onApproved: () => void;
   } | null>(null);
-  const [showSetupWizard, setShowSetupWizard] = useState(false);
+  const owner = activeOperator.role === 'manager' && activeOperator.id === db.settings.ownerOperatorId;
 
   const navigate = (page: NavPage) => {
-    if ((page === 'settings' || page === 'suppliers') && activeOperator.role !== 'manager') {
+    if (page === 'settings' && !owner) {
       setMobileNavOpen(false);
-      setPendingGate({
-        title: 'Manager Approval Required',
-        description:
-          page === 'settings'
-            ? 'Only managers can access multi-store settings, tax rates, and staff accounts.'
-            : 'Only managers can manage suppliers and purchase orders.',
-        onApproved: () => {
-          setActivePage(page);
-        },
-      });
+      pushToast('Ask the owner to sign in to manage shop settings.', 'warn');
+      return;
+    }
+    if (page === 'suppliers' && activeOperator.role !== 'manager') {
+      setMobileNavOpen(false);
+      pushToast('Sign in as a manager to manage suppliers.', 'warn');
       return;
     }
     setActivePage(page);
@@ -153,6 +153,10 @@ const POSShell: React.FC = () => {
 
   const handleBranchSelect = (nextBranchId: string) => {
     if (nextBranchId === activeStore.id) return;
+    if (activeOperator.role === 'cashier' && activeOperator.assignedStoreId) {
+      pushToast('Sign in as a manager to change branch.', 'warn');
+      return;
+    }
     if (activeOperator.role !== 'manager') {
       setPendingGate({
         title: 'Manager Approval Required',
@@ -236,7 +240,7 @@ const POSShell: React.FC = () => {
               >
                 {db.settings.stores.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.code} — {b.city}
+                    {b.code} — {b.city || b.name}
                   </option>
                 ))}
               </select>
@@ -247,7 +251,7 @@ const POSShell: React.FC = () => {
             <div className="min-w-0">
               <div className="font-semibold text-[#111827] truncate">{activeOperator.name}</div>
               <div className="text-[11px] text-[#6B7280] mt-0.5 capitalize">
-                {activeOperator.role} · {isOnline ? (cloudUser ? 'Cloud linked' : 'Local ready') : 'Offline'}
+                {owner ? 'Owner' : activeOperator.role} · {isOnline ? (cloudUser ? 'Cloud linked' : 'Local ready') : 'Offline'}
               </div>
             </div>
             <button
@@ -373,9 +377,9 @@ const POSShell: React.FC = () => {
             )}
             {activePage === 'labels' && <LabelsPage initialStyleId={labelStyleId} />}
             {activePage === 'customers' && <CustomersPage />}
-            {activePage === 'suppliers' && <SuppliersPage />}
+            {activeOperator.role === 'manager' && activePage === 'suppliers' && <SuppliersPage />}
             {activePage === 'reports' && <ReportsPage />}
-            {activePage === 'settings' && <SettingsPage />}
+            {owner && activePage === 'settings' && <SettingsPage />}
           </Suspense>
         </main>
       </div>
@@ -397,53 +401,6 @@ const POSShell: React.FC = () => {
         />
       )}
 
-      {isLocked && !showSetupWizard && (
-        <PinLockScreen
-          settings={db.settings}
-          activeStore={activeStore}
-          operators={db.settings.operators}
-          onOpenSetup={() => setShowSetupWizard(true)}
-          onUnlock={(op) => {
-            unlockWithOperator(op);
-            if (op.role !== 'manager' && (activePage === 'settings' || activePage === 'suppliers')) {
-              setActivePage('register');
-            }
-          }}
-        />
-      )}
-
-      {showSetupWizard && (
-        <ShopSetupWizardModal
-          settings={db.settings}
-          activeStore={activeStore}
-          cloudUserEmail={cloudUser?.email ?? null}
-          onConnectCloud={signInCloud}
-          onClose={() => setShowSetupWizard(false)}
-          onComplete={({ shopName, branch, lankaQrMerchantId, lankaQrBankCode, manager, cashierPin }) => {
-            upsertStore(branch);
-            upsertOperator(manager);
-            if (cashierPin) {
-              const existingCashier = db.settings.operators.find((o) => o.role === 'cashier');
-              if (existingCashier) {
-                upsertOperator({ ...existingCashier, pin: cashierPin });
-              }
-            }
-            updateSettings({
-              shopName,
-              lankaQrMerchantId,
-              lankaQrMerchantName: shopName,
-              lankaQrBankCode,
-              lankaQrCity: branch.city,
-              setupCompleted: true,
-              requirePinLogin: true,
-            });
-            unlockWithOperator(manager);
-            setShowSetupWizard(false);
-            setActivePage('register');
-            pushToast(`Shop setup complete for ${shopName}`, 'ok');
-          }}
-        />
-      )}
     </div>
   );
 };
@@ -452,7 +409,7 @@ export default function App() {
   return (
     <AppErrorBoundary>
       <POSProvider>
-        <POSShell />
+        <Session />
       </POSProvider>
     </AppErrorBoundary>
   );
