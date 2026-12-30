@@ -1,3 +1,6 @@
+import { check, checkBranches, postTransfer, type Dispatch, type TransferAction } from '../domain/transfers';
+import { satellite, pointsAfter } from '../domain/branches';
+import { useBranchSync } from '../hooks/useBranchSync';
 import { applyCustomer, checkoutOffer, CustomerError, dueDay, tier, type CustomerAction } from '../domain/customers';
 import { applyStock, StockError, type StockAction } from '../domain/stockOperations';
 import { postBusiness, type PostRequest } from '../domain/journal';
@@ -23,7 +26,6 @@ import type {
   ShoeVariant,
   StockMovement,
   StockTransfer,
-  StockTransferLine,
   StoreBranch,
   StoreCreditNote,
   StoreSettings,
@@ -142,19 +144,15 @@ interface POSContextValue {
   verifyManagerPin: (pin: string) => Promise<void>;
   updateSettings: (patch: Partial<StoreSettings>) => boolean;
   switchStore: (storeId: string) => void;
-  upsertStore: (branch: StoreBranch) => void;
+  upsertStore: (branch: StoreBranch) => Promise<boolean>;
   deleteStore: (storeId: string) => void;
   applySriLankaPreset: () => boolean;
 
   // Inter-Branch Transfers & Customer Credit
-  createStockTransfer: (input: {
-    fromStoreId: string;
-    toStoreId: string;
-    lines: StockTransferLine[];
-    note: string;
-  }) => StockTransfer | null;
-  receiveStockTransfer: (transferId: string) => void;
-  cancelStockTransfer: (transferId: string) => void;
+  branchSync: ReturnType<typeof useBranchSync>;
+  createStockTransfer: (input:Dispatch) => Promise<StockTransfer | null>;
+  receiveStockTransfer: (id:string) => Promise<StockTransfer | null>;
+  cancelStockTransfer: (id:string) => Promise<StockTransfer | null>;
   recordCreditPayment: (input: {
     customerId: string;
     amountCents: number;
@@ -201,7 +199,7 @@ export interface RestorePreview {
 const POSContext = createContext<POSContextValue | null>(null);
 
 const makeId = (prefix: string) =>
-  `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  prefix + '-' + crypto.randomUUID();
 
 function adjustVariantBranchStock(
   variant: ShoeVariant,
@@ -496,7 +494,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         ? dbRef.current.customers.find((c) => c.id === selectedCustomerId)
         : undefined;
       const held: HeldSale = {
-        id: makeId('hold'),
+        id: makeId('hold'), storeId:dbRef.current.settings.activeStoreId,
         label: label || cust?.name || `Held Basket #${dbRef.current.heldSales.length + 1}`,
         items: cart,
         cartDiscount,
@@ -516,6 +514,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     (heldId: string) => {
       const target = dbRef.current.heldSales.find((h) => h.id === heldId);
       if (!target) return;
+      if ((target.storeId ?? target.checkout?.storeId ?? activeStore.id)!==activeStore.id) {
+        pushToast('Resume this basket at its original branch.', 'warn');
+        return;
+      }
       setCart(target.items);
       setCartDiscount(target.cartDiscount);
       setSelectedCustomerId(target.customerId);
@@ -528,7 +530,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       }));
       pushToast(`Resumed "${target.label}"`, 'ok');
     },
-    [updateDb, pushToast],
+    [updateDb, pushToast,activeStore.id],
   );
 
   const deleteHeldSale = useCallback(
@@ -560,6 +562,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       const customer = current.customers.find(c => c.id === selectedCustomerId);
       if (selectedCustomerId && !customer) throw new CustomerError('Choose a current customer before payment.');
       if (customer) dueDay(current, customer, createdAt);
+      if (satellite(current.settings) && loyaltyPointsToRedeem) throw Error('Redeem points at the main branch.');
       if (loyaltyPointsToRedeem > (customer?.loyaltyPoints ?? 0)) throw new CustomerError('Review the available points.');
       if (loyaltyPointsToRedeem * dbRef.current.settings.loyaltyPointValueCents !== total.loyaltyDiscountCents)
         throw new CustomerError('Review the points after changing the basket.');
@@ -726,7 +729,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
               c.id === customer.id
                 ? {
                     ...c,
-                    loyaltyPoints: Math.max(0, c.loyaltyPoints - loyaltyPointsToRedeem + pointsEarned),
+                    ...pointsAfter(c,pointsEarned - loyaltyPointsToRedeem),
                     visitCount: c.visitCount + 1,
                     lifetimeSpendCents: c.lifetimeSpendCents + totals.grandTotalCents,
                     creditBalanceCents: (c.creditBalanceCents ?? 0) + creditAddedCents,
@@ -829,7 +832,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       const db = dbRef.current;
       if (isLocked || !reason.trim() || !activeShift || !db.shifts.some(s => s.id === activeShift.id && s.status === 'OPEN') ||
           db.exchanges.some(e => e.originalSaleId === target.id) || !traceInvoice(target, []).valid ||
-          target.shiftId !== activeShift.id || target.status !== 'COMPLETED') {
+          (db.settings.network && target.storeId!==db.settings.activeStoreId) || target.shiftId !== activeShift.id || target.status !== 'COMPLETED') {
         pushToast('Only untouched invoices in the open shift can be voided. Use a return instead.', 'warn');
         return false;
       }
@@ -880,10 +883,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
                 ? {
                     ...c,
                     creditBalanceCents: Math.max(0, (c.creditBalanceCents ?? 0) - creditUsedCents),
-                    loyaltyPoints: Math.max(
-                      0,
-                      c.loyaltyPoints - (target.loyaltyPointsEarned ?? 0) + (target.loyaltyPointsRedeemed ?? 0),
-                    ),
+                    ...pointsAfter(c,(target.loyaltyPointsRedeemed ?? 0)-(target.loyaltyPointsEarned ?? 0)),
                     visitCount: Math.max(0, c.visitCount - 1),
                     lifetimeSpendCents: Math.max(0, c.lifetimeSpendCents - target.grandTotalCents),
                     updatedAt: now,
@@ -956,6 +956,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         return null;
       }
       const sale = snapshot.sales.find((s) => s.id === input.originalSaleId);
+      if (snapshot.settings.network && sale?.storeId!==activeStore.id) {
+        pushToast('Process returns at the original selling branch.', 'warn');
+        return null;
+      }
       if (!sale || sale.status === 'VOIDED' || !input.returnedLines.length) {
         pushToast('Select a valid receipt and return items.', 'error');
         return null;
@@ -982,7 +986,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       }
       const exchangeId = makeId('ex');
       const nextExchangeSeq = Math.max(snapshot.counters?.exchangeSeq ?? 0, snapshot.exchanges.length) + 1;
-      const exchangeNo = `EX-${String(nextExchangeSeq).padStart(4, '0')}`;
+      const exchangeNo = `EX-${snapshot.settings.network ? activeStore.code+'-' : ''}${String(nextExchangeSeq).padStart(4, '0')}`;
 
       if (!Number.isSafeInteger(nextExchangeSeq) || snapshot.exchanges.some(e => e.exchangeNo === exchangeNo)) {
         pushToast('Check the return number sequence before continuing.', 'error');
@@ -1108,7 +1112,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           customers: !sale.customerId ? prev.customers : prev.customers.map(c => c.id !== sale.customerId ? c : {
             ...c, creditBalanceCents: (c.creditBalanceCents ?? 0) - creditOffsetCents,
             lifetimeSpendCents: Math.max(0, c.lifetimeSpendCents + netDeltaCents),
-            loyaltyPoints: Math.max(0, c.loyaltyPoints + pointsDelta), updatedAt: now,
+            ...pointsAfter(c,pointsDelta), updatedAt: now,
           }),
           exchanges: [record, ...prev.exchanges],
           storeCredits: creditNote ? [creditNote, ...prev.storeCredits] : prev.storeCredits,
@@ -1142,6 +1146,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   const saveCatalogProduct = useCallback(async (input: ProductInput) => {
     let id = '';
     await writer.transact(prev => {
+      check(!satellite(prev.settings),'Manage the catalogue at the main branch.');
       const { style, snapshot } = saveProduct(prev, input, activeStore.id, activeOperator.id);
       id = style.id;
       return {
@@ -1161,6 +1166,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     async (styleId: string) => {
       const target = dbRef.current.styles.find((s) => s.id === styleId);
       if (!target) return;
+      if (satellite(dbRef.current.settings)) return pushToast('Manage the catalogue at the main branch.', 'warn');
       const nextActive = target.active === false;
       const saved = await commitDb((prev) => ({
         ...prev,
@@ -1270,7 +1276,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       const target = dbRef.current.customers.find((c) => c.id === customerId);
       if (!target) return;
       const current = dbRef.current;
-      if (target.creditBalanceCents || current.sales.some(s => s.customerId === customerId) ||
+      if (current.settings.network || target.creditBalanceCents || current.sales.some(s => s.customerId === customerId) ||
           current.creditPayments?.some(p => p.customerId === customerId) ||
           current.storeCredits.some(v => v.customerId === customerId) || current.heldSales.some(h => h.customerId === customerId)) {
         pushToast('Keep this customer for linked transactions and balances.', 'warn');
@@ -1304,6 +1310,8 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           throw new StockError('Sign in again and review this change.');
         if (cart.length && (action.kind==='COUNT' || action.kind==='BULK_EDIT'))
           throw new StockError('Finish or hold the current basket before posting inventory changes.');
+        if (satellite(prev.settings) && action.kind==='BULK_EDIT')
+          throw new StockError('Manage pricing at the main register.');
         const next=applyStock(prev,base,action,token);
         const log=next.auditLogs[0];
         const collection=action.kind.startsWith('SUPPLIER')?'suppliers':
@@ -1503,6 +1511,9 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     return settings;
   }, [requireOwner, activeOperator]);
 
+  const branchSync=useBranchSync(writer,isLocked || !!cart.length || maintenance || checkingBoot ||
+    !!entitlement.replacement || entitlement.grant?.status==='retired',authorizeOwner);
+
   const upsertOperator = useCallback(async (input: OperatorAccount, pin: string, ownerPin: string) => {
     const start = session.current;
     const settings = await authorizeOwner(ownerPin);
@@ -1542,13 +1553,18 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     (patch: Partial<StoreSettings>) => {
       const settings = requireOwner();
       const current = dbRef.current;
+      const localFields = ['lankaQrMerchantName','lankaQrMerchantId','lankaQrBankCode','lankaQrCity'];
+      if ((satellite(settings) && Object.keys(patch).some(k=>!localFields.includes(k))) || 'network' in patch || 'activeStoreId' in patch || 'stores' in patch) {
+        pushToast('Change shared settings at the main register.', 'warn');
+        return false;
+      }
       if (patch.timezone !== undefined) {
         try { new Intl.DateTimeFormat('en', {timeZone:patch.timezone}); }
         catch { pushToast('Choose a valid time zone such as Asia/Colombo.', 'warn'); return false; }
       }
       if ((patch.currencyCode && patch.currencyCode !== settings.currencyCode ||
            patch.currencySymbol && patch.currencySymbol !== settings.currencySymbol) &&
-          (current.sales.length || current.shifts.length || current.purchaseOrders.length || current.storeCredits.length ||
+          (settings.network || current.sales.length || current.shifts.length || current.purchaseOrders.length || current.storeCredits.length ||
            current.creditPayments?.length || current.auditLogs.some(a => a.business) || current.heldSales.length || current.styles.length || current.customers.length)) {
         pushToast('Currency cannot change after shop records exist. This would relabel existing amounts.', 'warn');
         return false;
@@ -1569,212 +1585,25 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     [requireOwner, updateDb, pushToast, cart.length],
   );
 
-  const createStockTransfer = useCallback(
-    (input: {
-      fromStoreId: string;
-      toStoreId: string;
-      lines: StockTransferLine[];
-      note: string;
-    }): StockTransfer | null => {
-      if (input.fromStoreId === input.toStoreId) {
-        pushToast('Source and destination branches must be different.', 'warn');
-        return null;
-      }
-      const validLines = input.lines;
-      if (!validLines.length || validLines.some(l => !Number.isSafeInteger(l.qty) || l.qty <= 0) ||
-          new Set(validLines.map(l => l.variantId)).size !== validLines.length) {
-        pushToast('Use a positive whole quantity and one line per SKU.', 'warn');
-        return null;
-      }
-      const snap = dbRef.current;
-      const fromBranch = snap.settings.stores.find((s) => s.id === input.fromStoreId);
-      const toBranch = snap.settings.stores.find((s) => s.id === input.toStoreId);
-      if (!fromBranch || !toBranch) return null;
-
-      const now = new Date().toISOString();
-      for (const line of validLines) {
-        const variant = snap.variants.find((v) => v.id === line.variantId);
-        const available =
-          variant?.branchStock?.[fromBranch.id] ??
-          (fromBranch.id === snap.settings.activeStoreId ? variant?.stockQty ?? 0 : 0);
-        if (!variant || !matchesStock(variant, line)) {
-          pushToast('Check transfer items against Inventory first.', 'error');
-          return null;
-        }
-        if (line.qty > available) {
-          pushToast(
-            `Insufficient stock at ${fromBranch.code} for ${line.sku} (available: ${available}).`,
-            'warn',
-          );
-          return null;
-        }
-      }
-      const nextTransferSeq =
-        Math.max(snap.counters?.transferSeq ?? 0, (snap.stockTransfers ?? []).length) + 1;
-      const transfer: StockTransfer = {
-        id: makeId('trf'),
-        transferNo: `TRF-${fromBranch.code}-${String(nextTransferSeq).padStart(4, '0')}`,
-        fromStoreId: fromBranch.id,
-        fromStoreName: fromBranch.name,
-        toStoreId: toBranch.id,
-        toStoreName: toBranch.name,
-        status: 'DISPATCHED',
-        lines: validLines,
-        note: input.note.trim(),
-        createdBy: activeOperator.name,
-        createdAt: now,
-      };
-
-      updateDb((prev) => {
-        const deductMap = new Map(validLines.map((l) => [l.variantId, l.qty]));
-        const variants = prev.variants.map((v) => {
-          const dec = deductMap.get(v.id);
-          return dec
-            ? adjustVariantBranchStock(v, fromBranch.id, -dec, prev.settings.activeStoreId, now)
-            : v;
-        });
-        const moves: StockMovement[] = validLines.map((l) => ({
-          id: makeId('mov'),
-          variantId: l.variantId,
-          styleId: l.styleId,
-          storeId: fromBranch.id,
-          delta: -l.qty,
-          reason: 'TRANSFER_OUT',
-          referenceId: transfer.transferNo,
-          operatorId: activeOperator.id,
-          note: `Dispatched to ${toBranch.code}${input.note ? ` · ${input.note}` : ''}`,
-          createdAt: now,
-        }));
-        return {
-          ...prev,
-          counters: {
-            receiptSeqByStore: prev.counters?.receiptSeqByStore ?? {},
-            exchangeSeq: prev.counters?.exchangeSeq ?? prev.exchanges.length,
-            poSeq: prev.counters?.poSeq ?? 100 + prev.purchaseOrders.length,
-            transferSeq: Math.max(prev.counters?.transferSeq ?? 0, nextTransferSeq),
-          },
-          variants,
-          movements: [...moves, ...prev.movements],
-          stockTransfers: [transfer, ...(prev.stockTransfers ?? [])],
-          syncOutbox: appendOutbox(prev.syncOutbox, 'stockTransfers', 'SET', transfer.id, {
-            summary: `${transfer.transferNo}: ${fromBranch.code} → ${toBranch.code}`,
-          }),
-          auditLogs: appendAudit(
-            prev.auditLogs,
-            activeOperator,
-            'TRANSFER_DISPATCHED',
-            `${transfer.transferNo}: ${fromBranch.code} → ${toBranch.code} (${validLines.reduce((s, l) => s + l.qty, 0)} units)`,
-            transfer.id,
-          ),
-        };
+  async function transfer(action:TransferAction) {
+    const start=session.current;
+    try {
+      let result: StockTransfer | null=null;
+      await writer.transact(prev=>{
+        check(!isLocked && start===session.current && activeOperator.id===prev.settings.activeOperatorId &&
+          activeStore.id===prev.settings.activeStoreId && !cart.length, 'Finish the basket and check the branch first.');
+        const {next,transfer}=postTransfer(prev,action);
+        result=transfer;
+        return {...next, syncOutbox:appendOutbox(prev.syncOutbox,'stockTransfers',
+          action.kind==='dispatch'?'SET':'UPDATE',transfer.id,{summary:next.auditLogs[0].detail})};
       });
-      pushToast(`Dispatched ${transfer.transferNo} (${fromBranch.code} → ${toBranch.code})`, 'ok');
-      return transfer;
-    },
-    [activeOperator, updateDb, pushToast],
-  );
-
-  const receiveStockTransfer = useCallback(
-    (transferId: string) => {
-      const target = (dbRef.current.stockTransfers ?? []).find((t) => t.id === transferId);
-      if (!target || target.status !== 'DISPATCHED') return;
-      if (target.lines.some(l => !matchesStock(dbRef.current.variants.find(v => v.id === l.variantId), l))) {
-        pushToast('Check transfer items against Inventory first.', 'error');
-        return;
-      }
-      const now = new Date().toISOString();
-      updateDb((prev) => {
-        const addMap = new Map(target.lines.map((l) => [l.variantId, l.qty]));
-        const variants = prev.variants.map((v) => {
-          const add = addMap.get(v.id);
-          return add
-            ? adjustVariantBranchStock(v, target.toStoreId, add, prev.settings.activeStoreId, now)
-            : v;
-        });
-        const moves: StockMovement[] = target.lines.map((l) => ({
-          id: makeId('mov'),
-          variantId: l.variantId,
-          styleId: l.styleId,
-          storeId: target.toStoreId,
-          delta: l.qty,
-          reason: 'TRANSFER_IN',
-          referenceId: target.transferNo,
-          operatorId: activeOperator.id,
-          note: `Received from ${target.fromStoreName}`,
-          createdAt: now,
-        }));
-        return {
-          ...prev,
-          variants,
-          movements: [...moves, ...prev.movements],
-          stockTransfers: (prev.stockTransfers ?? []).map((t) =>
-            t.id === transferId
-              ? { ...t, status: 'RECEIVED' as const, receivedBy: activeOperator.name, receivedAt: now }
-              : t,
-          ),
-          auditLogs: appendAudit(
-            prev.auditLogs,
-            activeOperator,
-            'TRANSFER_RECEIVED',
-            `Received ${target.transferNo} at ${target.toStoreName}`,
-            transferId,
-          ),
-        };
-      });
-      pushToast(`Received ${target.transferNo} into ${target.toStoreName}`, 'ok');
-    },
-    [activeOperator, updateDb, pushToast],
-  );
-
-  const cancelStockTransfer = useCallback(
-    (transferId: string) => {
-      const target = (dbRef.current.stockTransfers ?? []).find((t) => t.id === transferId);
-      if (!target || target.status !== 'DISPATCHED') return;
-      if (target.lines.some(l => !matchesStock(dbRef.current.variants.find(v => v.id === l.variantId), l))) {
-        pushToast('Check transfer items against Inventory first.', 'error');
-        return;
-      }
-      const now = new Date().toISOString();
-      updateDb((prev) => {
-        const addMap = new Map(target.lines.map((l) => [l.variantId, l.qty]));
-        const variants = prev.variants.map((v) => {
-          const add = addMap.get(v.id);
-          return add
-            ? adjustVariantBranchStock(v, target.fromStoreId, add, prev.settings.activeStoreId, now)
-            : v;
-        });
-        const restoreMoves: StockMovement[] = target.lines.map((l) => ({
-          id: makeId('mov'),
-          variantId: l.variantId,
-          styleId: l.styleId,
-          storeId: target.fromStoreId,
-          delta: l.qty,
-          reason: 'TRANSFER_IN',
-          referenceId: target.transferNo,
-          operatorId: activeOperator.id,
-          note: `Cancelled transfer; returned to ${target.fromStoreName}`,
-          createdAt: now,
-        }));
-        return {
-          ...prev,
-          variants,
-          movements: [...restoreMoves, ...prev.movements],
-          stockTransfers: (prev.stockTransfers ?? []).map((t) =>
-            t.id === transferId ? { ...t, status: 'CANCELLED' as const } : t,
-          ),
-          auditLogs: appendAudit(
-            prev.auditLogs,
-            activeOperator,
-            'TRANSFER_CANCELLED',
-            `Cancelled ${target.transferNo}; stock returned to ${target.fromStoreName}`,
-            transferId,
-          ),
-        };
-      });
-      pushToast(`Cancelled ${target.transferNo}`, 'info');
-    },
-    [activeOperator, updateDb, pushToast],
-  );
+      pushToast('Transfer saved', 'ok');
+      return result;
+    } catch(e) {
+      pushToast(e instanceof Error ? e.message : 'Transfer not saved. Review the register.', 'error');
+      return null;
+    }
+  }
 
   const recordCreditPayment = useCallback(
     async (input: {
@@ -1786,6 +1615,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     }): Promise<CreditPayment | null> => {
       if (!activeShift) {
         pushToast('Open a shift in Reports before taking payment.', 'warn');
+        return null;
+      }
+      if (satellite(dbRef.current.settings)) {
+        pushToast('Record account payments at the main branch.', 'warn');
         return null;
       }
       const cust = dbRef.current.customers.find((c) => c.id === input.customerId);
@@ -1841,83 +1674,59 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     [activeOperator, activeStore.id, activeShift, commitDb, pushToast, isLocked],
   );
 
-  const switchStore = useCallback(
-    (storeId: string) => {
-      if (activeOperator.role === 'cashier' && activeOperator.assignedStoreId) return;
-      const target = dbRef.current.settings.stores.find((s) => s.id === storeId && s.active);
-      if (!target) return;
-      updateDb((prev) => ({
-        ...prev,
-        variants: prev.variants.map((v) => ({
-          ...v,
-          branchStock: { [prev.settings.activeStoreId]: v.stockQty, ...v.branchStock, [target.id]: v.branchStock?.[target.id] ?? 0 },
-          stockQty: v.branchStock?.[target.id] ?? 0,
-        })),
-        settings: {
-          ...prev.settings,
-          activeStoreId: target.id,
-          storeName: target.name,
-          storeAddress: target.address,
-          storePhone: target.phone,
-          receiptFooter: target.receiptFooter || prev.settings.receiptFooter,
-          updatedAt: new Date().toISOString(),
-        },
-        auditLogs: appendAudit(
-          prev.auditLogs,
-          activeOperator,
-          'BRANCH_SWITCHED',
-          `Switched register to ${target.name} (${target.code})`,
-          target.id,
-        ),
-      }));
-      clearCart();
-      pushToast(`Switched branch to ${target.name}`, 'info');
-    },
-    [activeOperator, clearCart, updateDb, pushToast],
-  );
-
-  const upsertStore = useCallback(
-    (branch: StoreBranch) => {
-      requireOwner();
-      const now = new Date().toISOString();
-      updateDb((prev) => {
-        const exists = prev.settings.stores.some((s) => s.id === branch.id);
-        const stores = exists
-          ? prev.settings.stores.map((s) => (s.id === branch.id ? branch : s))
-          : [...prev.settings.stores, branch];
-        const isCurrent = prev.settings.activeStoreId === branch.id;
-        return {
-          ...prev,
-          settings: {
-            ...prev.settings,
-            stores,
-            ...(isCurrent
-              ? {
-                  storeName: branch.name,
-                  storeAddress: branch.address,
-                  storePhone: branch.phone,
-                  receiptFooter: branch.receiptFooter || prev.settings.receiptFooter,
-                }
-              : {}),
-            updatedAt: now,
-          },
-          auditLogs: appendAudit(
-            prev.auditLogs,
-            activeOperator,
-            exists ? 'BRANCH_UPDATED' : 'BRANCH_CREATED',
-            `${branch.name} (${branch.code})`,
-            branch.id,
-          ),
-        };
+  const switchStore = async (storeId:string) => {
+    try {
+      await writer.transact(prev=>{
+        const s=prev.settings;
+        const target=s.stores.find(b=>b.id===storeId && b.active);
+        check(target && !s.network && !cart.length && !prev.heldSales.some(h=>h.checkout || !h.storeId) &&
+          !isLocked && s.activeOperatorId===activeOperator.id && activeOperator.role==='manager',
+          'Use a manager account and finish open baskets. Linked registers stay at their own branch.');
+        return {...prev, variants:prev.variants.map(v=>({...v,
+          branchStock:{...v.branchStock,[s.activeStoreId]:v.stockQty,[storeId]:v.branchStock?.[storeId] ?? 0},
+          stockQty:v.branchStock?.[storeId] ?? 0})),
+          settings:{...s,activeStoreId:storeId,storeName:target.name,storeAddress:target.address,storePhone:target.phone,
+            receiptFooter:target.receiptFooter || s.receiptFooter,updatedAt:new Date().toISOString()},
+          auditLogs:appendAudit(prev.auditLogs,activeOperator,'BRANCH_SWITCHED','Switched to '+target.name,storeId)};
       });
-      pushToast(`Saved branch "${branch.name}"`, 'ok');
-    },
-    [activeOperator, requireOwner, updateDb, pushToast],
-  );
+      clearCart();
+      pushToast('Branch switched','ok');
+    } catch(e) { pushToast((e as Error).message,'warn'); }
+  };
+
+  const upsertStore = async (branch:StoreBranch) => {
+    const s=requireOwner();
+    try {
+      await writer.transact(prev=>{
+        const old=s.stores.find(b=>b.id===branch.id);
+        check(prev.settings===s && !satellite(s) && branch.name.trim() && branch.active,'Check the current branch.');
+        check(!old || !s.network || (old.code===branch.code && old.receiptPrefix===branch.receiptPrefix),
+          'Keep linked branch codes and receipt prefixes unchanged.');
+        const stores=old?s.stores.map(b=>b.id===branch.id?branch:b):[...s.stores,branch];
+        checkBranches(stores);
+        return {...prev,settings:{...s,stores,updatedAt:new Date().toISOString(),
+          ...(s.activeStoreId===branch.id && {storeName:branch.name,storeAddress:branch.address,
+            storePhone:branch.phone,receiptFooter:branch.receiptFooter || s.receiptFooter})},
+          variants:old?prev.variants:prev.variants.map(v=>({...v,branchStock:{...v.branchStock,[branch.id]:0}})),
+          auditLogs:appendAudit(prev.auditLogs,activeOperator,old?'BRANCH_UPDATED':'BRANCH_CREATED',branch.name,branch.id)};
+      });
+      pushToast('Branch saved','ok');
+      return true;
+    } catch(e) { pushToast((e as Error).message,'warn'); return false; }
+  };
 
   const deleteStore = useCallback(
     (storeId: string) => {
       const prevStores = requireOwner().stores;
+      const current=dbRef.current;
+      if (current.settings.network || storeId===activeStore.id || current.sales.some(x=>x.storeId===storeId) ||
+          current.heldSales.some(h=>h.storeId===storeId) || current.shifts.some(x=>x.storeId===storeId) ||
+          current.movements.some(x=>x.storeId===storeId) || current.variants.some(v=>v.branchStock?.[storeId]) ||
+          current.exchanges.some(x=>x.storeId===storeId) || current.creditPayments?.some(x=>x.storeId===storeId) ||
+          current.stockTransfers?.some(t=>[t.fromStoreId,t.toStoreId].includes(storeId))) {
+        pushToast('Keep active, linked and previously used branches.', 'warn');
+        return;
+      }
       if (dbRef.current.auditLogs.some(a => a.business?.storeId === storeId) ||
           dbRef.current.purchaseOrders.some(po => po.storeId === storeId)) {
         pushToast('Keep this branch for posted entries and supplier balances.', 'warn');
@@ -2062,6 +1871,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       (backupStatus.busy ? 'Wait for backup verification.' :
         !backupStatus.folder ? 'Choose a backup folder first.' : ''),
     async apply(target, rollback, pin) {
+      if (rollback && writer.current.links) throw Error('An older build cannot manage these branch links.');
       if (release.blocked || switching.current) throw new Error(release.blocked || 'Update in progress.');
       const store = writer.current;
       const start = session.current;
@@ -2148,9 +1958,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     deleteStore,
     applySriLankaPreset,
     backup,
-    createStockTransfer,
-    receiveStockTransfer,
-    cancelStockTransfer,
+    branchSync,
+    createStockTransfer:input=>transfer({kind:'dispatch',input}),
+    receiveStockTransfer:id=>transfer({kind:'receive',id}),
+    cancelStockTransfer:id=>transfer({kind:'cancel',id}),
     recordCreditPayment,
     toasts,
     pushToast,

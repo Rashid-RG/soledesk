@@ -11,6 +11,8 @@ export function validateCheckout(
   points: number,
   loyaltyDiscount: number,
 ) {
+  if (db.settings.network && db.settings.network.main!==db.settings.activeStoreId &&
+      (points || tenders.some(t=>t.method==='CREDIT'))) throw Error('Use the main register for credit and point redemption.');
   const seen = new Set<string>();
   for (const line of cart) {
     const variant = db.variants.find(v => v.id === line.variantId);

@@ -1,3 +1,5 @@
+import { BranchPanel } from '../components/BranchPanel';
+import { satellite } from '../domain/branches';
 import React, { useRef, useState } from 'react';
 import {
   Building2,
@@ -104,6 +106,13 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
 
   const handleSaveTaxAndReceipts = (e: React.FormEvent) => {
     e.preventDefault();
+    const merchant = {
+      lankaQrMerchantName: lankaQrMerchantName.trim() || activeStore.name,
+      lankaQrMerchantId: lankaQrMerchantId.trim(),
+      lankaQrBankCode: lankaQrBankCode.trim(),
+      lankaQrCity: lankaQrCity.trim() || activeStore.city || 'Colombo',
+    };
+    if (satellite(db.settings)) { updateSettings(merchant); return; }
     const rate = parsePaymentCents(taxPct);
     const sscl = parsePaymentCents(ssclPct);
     if (![rate, sscl].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 10000)) {
@@ -130,10 +139,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
       primarySizeScale: scale,
       receiptWidth,
       receiptFooter: receiptFooter.trim(),
-      lankaQrMerchantName: lankaQrMerchantName.trim() || activeStore.name,
-      lankaQrMerchantId: lankaQrMerchantId.trim(),
-      lankaQrBankCode: lankaQrBankCode.trim(),
-      lankaQrCity: lankaQrCity.trim() || activeStore.city || 'Colombo',
+      ...merchant,
     });
   };
 
@@ -181,20 +187,20 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
     });
   };
 
-  const handleSaveBranch = (e: React.FormEvent) => {
+  const handleSaveBranch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingBranch || !editingBranch.name.trim()) return;
     const code = (editingBranch.code.trim() || editingBranch.name.slice(0, 3))
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, '');
     const prefix = editingBranch.receiptPrefix.trim() || `${code}-`;
-    upsertStore({
+    const saved=await upsertStore({
       ...editingBranch,
       code,
       name: editingBranch.name.trim(),
       receiptPrefix: prefix.endsWith('-') ? prefix : `${prefix}-`,
     });
-    setEditingBranch(null);
+    if (saved) setEditingBranch(null);
   };
 
   const handleCompanyLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -328,6 +334,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
       {/* TAB 1: BRANCHES & STORES */}
       {tab === 'branches' && (
         <div className="space-y-6">
+          <BranchPanel/>
           {/* Shop Profile & Company Logo Card */}
           <section className="bg-white border border-[#E2E6EC] rounded-xl p-5 space-y-5">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
@@ -441,7 +448,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
             </div>
             <button
               type="button"
-              onClick={openNewBranch}
+              disabled={satellite(db.settings)} onClick={openNewBranch}
               className="min-h-[40px] px-4 inline-flex items-center gap-2 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D645E]"
             >
               <Plus className="w-4 h-4" />
@@ -499,22 +506,22 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
                     ) : (
                       <button
                         type="button"
-                        onClick={() => switchStore(branch.id)}
+                        disabled={!!db.settings.network} onClick={() => switchStore(branch.id)}
                         className="min-h-[34px] px-3 rounded-lg bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937]"
                       >
-                        Switch Here
+                        {db.settings.network ? 'Remote' : 'Switch Here'}
                       </button>
                     )}
 
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => setEditingBranch(branch)}
+                        disabled={satellite(db.settings)} onClick={() => setEditingBranch(branch)}
                         className="min-h-[34px] px-2.5 rounded-lg border border-[#E2E6EC] text-xs font-medium text-[#4B5563] hover:bg-[#F6F7F9]"
                       >
                         Edit
                       </button>
-                      {db.settings.stores.length > 1 && (
+                      {!db.settings.network && db.settings.stores.length > 1 && (
                         <button
                           type="button"
                           onClick={() => deleteStore(branch.id)}
@@ -540,6 +547,8 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
           onSubmit={handleSaveTaxAndReceipts}
           className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-6"
         >
+          {satellite(db.settings) && <p className="text-sm">Set up this register’s LankaQR account below. Change shared tax and receipt defaults at the main register.</p>}
+          <fieldset disabled={satellite(db.settings)} className="space-y-6 disabled:opacity-60">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#F1F3F5]">
             <div>
               <h2 className="text-base font-semibold text-[#111827]">
@@ -727,6 +736,9 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
               />
             </div>
 
+          </div>
+          </fieldset>
+          <div className="text-xs">
             <div className="md:col-span-3 pt-4 border-t border-[#F1F3F5] space-y-3">
               <div>
                 <h3 className="text-sm font-semibold text-[#111827]">Dynamic LankaQR & Security</h3>
@@ -784,7 +796,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
               type="submit"
               className="min-h-[42px] px-5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D645E]"
             >
-              Save Tax & Receipt Defaults
+              {satellite(db.settings)?'Save local LankaQR':'Save Tax & Receipt Defaults'}
             </button>
           </div>
         </form>
@@ -956,7 +968,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
                 <label className="block font-medium text-[#4B5563] mb-1">Branch / Store Name</label>
                 <input
                   required
-                  value={editingBranch.name}
+                  aria-label="Branch name" value={editingBranch.name}
                   onChange={(e) => setEditingBranch({ ...editingBranch, name: e.target.value })}
                   placeholder="e.g. Negombo Beach Outlet"
                   className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
@@ -965,7 +977,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
               <div>
                 <label className="block font-medium text-[#4B5563] mb-1">Branch Code</label>
                 <input
-                  value={editingBranch.code}
+                  aria-label="Branch code" value={editingBranch.code}
                   onChange={(e) => setEditingBranch({ ...editingBranch, code: e.target.value })}
                   placeholder="NEG"
                   className="w-full min-h-[40px] px-3 font-numeric uppercase rounded-lg border border-[#E2E6EC]"
@@ -1258,7 +1270,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
                 className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white"
               >
                 <option value="" disabled>Select a branch</option>
-                {db.settings.stores.filter(b => b.active).map((b) => (
+                {db.settings.stores.filter(b => b.active && (!db.settings.network || b.id===activeStore.id)).map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.code} — {b.name}
                   </option>

@@ -129,7 +129,7 @@ export default function BusinessPage({ navigate }: { navigate: (page: NavPage) =
   const [period,setPeriod] = useState<Period>('Month');
   const [anchor,setAnchor] = useState('');
   const [end,setEnd] = useState(today);
-  const [branch,setBranch] = useState('ALL');
+  const [branch,setBranch] = useState(db.settings.network ? activeStore.id : 'ALL');
   const [tab,setTab] = useState<Tab>('Overview');
   const [form,setForm] = useState<Form>();
   const [query,setQuery] = useState('');
@@ -165,6 +165,7 @@ export default function BusinessPage({ navigate }: { navigate: (page: NavPage) =
   return <div className="p-4 md:p-6 space-y-5 max-w-7xl mx-auto">
     <header className="flex items-center justify-between flex-wrap gap-3">
       <div><h1 className="font-bold text-2xl tracking-tight">Owner dashboard</h1>
+        {db.settings.network && <p className="text-xs text-amber-800">Remote sales use the last received data. Expenses, supplier balances and shifts are local. Check each branch before combining profit figures.</p>}
         <p className="text-gray-600 text-sm">Posting at {activeStore.name} · {db.settings.currencyCode} · {db.settings.timezone}</p>
       </div>
       <div className="flex gap-2 flex-wrap">

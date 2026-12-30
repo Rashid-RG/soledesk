@@ -2,6 +2,72 @@
 
 SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for footwear and lifestyle retail counters (with Sri Lanka LKR, VAT/SSCL Tax Invoice, LankaQR, Koko/Mintpay, and WhatsApp receipt support).
 
+## Phase 7G · Linked branches and offline transfers
+
+**0.7.6-test.1 · Disposable TEST shops only.** Use one selling register per branch.
+The main register relays changes through a private folder that the owner shares
+between devices. Keep local copies of the files available offline. Folder delivery
+depends on your file sync service. A successful folder check means SoleDesk
+checked the local folder. Check the receiving register before relying on a change.
+
+### Link an outlet
+
+1. Back up each register. Keep all profiles on this version. In **Settings →
+   Branches & Stores**, add an empty branch with a unique code and receipt prefix.
+   Close shifts and finish baskets. The current register becomes the main one.
+   Linking fixes each device to one branch. Use a fresh outlet profile with its
+   own owner PIN. Existing stores with independent histories cannot be combined.
+2. On both registers, open **Connect registers**. Verify the codes directly
+   with the other owner. On the main register choose the new branch, enter
+   the outlet code and owner PIN, then select the private shared folder. When
+   the file arrives, join on the outlet with the main code and the same folder.
+   Use desktop Edge or Chrome. All outlets use the same folder as the main.
+3. Check the branch name and quantities on each register. Configure staff and
+   LankaQR separately on each device. In **Inventory**, look up a SKU, barcode
+   or size to see the last known quantities by branch.
+4. Use **New Transfer** as a manager at the source. Dispatch deducts units
+   there. After the goods and slip arrive, check the quantities and select
+   **Receive** at the destination once. The main register relays outlet-to-outlet
+   slips. Reverse a linked shipment by receiving it and sending a new transfer
+   back. This prevents a cancellation racing an offline receipt.
+
+### Working offline
+
+- The unlocked register checks between baskets every 30 seconds, on reconnect
+  and through **Sync now**. Keep the main register open for delivery to other
+  outlets. Reconnect the folder from **Connect registers** if access expires.
+  A recent check can still show older data from another device.
+- A branch owns its own stock and sales. The main register manages products,
+  prices, offers, existing customer profiles and marketing permissions. Changes
+  such as stopping an offer reach offline outlets on their next successful sync.
+  New customers, purchase history, returns and point earnings travel between
+  branches. Profiles created offline with the same phone stay separate and
+  show a warning. Verify the customer and correct contact details at the main.
+- Redeem points, extend customer credit and record repayments at the main
+  register. A reversal of points already spent offsets future earnings. Process
+  exchanges, voids and warranty cases at the selling branch. Store vouchers,
+  warranty notes, staff, shifts, suppliers, purchasing, stock movements and
+  expenses stay local. Check each branch's reports for complete expenses.
+- Each direction uses a separate encrypted cumulative file (64 MiB maximum).
+  The owner must verify register codes before pairing. Private keys stay on
+  the device. Each linked device can read shared customer and sales data.
+  Restrict access to the profiles and folder. Keep backup files separate.
+- The register saves each accepted revision together with the affected records.
+  An identical delivery is skipped. Older files, conflicting receipts and
+  invalid totals trigger review. Keep both profiles and copies of conflicting
+  files. Check the folder provider before retrying. Never clone a live profile,
+  edit sync files or enter a sale again to force delivery.
+- **Linked recovery is limited.** Keep the original profiles. Independent
+  backup restoration is blocked to prevent a second writer or a rewind.
+  Coordinated replacement, unlinking and merging existing outlets are outside
+  this TEST build. Do not downgrade a linked shop.
+
+Run `npm test` for reconciliation and fault checks. After `npm run build`,
+run `python tests/branches.py` with Playwright and Chromium for the offline
+two-profile drill. It copies encrypted files between isolated browser folders.
+Validate real folder permissions, delayed delivery, restart and hardware on
+separate TEST devices before considering a live trial.
+
 ## Phase 7F · Customers, loyalty and promotions
 
 **0.7.5-test.1 · TEST only.** These tools use the shop data on this register.
@@ -297,12 +363,12 @@ activate licenses. A licensed package requires the TEST publisher’s public key
 - **Protected backups** use an owner-selected folder, rotating encrypted files,
   readback verification, restore previews, one local undo copy and owner PIN recovery.
 
-## TEST branch • Single-counter validation
+## TEST branch • Local register validation
 
 Use a disposable shop on HTTPS or localhost with a current Edge or Chrome browser.
 Close older builds before testing. This version uses Web Locks for one register window
-per origin and browser profile. Separate devices and profiles can still sell the same
-stock or issue the same receipt number. Keep multi-counter operation out of this trial.
+per origin and browser profile. Use Phase 7G pairing for separate branches.
+Never operate multiple profiles against a single branch.
 
 - Checkout waits for IndexedDB to commit the invoice, counter, stock, movements,
   balances, credit redemptions, audit entry and sync queue together. Voids, returns,
@@ -728,7 +794,7 @@ driver, paper width, browser version and results. Keep business profiles closed.
 
 ## TEST deployment scope
 
-Serve the production build over HTTPS to a disposable single counter. The legacy
+Serve the TEST build over HTTPS to disposable registers. The legacy
 Firebase client and rules remain in the repository for separate review. This
 build does not connect to them. Keep older clients closed during testing.
 

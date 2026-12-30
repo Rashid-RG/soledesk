@@ -116,8 +116,12 @@ export function applyCustomer(db: DB, action: CustomerAction, id: string, now = 
   const op = db.settings.operators.find(o => o.id === db.settings.activeOperatorId);
   if (!id || db.auditLogs.some(a => a.id === id)) throw new CustomerError('Check the latest saved change.');
   if (!op || db.heldSales.some(h => h.checkout)) throw new CustomerError('Finish payment and sign in first.');
-  const manager = op.role === 'manager';
-  if (!manager && action.kind !== 'PROFILE' && action.kind !== 'CLAIM')
+  const remote = db.settings.network && db.settings.network.main!==db.settings.activeStoreId;
+  if (remote && (action.kind==='OFFER' || action.kind==='STOP' ||
+      (action.kind==='PROFILE' && (action.original || action.consent))))
+    throw new CustomerError('Manage existing customers and promotions at the main register.');
+  const manager = op.role === 'manager' && !remote;
+  if (op.role!=='manager' && action.kind !== 'PROFILE' && action.kind !== 'CLAIM')
     throw new CustomerError('Ask a manager to save this change.');
   const log: AuditLogEntry = {id, operatorId: op.id, operatorName: op.name, role: op.role,
     createdAt: now, action: 'CUSTOMER_' + action.kind, detail: '', referenceId: id};
@@ -133,10 +137,13 @@ export function applyCustomer(db: DB, action: CustomerAction, id: string, now = 
         (creditDays !== undefined && (!whole(creditDays) || creditDays > 365)))
       throw new CustomerError('Check the credit limit and payment terms.');
     const phone = contactNumber(db, c.phone);
+    if (db.settings.network && phone && customers.some(row=>row.id!==c.id && contactNumber(db,row.phone)===phone))
+      throw new CustomerError('This number is already registered. Look up the customer first.');
     if (action.consent && (!phone || customers.some(row => row.id !== c.id && contactNumber(db, row.phone) === phone)))
       throw new CustomerError('Offers require a valid, unique WhatsApp number. Check the phone or clear consent.');
     const unchanged = old?.marketing && old.marketing.phone === phone && old.marketing.allowed === action.consent;
-    const next: Customer = {...c, creditDays, creditLimitCents,
+    const next: Customer = {...c, creditDays, creditLimitCents, pointsDebt:old?.pointsDebt,
+      registeredAtBranch:old?.registeredAtBranch ?? (remote ? db.settings.activeStoreId : undefined),
       marketing: unchanged ? old.marketing : {phone, allowed: action.consent === true, at: now, operatorId: op.id},
       creditBalanceCents: old?.creditBalanceCents ?? 0, lifetimeSpendCents: old?.lifetimeSpendCents ?? 0,
       loyaltyPoints: old?.loyaltyPoints ?? 0, visitCount: old?.visitCount ?? 0,
@@ -163,7 +170,7 @@ export function applyCustomer(db: DB, action: CustomerAction, id: string, now = 
       const {saleId, variantId} = action;
       const sale = db.sales.find(s => s.id === saleId);
       const line = sale?.items.find(i => i.variantId === variantId);
-      if (!sale || sale.status === 'VOIDED' || !line || line.qty <= (line.returnedQty ?? 0) ||
+      if (!sale || (db.settings.network && sale.storeId!==db.settings.activeStoreId) || sale.status === 'VOIDED' || !line || line.qty <= (line.returnedQty ?? 0) ||
           active.some(w => w.saleId === saleId && w.variantId === variantId))
         throw new CustomerError('Check the receipt, returned items and existing claims.');
       log.warranty = {claimId: id, saleId, variantId, status: 'Open', note};

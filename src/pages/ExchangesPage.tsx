@@ -45,6 +45,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
     () => (selectedSaleId ? db.sales.find((s) => s.id === selectedSaleId) ?? null : null),
     [db.sales, selectedSaleId],
   );
+  const elsewhere = db.settings.network && selectedSale?.storeId!==db.settings.activeStoreId;
   const setSelectedSale = (sale: Sale | null) => setSelectedSaleId(sale?.id ?? null);
   const [returnSelection, setReturnSelection] = useState<
     Record<string, { selected: boolean; reason: ReturnReason; restock: boolean }>
@@ -283,7 +284,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
                   >
                     View Receipt
                   </button>
-                  {selectedSale.status !== 'VOIDED' && (
+                  {!elsewhere && selectedSale.status !== 'VOIDED' && (
                     <button
                       type="button"
                       onClick={() => { setVoidPin(''); setShowVoidBox(v => !v); }}
@@ -295,7 +296,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
                 </div>
               </div>
 
-              {showVoidBox && (
+              {!elsewhere && showVoidBox && (
                 <div className="px-6 py-3 bg-[#FEF2F2] border-b border-[#FECACA] flex flex-wrap items-center gap-2">
                   {activeOperator.role !== 'manager' && (
                     <input
@@ -324,7 +325,9 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
                 </div>
               )}
 
-              <div className="p-6 space-y-6">
+              {elsewhere ? <p className="p-6 text-sm text-slate-700">
+                Process returns and warranty claims at {selectedSale.storeName || 'the original branch'}.
+              </p> : <div className="p-6 space-y-6">
                 <WarrantyPanel key={selectedSale.id} sale={selectedSale}/>
                 {/* Step 1: Select Return Pairs */}
                 <div className="space-y-3">
@@ -592,7 +595,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
                     </button>
                   </div>
                 </div>
-              </div>
+              </div>}
             </div>
           )}
         </div>

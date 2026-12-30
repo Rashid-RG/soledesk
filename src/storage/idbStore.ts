@@ -1,3 +1,4 @@
+import {newIdentity, type Identity, type Links} from './branchSync';
 import { createDevice, type Device } from '../domain/license';
 import versions from './versions.json';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
@@ -303,7 +304,17 @@ export interface Rollback {
   bytes: Uint8Array<ArrayBuffer>;
 }
 
+export async function branchIdentity() {
+  const db=await getDB();
+  const current=await db.get('meta','branch-identity') as Identity | undefined;
+  if (current) return current;
+  const identity=await newIdentity();
+  await db.add('meta',identity,'branch-identity');
+  return identity;
+}
+
 export interface RecoveryWrite {
+  links?: Links;
   license?: { publicKey: string; previous: number; serial: number; document: string; seen: number };
   protection?: Protection;
   rollback?: Rollback;
@@ -329,6 +340,7 @@ export async function saveFolder(folder: BackupFolder) {
 }
 
 export interface StoredRegister {
+  links?: Links;
   snapshot: POSDatabaseSnapshot;
   revision: number;
   protection?: Protection;
@@ -355,7 +367,8 @@ export async function commitSnapshot(
   recovery?: RecoveryWrite,
 ): Promise<StoredRegister> {
   const before = previous?.snapshot;
-  const dirty = COLLECTION_STORES.filter(name => recovery || !before || before[name] !== snapshot[name]);
+  const fullCheck = recovery && !recovery.links;
+  const dirty = COLLECTION_STORES.filter(name => fullCheck || !before || before[name] !== snapshot[name]);
   // A verified whole-register restore may replace the journal. Ordinary
   // commits may append corrections but cannot edit or drop prior entries.
   if (before && dirty.includes('auditLogs') && !recovery?.rollback) {
@@ -393,6 +406,13 @@ export async function commitSnapshot(
       for (const name of COLLECTION_STORES) {
         if (await tx.objectStore(name).count()) throw new RegisterChangedError();
       }
+    }
+    if (recovery?.links) {
+      await meta.put(recovery.links,'branch-links');
+      const saved=await meta.get('branch-links') as Links;
+      if (saved.code!==recovery.links.code || saved.peers.length!==recovery.links.peers.length ||
+          saved.peers.some((p,i)=>p.key.extractable || p.branch!==recovery.links!.peers[i].branch ||
+            p.seen!==recovery.links!.peers[i].seen)) throw Error('Branch link verification failed.');
     }
     if (recovery?.protection) await meta.put(recovery.protection, 'protection');
     if (!previous && recovery?.protection) await meta.put(true, 'replacement-profile');
@@ -432,7 +452,7 @@ export async function commitSnapshot(
       }
       for (const key of oldRows.keys()) await store.delete(key);
       // Read back inside this same transaction. Any mismatch still aborts every store.
-      if (recovery) {
+      if (fullCheck) {
         const rows = await store.getAll();
         const expected = new Map((snapshot[name] ?? []).map(row => [row.id, JSON.stringify(row)]));
         if (rows.length !== expected.size || rows.some(row => expected.get(row.id) !== JSON.stringify(row))) {
@@ -464,7 +484,7 @@ export async function commitSnapshot(
       }
     }
     await done;
-    return { snapshot, revision, protection: recovery?.protection ?? previous?.protection,
+    return { snapshot, revision, links:recovery?.links ?? previous?.links, protection: recovery?.protection ?? previous?.protection,
       hasRollback: !!(recovery?.rollback || previous?.hasRollback) };
   } catch (error) {
     // A synchronous error (e.g. DataCloneError) does not automatically abort prior requests.
@@ -487,9 +507,9 @@ export async function loadLocalSnapshot(): Promise<StoredRegister | null> {
   const db = await getDB();
   const tx = db.transaction(['meta', 'snapshots', ...COLLECTION_STORES], 'readonly');
   const meta = tx.objectStore('meta');
-  const [settings, version, counters, revision, metaCount, protection, rollbackCount, rows] = await Promise.all([
+  const [settings, version, counters, revision, metaCount, protection, rollbackCount, links, rows] = await Promise.all([
     meta.get('settings'), meta.get('schemaVersion'), meta.get('counters'), meta.get('revision'),
-    meta.count(), meta.get('protection'), meta.count('rollback'),
+    meta.count(), meta.get('protection'), meta.count('rollback'), meta.get('branch-links'),
     Promise.all(COLLECTION_STORES.map(async name =>
       [name, await tx.objectStore(name).getAll()] as const)),
     tx.done,
@@ -523,7 +543,7 @@ export async function loadLocalSnapshot(): Promise<StoredRegister | null> {
   snapshot.exchanges.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   snapshot.shifts.sort((a, b) => Date.parse(b.openedAt) - Date.parse(a.openedAt));
   snapshot.syncOutbox.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  return { snapshot, revision: revisionOf(revision), protection: protection as Protection | undefined,
+  return { snapshot, links:links as Links | undefined, revision: revisionOf(revision), protection: protection as Protection | undefined,
     hasRollback: !!rollbackCount };
 }
 

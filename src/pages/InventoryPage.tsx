@@ -1,3 +1,6 @@
+import { BranchLookup } from '../components/BranchPanel';
+import { box } from '../domain/stockPlan';
+import { satellite } from '../domain/branches';
 import { BulkEdit, StockCount } from '../components/InventoryTools';
 import { StockPlanner } from '../components/StockPlanner';
 import React, { useMemo, useState } from 'react';
@@ -61,6 +64,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
   const sym = db.settings.currencySymbol;
   const scale = db.settings.primarySizeScale;
   const isManager = activeOperator.role === 'manager';
+  const remote = satellite(db.settings);
   const [pendingMgrAction, setPendingMgrAction] = useState<{
     title: string;
     description: string;
@@ -87,6 +91,9 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
   const [editingStyleId, setEditingStyleId] = useState<string | null>(null);
 
   // Inter-branch transfer state
+  const [token,setToken] = useState('');
+  const destinations = db.settings.stores.filter(b=>b.active && b.id!==activeStore.id &&
+    (!db.settings.network || db.settings.network.branches.includes(b.id)));
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [trFromStoreId, setTrFromStoreId] = useState(activeStore.id);
   const [trToStoreId, setTrToStoreId] = useState(
@@ -213,8 +220,11 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
   };
 
   const openNewTransferModal = () => {
+    if (!isManager) return pushToast('Sign in as a manager to dispatch.', 'warn');
     const fromId = activeStore.id;
-    const toId = db.settings.stores.find((s) => s.id !== fromId)?.id ?? fromId;
+    const toId = destinations[0]?.id;
+    if (!toId) return pushToast('Add or connect another branch in Settings first.', 'warn');
+    setToken('tr-'+crypto.randomUUID());
     const firstInStock = db.variants.find(
       (v) => (v.branchStock?.[fromId] ?? v.stockQty) > 0,
     );
@@ -254,7 +264,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
           styleName: style?.name ?? variant.styleId,
           colorway: variant.colorway,
           euSize: variant.euSize,
-          sizeLabel: (variant.sizeLabel || (variant.euSize ? 'EU ' + variant.euSize : 'One Size')) + ' · ' + variant.width,
+          sizeLabel: variant.sizeLabel,
           width: variant.width,
           sku: variant.sku,
           qty,
@@ -264,7 +274,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
     setTrDraftQty('1');
   };
 
-  const handleSubmitTransfer = (e: React.FormEvent) => {
+  const handleSubmitTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (trFromStoreId === trToStoreId) {
       pushToast('Source and destination branches must be different.', 'warn');
@@ -274,7 +284,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
       pushToast('Add at least one SKU line to transfer.', 'warn');
       return;
     }
-    const created = createStockTransfer({
+    const created = await createStockTransfer({
+      token,
       fromStoreId: trFromStoreId,
       toStoreId: trToStoreId,
       lines: trLines,
@@ -395,7 +406,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
               Transfers ({(db.stockTransfers ?? []).length})
             </button>
           </div>
-          {db.settings.stores.length > 1 && (
+          {isManager && destinations.length > 0 && (
             <button
               type="button"
               onClick={() =>
@@ -421,7 +432,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
               Export CSV
             </button>
           )}
-          <button
+          <button disabled={remote}
             type="button"
             onClick={() =>
               runManagerAction(
@@ -462,8 +473,9 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
         ))}
       </div>
 
-      {isManager && <nav aria-label="Inventory tools" className="stock-row">
-        {([['plan','Stock planner'],['count','Stock count'],['bulk','Bulk edit']] as const).map(([key,label])=>
+      {remote && <p className="text-xs text-slate-600">The main register manages catalogue changes and prices. Stock counts and receiving apply here.</p>}
+      {isManager && <nav aria-label="Inventory tools"  className="stock-row">
+        {([['plan','Stock planner'],['count','Stock count'],['bulk','Bulk edit']] as const).filter(([key])=>!remote || key!=='bulk').map(([key,label])=>
           <button key={key} aria-pressed={tab===key} className={tab===key?'stock-primary':'stock-button'} onClick={()=>setTab(key)}>{label}</button>)}
       </nav>}
       {isManager && tab === 'plan' ? <StockPlanner/> :
@@ -487,7 +499,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                   openNewTransferModal,
                 )
               }
-              disabled={db.settings.stores.length < 2}
+              disabled={!isManager || !destinations.length}
               className="min-h-[40px] px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D645E] disabled:opacity-40"
             >
               <Plus className="w-4 h-4" />
@@ -495,6 +507,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
             </button>
           </div>
 
+          <BranchLookup/>
+          {db.settings.network && <p className="text-xs text-slate-600">Dispatch removes stock immediately. The receiving manager checks the slip and confirms delivery. Send mistakes back with a new transfer.</p>}
           <div className="bg-white border border-[#E2E6EC] rounded-xl overflow-x-auto">
             {(db.stockTransfers ?? []).length === 0 ? (
               <div className="p-10 text-center text-xs text-[#6B7280]">
@@ -561,9 +575,9 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                               <Printer className="w-3.5 h-3.5" />
                               Slip
                             </button>
-                            {tr.status === 'DISPATCHED' && (
+                            {isManager && tr.status === 'DISPATCHED' && (
                               <>
-                                <button
+                                {tr.toStoreId===activeStore.id && <button
                                   type="button"
                                   onClick={() =>
                                     runManagerAction(
@@ -576,8 +590,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                                 >
                                   <Check className="w-3.5 h-3.5" />
                                   Receive
-                                </button>
-                                <button
+                                </button>}
+                                {!db.settings.network && tr.fromStoreId===activeStore.id && <button
                                   type="button"
                                   onClick={() =>
                                     runManagerAction(
@@ -589,7 +603,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                                   className="min-h-[32px] px-2.5 rounded-lg border border-[#FECACA] text-[#DC2626] font-medium hover:bg-[#FEF2F2]"
                                 >
                                   Cancel
-                                </button>
+                                </button>}
                               </>
                             )}
                           </div>
@@ -757,7 +771,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <button
+                    <button disabled={remote}
                       type="button"
                       onClick={() =>
                         runManagerAction(
@@ -780,7 +794,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                       <Printer className="w-3.5 h-3.5" />
                       Labels
                     </button>
-                    <button
+                    <button disabled={remote}
                       type="button"
                       onClick={() =>
                         runManagerAction(
@@ -1252,16 +1266,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                 <div>
                   <label className="block font-medium text-[#4B5563] mb-1">From Branch</label>
                   <select
-                    value={trFromStoreId}
-                    onChange={(e) => {
-                      const nextFrom = e.target.value;
-                      setTrFromStoreId(nextFrom);
-                      setTrLines([]);
-                      const firstInStock = db.variants.find(
-                        (v) => (v.branchStock?.[nextFrom] ?? v.stockQty) > 0,
-                      );
-                      setTrDraftVariantId(firstInStock?.id ?? db.variants[0]?.id ?? '');
-                    }}
+                    aria-label="From branch" value={trFromStoreId} disabled
                     className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white"
                   >
                     {db.settings.stores.map((b) => (
@@ -1274,11 +1279,11 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                 <div>
                   <label className="block font-medium text-[#4B5563] mb-1">To Branch</label>
                   <select
-                    value={trToStoreId}
+                    aria-label="Destination branch" value={trToStoreId}
                     onChange={(e) => setTrToStoreId(e.target.value)}
                     className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white"
                   >
-                    {db.settings.stores.map((b) => (
+                    {destinations.map((b) => (
                       <option key={b.id} value={b.id}>
                         {b.code} — {b.name}
                       </option>
@@ -1291,7 +1296,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                 <div className="font-semibold text-[#111827]">Add SKU Line</div>
                 <div className="flex flex-wrap gap-2">
                   <select
-                    value={trDraftVariantId}
+                    aria-label="Transfer item" value={trDraftVariantId}
                     onChange={(e) => setTrDraftVariantId(e.target.value)}
                     className="flex-1 min-w-[200px] min-h-[38px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white font-numeric"
                   >
@@ -1332,7 +1337,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                           {line.sku} · {line.qty} unit{line.qty === 1 ? '' : 's'}
                         </div>
                         <div className="text-[11px] text-[#6B7280]">
-                          {line.styleName} ({line.sizeLabel})
+                          {line.styleName} ({box(line)}{line.sizeLabel?.endsWith(' · '+line.width)?'':' · '+line.width})
                         </div>
                       </div>
                       <button
@@ -1433,7 +1438,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                     <div>
                       <div className="font-semibold">{l.styleName}</div>
                       <div className="font-numeric text-[10px] text-[#6B7280]">
-                        {l.sku} · {l.sizeLabel}
+                        {l.sku} · {box(l)}{l.sizeLabel?.endsWith(' · '+l.width)?'':' · '+l.width}
                       </div>
                     </div>
                     <span className="font-numeric font-bold">× {l.qty}</span>

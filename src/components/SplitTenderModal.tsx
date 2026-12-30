@@ -1,3 +1,4 @@
+import { satellite } from '../domain/branches';
 import React, { useMemo, useState } from 'react';
 import {
   Banknote,
@@ -296,7 +297,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
                 { id: 'BANK_TRANSFER' as TenderMethod, label: 'Bank Transfer', icon: Building2 },
                 { id: 'CREDIT' as TenderMethod, label: 'Credit Acct', icon: FileSpreadsheet },
                 { id: 'STORE_CREDIT' as TenderMethod, label: 'Store Credit', icon: Ticket },
-              ].filter(m => m.id !== 'QR' || qrReady).map((m) => {
+              ].filter(m => (m.id !== 'QR' || qrReady) && (m.id !== 'CREDIT' || !satellite(settings))).map((m) => {
                 const Icon = m.icon;
                 const active = activeMethod === m.id;
                 return (

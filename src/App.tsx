@@ -125,7 +125,7 @@ const POSShell: React.FC = () => {
     activeOperator,
     activeStore,
     switchStore,
-    lowStockStyleCount,
+    lowStockStyleCount, branchSync,
     backup,
     licensing,
     isOnline,
@@ -179,20 +179,9 @@ const POSShell: React.FC = () => {
   };
 
   const handleBranchSelect = (nextBranchId: string) => {
-    if (inPayment || nextBranchId === activeStore.id) return;
+    if (db.settings.network || inPayment || nextBranchId === activeStore.id) return;
     setMobileNavOpen(false);
-    if (activeOperator.role === 'cashier' && activeOperator.assignedStoreId) {
-      pushToast('Sign in as a manager to change branch.', 'warn');
-      return;
-    }
-    if (activeOperator.role !== 'manager') {
-      setPendingGate({
-        title: 'Manager Approval Required',
-        description: 'Switching the active store branch requires a manager PIN.',
-        onApproved: () => switchStore(nextBranchId),
-      });
-      return;
-    }
+    if (activeOperator.role !== 'manager') return;
     switchStore(nextBranchId);
   };
 
@@ -256,7 +245,7 @@ const POSShell: React.FC = () => {
               </label>
               <select
                 id="rail-branch-select"
-                value={activeStore.id}
+                disabled={!!db.settings.network || activeOperator.role!=='manager'} value={activeStore.id}
                 onChange={(e) => handleBranchSelect(e.target.value)}
                 className="w-full min-h-[40px] px-2 text-xs font-medium rounded-lg border border-[#E2E6EC] bg-[#F6F7F9] text-[#111827]"
               >
@@ -333,6 +322,7 @@ const POSShell: React.FC = () => {
             <div className="p-3 border-t border-[#E2E6EC] space-y-2">
               <label className="block font-medium text-xs">Active branch
                 <select className="block w-full rounded-lg border min-h-[44px] px-2 mt-1" value={activeStore.id}
+                  disabled={!!db.settings.network || activeOperator.role!=='manager'}
                   onChange={e => handleBranchSelect(e.target.value)}>
                   {db.settings.stores.map(branch => <option key={branch.id} value={branch.id}>{branch.code} · {branch.name}</option>)}
                 </select>
@@ -357,6 +347,11 @@ const POSShell: React.FC = () => {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        {db.settings.network && <div className={'text-xs px-3 py-1 '+(branchSync.status.error?'bg-amber-100 text-amber-900':'bg-teal-50 text-teal-900')}>
+          {activeStore.code} · {branchSync.status.error ? 'Sync needs attention · Changes saved locally' :
+            branchSync.status.busy ? 'Checking shared folder…' : branchSync.status.last ?
+              'Folder checked '+new Date(branchSync.status.last).toLocaleTimeString() : 'Waiting for branch sync'}
+        </div>}
         {/* Mobile Compact Header */}
         <header inert={inPayment} className="no-print md:hidden h-[56px] px-4 bg-white border-b border-[#E2E6EC] flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">

@@ -84,6 +84,7 @@ export interface OperatorAccount {
 }
 
 export interface StoreSettings {
+  network?: { main: string; branches: string[] };
   id: 'default';
   companyName: string; // RS Nextward (software vendor / license owner)
   shopName?: string; // Customer retail shop / brand name shown in sidebar & receipts
@@ -304,6 +305,7 @@ export interface Sale {
 }
 
 export interface HeldSale {
+  storeId?: string;
   checkout?: { storeId: string; shiftId: string; totalCents: number };
   id: string;
   label: string;
@@ -398,6 +400,8 @@ export interface StoreCreditNote {
 }
 
 export interface Customer {
+  registeredAtBranch?: string;
+  pointsDebt?: number;
   boxSize?: string;
   preferences?: string;
   creditDays?: number;

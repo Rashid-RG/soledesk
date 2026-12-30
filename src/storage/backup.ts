@@ -169,6 +169,8 @@ export async function prepareRestore(store: StoredRegister, bytes: Uint8Array<Ar
   const { protection, snapshot } = store;
   if (!protection) throw new Error('Recovery is not configured.');
   const backup = await inspect(bytes, undoKey ?? protection.key, protection.shopId);
+  if (snapshot.settings.network || backup.data.settings.network)
+    throw Error('Linked register restore needs coordinated reconciliation. Keep both copies.');
   const next = materialize(backup, snapshot.settings);
   next.counters = mergeCounters(snapshot.counters, next.counters);
   const rollback = { key: protection.key, bytes: await seal(store) };
@@ -183,6 +185,7 @@ export async function previewRecovery(bytes: Uint8Array<ArrayBuffer>, code: stri
 
 export async function recoverEmpty(bytes: Uint8Array<ArrayBuffer>, code: string, name: string, pin: string) {
   const backup = await previewRecovery(bytes, code);
+  if (backup.data.settings.network) throw Error('Linked register recovery needs coordinated reconciliation. Keep the original profiles.');
   const { settings } = await createShop(backup.data.settings.storeName, name, pin);
   settings.operators[0].assignedStoreId = backup.data.settings.activeStoreId;
   const snapshot = materialize(backup, settings);

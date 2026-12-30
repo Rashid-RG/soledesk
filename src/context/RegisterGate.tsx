@@ -68,6 +68,11 @@ export function RegisterGate({ children }: { children: (store: StoredRegister, c
       retry={() => window.location.reload()}
     />;
   }
+  if (store?.snapshot.settings.network && !store.links) {
+    return <StorageNotice title="Branch recovery requires review"
+      message="This copy has no register link. Reconcile with the main register before resuming sales. Keep the original profile and backup."
+      retry={()=>window.location.reload()}/>;
+  }
   if (store === null) {
     if (recover) return <Recovery onCancel={() => setRecover(false)} onRecovered={setStore} />;
     return <ShopSetup onRecover={() => setRecover(true)} onCreated={initial => { setCreated(true); setStore(initial); }} />;

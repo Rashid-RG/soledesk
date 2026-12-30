@@ -1,5 +1,6 @@
+import { satellite, duplicatePhones } from '../domain/branches';
 import { useShopDay } from '../hooks/useShopDay';
-import { eligibleOffers, tier } from '../domain/customers';
+import { contactNumber, eligibleOffers, tier } from '../domain/customers';
 import { findProducts, indexRegister } from '../domain/registerSearch';
 import { rateText } from '../domain/receipt';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -288,18 +289,19 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
     applyDiscount(spec);
   };
 
+  const duplicates = useMemo(()=>db.settings.network ? duplicatePhones(db) : new Set<string>(),[db.customers,db.settings]);
   const filteredCustomers = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
     if (!q) return db.customers;
     return db.customers.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
-        c.phone.replace(/[^\d]/g, '').includes(q.replace(/[^\d]/g, '')) ||
+        (/\d/.test(q) && c.phone.replace(/[^\d]/g, '').includes(q.replace(/[^\d]/g, ''))) ||
         c.phone.toLowerCase().includes(q),
     );
   }, [db.customers, customerSearch]);
 
-  const maxRedeemablePts = selectedCustomer
+  const maxRedeemablePts = selectedCustomer && !satellite(db.settings)
     ? Math.min(
         selectedCustomer.loyaltyPoints,
         Math.floor(
@@ -554,6 +556,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
               </div>
               <div className="text-xs text-[#6B7280] font-numeric">
                 {tier(selectedCustomer)} · {selectedCustomer.loyaltyPoints} pts · {selectedCustomer.phone}
+                {satellite(db.settings) && ' · Earn here, redeem at main'}
                 {selectedCustomer.boxSize && <span> · {selectedCustomer.boxSize}</span>}
               </div>
             </div>
@@ -939,7 +942,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                     <div>
                       <div className="text-sm font-semibold text-[#111827]">{c.name}</div>
                       <div className="text-xs text-[#6B7280] font-numeric">
-                        {c.phone} · {c.boxSize || ('EU ' + (c.preferredEuSize ?? '—'))} {c.preferredWidth}
+                        {duplicates.has(contactNumber(db,c.phone)) && <b className="text-amber-800">Verify shared number · </b>}{c.phone} · {c.boxSize || ('EU ' + (c.preferredEuSize ?? '—'))} {c.preferredWidth}
                       </div>
                     </div>
                     <span className="text-xs font-semibold font-numeric text-[#0F766E]">

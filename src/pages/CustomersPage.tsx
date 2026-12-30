@@ -1,6 +1,7 @@
+import { satellite, duplicatePhones } from '../domain/branches';
 import { useShopDay } from '../hooks/useShopDay';
 import { Marketing, Promotions } from '../components/CustomerCare';
-import { canMarket, creditSchedule, tier } from '../domain/customers';
+import { contactNumber, canMarket, creditSchedule, tier } from '../domain/customers';
 import { box } from '../domain/stockPlan';
 import { receiptTime, receiptStatus } from '../domain/receipt';
 import { financialReport } from '../domain/finance';
@@ -23,7 +24,9 @@ type SettlementMethod = Exclude<TenderMethod, 'CREDIT' | 'STORE_CREDIT'>;
 
 export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({openReceipt}) => {
   const { db, activeOperator, saveCustomerAction, deleteCustomer, recordCreditPayment, pushToast } = usePOS();
-  const isManager = activeOperator.role === 'manager';
+  const remote=satellite(db.settings);
+  const duplicates=useMemo(()=>db.settings.network ? duplicatePhones(db) : new Set<string>(),[db]);
+  const isManager = activeOperator.role === 'manager' && !remote;
   const sym = db.settings.currencySymbol;
 
   const [query, setQuery] = useState('');
@@ -258,6 +261,8 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
         </div>
       </div>
 
+      {remote && <p className="p-3 rounded-lg bg-teal-50 text-teal-900 text-sm">Find customers and earn points here. Use the main register for profile changes, point redemption and customer credit.</p>}
+      {duplicates.size>0 && <p role="alert" className="p-3 bg-amber-50 text-sm">Shared phone numbers · {duplicates.size}. Verify the right customer before checkout. Balances stay separate.</p>}
       {isManager && <Promotions day={today}/>}
       <div className="grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-4 items-start">
         {/* Directory List */}
@@ -299,7 +304,7 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                   </div>
                   <div className="flex items-center justify-between gap-2 text-xs text-[#6B7280] font-numeric mt-0.5">
                     <span className="truncate">
-                      {c.phone} · {c.boxSize || ('EU ' + (c.preferredEuSize ?? '—'))} {c.preferredWidth}
+                      {duplicates.has(contactNumber(db,c.phone)) && <b className="text-amber-800">Verify shared number · </b>}{c.phone} · {c.boxSize || ('EU ' + (c.preferredEuSize ?? '—'))} {c.preferredWidth}
                     </span>
                     {(c.creditBalanceCents ?? 0) > 0 && (
                       <span className="font-semibold text-[#B45309] shrink-0">
@@ -338,13 +343,13 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => openEditCustomer(selected)}
+                    hidden={remote} onClick={() => openEditCustomer(selected)}
                     className="min-h-[40px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] text-xs font-medium text-[#4B5563] hover:bg-[#F6F7F9]"
                   >
                     <Pencil className="w-3.5 h-3.5" />
                     Edit
                   </button>
-                  {isManager && (
+                  {isManager && !db.settings.network && (
                     <button
                       type="button"
                       onClick={() => deleteCustomer(selected.id)}
@@ -368,6 +373,7 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                 <div>
                   <div className="text-xs text-[#6B7280]">Loyalty Balance</div>
                   <div className="text-sm font-bold font-numeric text-[#0F766E] mt-0.5">
+                    {!!selected.pointsDebt && <span className="block text-xs text-amber-800">Next {selected.pointsDebt} points offset a reversal</span>}
                     {selected.loyaltyPoints} pts (
                     {formatMoney(selected.loyaltyPoints * db.settings.loyaltyPointValueCents, sym)})
                   </div>
@@ -408,7 +414,7 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                 <button
                   type="button"
                   onClick={() => openRecordPayment(selected)}
-                  disabled={(selected.creditBalanceCents ?? 0) <= 0}
+                  disabled={!!remote || (selected.creditBalanceCents ?? 0) <= 0}
                   className="min-h-[38px] px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1F2937] disabled:opacity-40"
                 >
                   <Banknote className="w-3.5 h-3.5" />
@@ -424,7 +430,8 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                     <p>Reminder only · payments applied to oldest purchases first.</p>
                   </>}
               </div>}
-              <Marketing key={selected.id} customer={selected} day={today}/>
+              {!remote && <Marketing key={selected.id} customer={selected} day={today}/>}
+              {!!selected.pointsDebt && <p className="text-xs text-amber-800">Refund adjustment · next {selected.pointsDebt} points offset prior redemption.</p>}
               {selected.preferences && <p className="text-sm">Preferences · {selected.preferences}</p>}
               {selected.notes && (
                 <p className="text-xs text-[#4B5563] bg-[#F6F7F9] rounded-lg px-3.5 py-2.5 border border-[#E2E6EC]">
@@ -605,7 +612,7 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                 </div>
               </div>
               <label className="flex gap-2 items-start">
-                <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)}/>
+                <input type="checkbox" disabled={remote} checked={consent} onChange={e => setConsent(e.target.checked)}/>
                 Customer agreed to receive WhatsApp offers at this number
               </label>
               <label className="block">Preferred box size

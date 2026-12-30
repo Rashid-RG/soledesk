@@ -23,6 +23,8 @@ export async function prepareOperator(settings: StoreSettings, input: OperatorAc
   if (input.id === settings.ownerOperatorId && input.role !== 'manager') {
     throw new Error('The owner must remain a manager.');
   }
+  if (settings.network && input.assignedStoreId!==settings.activeStoreId)
+    throw Error('Create this account on the assigned register.');
   if (!settings.stores.some(store => store.id === input.assignedStoreId && store.active)) {
     throw new Error('Select an active branch.');
   }
