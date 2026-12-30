@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoleDesk · Publisher</title>
+<link rel="stylesheet" href="/admin.css">
+<script defer src="/admin.js"></script>
+</head>
+<body>
+<header><div class="wrap row">
+  <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#086458"/><path d="M9 19 19 9h8L17 19zm0 8 10-10h8L17 27z" fill="#a5f6d4"/><path d="m9 19 10-10h8L17 19z" fill="white"/></svg>SoleDesk<span>Publisher</span></div>
+  <div class="actions"><small class="test">TEST</small><button data-click="refresh" id="refresh">Refresh</button><button data-click="end">End session</button></div>
+</div></header>
+<main class="wrap">
+  <div role="alert" id="alert" hidden></div>
+  <div class="row heading"><div><h1>Shops &amp; subscriptions</h1><p>Manage offline licenses and follow up with shop owners.</p></div>
+    <button class="primary" data-click="activate" id="add" disabled><span aria-hidden="true">＋</span> Add shop</button>
+  </div>
+  <section id="setup" class="card" hidden>
+    <h2>Set up this publisher computer</h2>
+    <p>No issuer vault was found at the configured location. If you already issue licenses, close this window and reconnect the existing vault.</p>
+    <p>For a new TEST issuer, use an encrypted private drive. Back up the entire vault and use its public key for every licensed counter build.</p>
+    <button class="primary" data-click="setup">Set up new issuer</button>
+  </section>
+  <div id="directory" hidden>
+    <nav aria-label="Filter shops" id="metrics"></nav>
+    <section class="card table">
+      <div class="tools">
+        <label class="search"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="search" aria-label="Search shops" placeholder="Search shops, owners, contacts or IDs"></label>
+        <select id="status" aria-label="Subscription status"><option value="">All statuses</option><option value="active">Active</option><option value="cancelled">Ending</option><option value="grace">In grace</option><option value="expired">Expired</option></select>
+        <select id="plan" aria-label="Filter by plan"><option value="">All plans</option><option value="monthly">Monthly</option><option value="annual">Annual</option></select>
+      </div>
+      <table aria-label="Shop directory"><thead><tr><th>Shop &amp; owner</th><th>Plan</th><th>Status</th><th>Term ends ↑</th><th>Handover</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+      <div id="empty" hidden></div>
+      <footer class="row"><span id="count"></span><span>Dates in Sri Lanka time</span></footer>
+    </section>
+    <p class="footnote">Publisher records only. Verify payments separately and back up the vault after every change.</p>
+  </div>
+</main>
+<dialog aria-labelledby="title">
+  <div class="row top"><h2 id="title"></h2><button class="close" aria-label="Close" data-click="close">×</button></div>
+  <div id="content"></div>
+  <div id="problem" role="alert" hidden></div>
+</dialog>
+</body></html>

@@ -10,13 +10,11 @@ import threading
 
 from playwright.sync_api import sync_playwright
 from updates import Files
+from publisher import publisher
 
 
-def run(browser, work, url, env):
+def run(browser, work, url, admin):
     pin = '402815'
-
-    def issue(*args):
-        subprocess.run(['node', 'scripts/license.mjs', *args], env=env, check=True, stdout=subprocess.DEVNULL)
 
     def counter():
         profile = browser.new_context(viewport={'width': 1440, 'height': 960})
@@ -66,7 +64,8 @@ def run(browser, work, url, env):
         p.get_by_label('Select signed license').set_input_files(path)
         click('Apply license')
         approve()
-        visible('License saved on this counter. You can continue offline.')
+        visible('Retirement saved. Use the replacement counter.' if path.name == 'retired.solelicense'
+                else 'License saved on this counter. You can continue offline.')
         p.get_by_role('dialog').wait_for(state='hidden')
 
     def login():
@@ -84,14 +83,14 @@ def run(browser, work, url, env):
     click('Settings')
     click('License')
     visible('TEST trial')
+    visible('Activate this counter')
     recovery = enroll()
     click('License')
     req = request('original.solerequest')
     shop = json.loads(json.loads(req.read_text())['body'])['shop']
-    folder = Path(env['SOLEDESK_ISSUER_HOME']) / shop
-    license1 = folder / '1' / 'counter.solelicense'
-    issue('activate', req, 'monthly')
+    license1 = admin.issue(req, shop, 1)
     apply(license1)
+    admin.confirm(1)
     visible('Active')
     p.reload()
     login()
@@ -121,8 +120,9 @@ def run(browser, work, url, env):
     click('Settings')
     click('License')
     visible('Expired')
-    issue('renew', request('renew.solerequest'), 'annual')
-    apply(folder / '2' / 'counter.solelicense')
+    license2 = admin.issue(request('renew.solerequest'), shop, 2)
+    apply(license2)
+    admin.confirm(2)
     visible('Active')
     p.get_by_label('Select signed license').set_input_files(license1)
     visible('This license is already installed or has been superseded.')
@@ -150,17 +150,18 @@ def run(browser, work, url, env):
     click('Settings')
     click('License')
     visible('Replacement needed')
+    visible('Move your subscription')
     enroll(True)
     click('License')
-    p.get_by_label('Select signed license').set_input_files(folder / '2' / 'counter.solelicense')
+    p.get_by_label('Select signed license').set_input_files(license2)
     visible('License belongs to another device. Request a replacement.')
-    issue('replace', request('replacement.solerequest'), folder / '1' / 'owner.soletransfer', '--retired')
-    apply(folder / '3' / 'counter.solelicense')
+    apply(admin.issue(request('replacement.solerequest'), shop, 3))
+    admin.confirm(3)
     visible('Active')
     new = p
     p = old
     click('License')
-    apply(folder / '3' / 'retired.solelicense')
+    apply(work / 'retired.solelicense')
     visible('Device retired')
     click('Reports')
     assert p.get_by_role('button', name='Open Shift', exact=True).is_disabled()
@@ -180,11 +181,11 @@ if __name__ == '__main__':
             shutil.copytree(name, project / name)
         env = dict(os.environ, SOLEDESK_ISSUER_HOME=str(work / 'issuer'))
         npm = shutil.which('npm')
-        subprocess.run([npm, 'run', 'license', '--', 'init'], cwd=project, env=env, check=True)
-        subprocess.run([npm, 'run', 'build:licensed'], cwd=project, env=env, check=True)
         Files.root = project / 'dist'
         with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Files) as server, sync_playwright() as pw:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             chromium = pw.chromium.launch(executable_path=os.getenv('CHROMIUM'))
-            run(chromium, work, f'http://127.0.0.1:{server.server_port}/', env)
+            with publisher(chromium, env, work) as admin:
+                subprocess.run([npm, 'run', 'build:licensed'], cwd=project, env=env, check=True)
+                run(chromium, work, f'http://127.0.0.1:{server.server_port}/', admin)
             chromium.close()

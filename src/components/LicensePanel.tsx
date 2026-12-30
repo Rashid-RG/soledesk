@@ -10,12 +10,12 @@ export function LicensePanel({ openBackups }: { openBackups: () => void }) {
   const [pending, setPending] = useState<{ grant: Grant; text: string }>();
   const [approval, setApproval] = useState<'request' | 'apply'>();
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<'request' | 'saved'>();
   const [reading, setReading] = useState(false);
 
   async function review(file: File) {
     setPending(undefined);
-    setNotice('');
+    setNotice(undefined);
     setError('');
     setReading(true);
     try {
@@ -35,11 +35,11 @@ export function LicensePanel({ openBackups }: { openBackups: () => void }) {
       link.download = 'SoleDesk-' + shop!.slice(0, 8) + '.solerequest';
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-      setNotice('Send only the .solerequest file to the publisher. Keep the recovery key private.');
+      setNotice('request');
     } else if (pending) {
       await licensing.apply(pending.text, pin);
       setPending(undefined);
-      setNotice('License saved on this counter. You can continue offline.');
+      setNotice('saved');
     }
   }
 
@@ -57,10 +57,22 @@ export function LicensePanel({ openBackups }: { openBackups: () => void }) {
         {status.message && <p role="status" className="text-amber-900 font-semibold">{status.message}</p>}
         {shop && <p className="text-xs break-all">Shop ID · {shop}<br />Counter · {status.deviceLabel}</p>}
         {status.replacement && <p>Keep the previous counter out of use. Ask the publisher to move your remaining term using the new request and your separate owner transfer file.</p>}
+        {!status.grant && (
+          <div className="rounded-lg bg-slate-50 p-4 space-y-2">
+            <h3 className="font-semibold">{status.replacement ? 'Move your subscription' : 'Activate this counter'}</h3>
+            <ol className="list-decimal pl-5 space-y-1">
+              <li>{backup.canReset && shop ? 'Owner recovery is ready. Keep your recovery key private.' :
+                'Create your owner recovery key, save a backup and return to License.'}</li>
+              <li>Download a request and send it to your publisher. Confirm the shop ID and counter shown here.</li>
+              <li>Choose the returned .solelicense file, review the dates and approve with your PIN.</li>
+              <li>Confirm the revision with your publisher. Save the separate owner transfer file off this device for future replacements.</li>
+            </ol>
+          </div>
+        )}
         {!backup.canReset || !shop ? <button className={primary} onClick={openBackups}>Set up owner recovery first</button> :
           <div className="border-t pt-4 space-y-3">
-            <p>For activation, renewal or cancellation, send the publisher a counter request. It contains IDs and public keys only. No payment is taken here.</p>
-            <button className={secondary} onClick={() => { setNotice(''); setApproval('request'); }}>Download counter request</button>
+            <p>{status.grant && 'For a renewal or change, send your publisher a fresh request. '}The request contains identifiers, public keys, a revision and a signature. No payment is taken here.</p>
+            <button className={secondary} onClick={() => { setNotice(undefined); setApproval('request'); }}>Download counter request</button>
             <label className="block font-medium">Select signed license
               <input type="file" accept=".solelicense" className={field} disabled={reading} onChange={event => {
                 const file = event.target.files?.[0];
@@ -75,7 +87,13 @@ export function LicensePanel({ openBackups }: { openBackups: () => void }) {
               <button className={primary} onClick={() => setApproval('apply')}>Apply license</button>
             </div>}
             {error && <p role="alert" className="text-red-700">{error}</p>}
-            {notice && <p role="status" className="text-teal-800">{notice}</p>}
+            {notice && <p role="status" className="text-teal-800">{notice === 'request'
+              ? 'Send only the .solerequest file to the publisher. Keep the recovery key private.'
+              : status.grant?.status === 'retired' ? 'Retirement saved. Use the replacement counter.'
+                : 'License saved on this counter. You can continue offline.'}</p>}
+            {notice === 'saved' && status.grant && status.grant.status !== 'retired' &&
+              <p>Confirm revision {status.grant.serial} with your publisher.
+                {status.grant.serial === status.grant.transferSerial && ' Store your new owner transfer file separately from this counter.'}</p>}
           </div>}
         <p className="text-xs text-slate-600">Renewal is manual. Active subscriptions have seven days of grace after the term. Cancellation ends access at the paid date. You can finish a shift and access records, backups and recovery after expiry.</p>
       </>}

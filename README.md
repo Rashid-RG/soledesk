@@ -219,11 +219,80 @@ npm ci
 python -m pip install playwright
 python -m playwright install chromium
 test_dir=$(mktemp -d)
-SOLEDESK_VERSION=0.5.1-test.2 npm run build
+SOLEDESK_VERSION=0.5.2-test.2 npm run build
 cp -R dist "$test_dir/new"
-SOLEDESK_VERSION=0.5.1-test.1 npm run build
+SOLEDESK_VERSION=0.5.2-test.1 npm run build
 python tests/updates.py dist "$test_dir/new"
 ```
+
+## Phase 5C • Publisher dashboard
+
+Run the dashboard only on the authorized publisher computer. It manages TEST
+subscriptions for single-counter shops and uses the same issuer vault as the
+Phase 5B commands. A shop receives only its licensed app and the relevant
+handover files. The dashboard, owner contact directory and signing key stay
+on the publisher computer.
+
+### Open the dashboard
+
+1. Use the TEST checkout and Node 24. On Windows, double-click
+   `SoleDesk-Admin.cmd`. Alternatively, use `npm run admin` and open the
+   private address shown in the terminal. Keep that window open. The local
+   server listens only on this computer. Never share the link or expose the
+   server on a network.
+2. If you used Phase 5B, use the same Windows account and vault location.
+   For a custom location set `SOLEDESK_ISSUER_HOME` before starting the
+   dashboard. Existing shops appear by ID. Use **Edit details** to give
+   them recognizable names and optionally add owner contact information.
+3. If setup appears unexpectedly, stop and locate the existing vault. For a
+   new TEST publisher choose **Set up new issuer** once. Keep the private
+   folder on an encrypted drive with restricted access. Back up the entire
+   folder after setup and every change. Contact details are stored there
+   in plain text alongside the existing issuer records.
+4. Prepare the licensed shop build as described in Phase 5B. Skip `init`
+   if you created the issuer in the dashboard. The standard evaluation
+   build cannot generate activation requests.
+5. Choose **End session** when done. The publisher service also stops after
+   30 minutes without an authenticated request. Use a locked, private OS
+   account. Anyone with the running session can issue licenses.
+
+### Onboard a customer
+
+- Ask the owner to register the shop on its counter, create an owner recovery
+  key, save a protected backup and use **Settings → License** to export a
+  request. Never collect a shop PIN or backup recovery key.
+- Choose **Add shop**, enter the shop name, choose a monthly or annual term
+  and select the request. Verify the owner separately and compare the shop ID
+  and counter shown on both screens. Payment confirmation is manual.
+- Review the term and choose **Issue license** once. Each review expires in
+  five minutes. If interrupted, refresh the directory and check the revision
+  before retrying. **Download license** resends the existing revision.
+- Deliver the license and the private owner transfer file through separate
+  channels. Remove temporary downloads after delivery. Retain the vault.
+  Ask the owner to install the license, confirm the revision and store the
+  transfer file off the counter. **Confirm installation** records the
+  owner's report and closes that transfer download. Complete this step
+  before issuing the next revision.
+
+### Manage subscriptions and device moves
+
+Search by name, contact, counter or ID. **Renewals due** includes shops
+within 14 days of term end, in grace or expired. The directory shows the
+publisher's latest issued terms. Offline installation requires confirmation
+from the owner. Use **Refresh** after changes in another session.
+
+Use **Manage** to renew, schedule cancellation, resume or replace a device.
+Obtain a fresh signed request for every change. For replacement, use the new
+counter's request after restoring the existing shop and obtain the current
+owner transfer file. Confirm that the old counter is out of service. Deliver
+the rotated transfer file privately and install **Old device retirement** on
+the previous counter when accessible. Disconnected devices cannot be retired
+remotely. Check **Subscription history** for signed revisions.
+
+Run `npm test` for the publisher service tests. The Chromium drill in
+`python tests/licensing.py` creates a temporary publisher and two shop
+profiles, transfers the actual files through the dashboard and verifies
+the offline app, renewals, recovery, retirement and handover.
 
 ## Phase 5B • Offline shop subscriptions
 
