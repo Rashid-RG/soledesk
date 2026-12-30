@@ -10,11 +10,11 @@ export const OfflineBanner: React.FC = () => {
     <div
       role="status"
       aria-live="polite"
-      className="no-print fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-[#B45309] px-3.5 py-2 text-xs font-semibold text-white shadow-lg"
+      className="no-print flex items-center justify-center gap-2 bg-slate-800 px-3 py-1 text-xs font-medium text-white shrink-0"
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
       <span>
-        Offline Mode — Saving locally
+        Offline · Saving on this counter
       </span>
     </div>
   );

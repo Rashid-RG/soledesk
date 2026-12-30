@@ -9,6 +9,7 @@ interface SizeMatrixModalProps {
   variants: ShoeVariant[];
   currencySymbol: string;
   initialScale: SizeScale;
+  initialVariant?: ShoeVariant;
   onClose: () => void;
   onSelectVariant: (variant: ShoeVariant) => void;
   titlePrefix?: string;
@@ -20,13 +21,14 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
   variants,
   currencySymbol,
   initialScale,
+  initialVariant,
   onClose,
   onSelectVariant,
   titlePrefix,
   allowOutOfStock = false,
 }) => {
   const isFootwear = (style.productType ?? 'FOOTWEAR') === 'FOOTWEAR';
-  const [selectedColor, setSelectedColor] = useState(style.colorways[0] ?? '');
+  const [selectedColor, setSelectedColor] = useState(initialVariant?.colorway ?? style.colorways[0] ?? '');
   const [scale, setScale] = useState<SizeScale>(initialScale);
 
   const styleVariants = useMemo(
@@ -40,6 +42,8 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
   const lookupLabel = (label: string, width: ShoeVariant['width']) =>
     styleVariants.find((v) => (v.sizeLabel || 'One Size') === label && v.width === width);
 
+  const price = styleVariants[0]?.priceOverrideCents ?? style.retailPriceCents;
+  const pricesVary = styleVariants.some(v => (v.priceOverrideCents ?? style.retailPriceCents) !== price);
   const totalInColor = styleVariants.reduce((sum, v) => sum + v.stockQty, 0);
 
   return (
@@ -49,9 +53,9 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
       aria-modal="true"
       aria-label={`${style.name} ${isFootwear ? 'size matrix' : 'variant matrix'}`}
     >
-      <div className="w-full max-w-3xl rounded-xl bg-white border border-[#E2E6EC] shadow-xl overflow-hidden">
+      <div className="w-full max-w-3xl rounded-xl bg-white border border-[#E2E6EC] shadow-xl max-h-[94dvh] overflow-y-auto">
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-[#E2E6EC]">
+        <div className="flex items-start justify-between gap-4 sticky top-0 z-10 bg-white px-4 py-3 border-b border-[#E2E6EC]">
           <div className="flex items-center gap-4 min-w-0">
             <div className="w-16 h-12 rounded-lg overflow-hidden bg-[#EEF1F5] shrink-0 flex items-center justify-center">
               {style.imageUrl ? (
@@ -82,7 +86,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                 <span>{style.group}</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-numeric text-[#111827] font-medium">
-                  {formatMoney(style.retailPriceCents, currencySymbol)}
+                  {pricesVary ? 'See prices below' : formatMoney(price, currencySymbol)}
                 </span>
               </p>
             </div>
@@ -98,15 +102,15 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
         </div>
 
         {/* Colorway & Size Scale Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-3 bg-[#F6F7F9] border-b border-[#E2E6EC]">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-[#F6F7F9] border-b border-[#E2E6EC]">
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-xs font-medium text-[#6B7280] mr-1">Colorway</span>
             {style.colorways.map((color) => (
               <button
-                key={color}
+                key={color} aria-pressed={selectedColor === color}
                 type="button"
                 onClick={() => setSelectedColor(color)}
-                className={`min-h-[36px] px-3 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[44px] px-3 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                   selectedColor === color
                     ? 'bg-[#111827] text-white border-[#111827]'
                     : 'bg-white text-[#4B5563] border-[#E2E6EC] hover:border-[#9CA3AF]'
@@ -121,10 +125,10 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
             <div className="flex items-center gap-1 p-1 bg-white border border-[#E2E6EC] rounded-lg">
               {(['EU', 'US_M', 'US_W', 'UK'] as SizeScale[]).map((s) => (
                 <button
-                  key={s}
+                  key={s} aria-pressed={scale === s}
                   type="button"
                   onClick={() => setScale(s)}
-                  className={`min-h-[32px] px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[44px] px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     scale === s
                       ? 'bg-[#0F766E] text-white'
                       : 'text-[#4B5563] hover:text-[#111827] hover:bg-[#F6F7F9]'
@@ -138,7 +142,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
         </div>
 
         {/* Matrix Grid */}
-        <div className="p-6 overflow-x-auto">
+        <div className="p-4">
           <div className="flex items-center justify-between mb-3 text-xs text-[#6B7280] gap-3 flex-wrap">
             <span>
               Tap a {isFootwear ? 'pair' : 'variant'} to select ·{' '}
@@ -155,9 +159,9 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
           </div>
 
           {isFootwear ? (
-            <div className="space-y-3 min-w-[540px]">
+            <div className="space-y-3 ">
               {style.widths.map((width) => (
-                <div key={width} className="grid grid-cols-[110px_1fr] items-center gap-3">
+                <div key={width} className="grid sm:grid-cols-[100px_1fr] items-center gap-2">
                   <div className="text-left">
                     <div className="text-sm font-semibold text-[#111827]">{width}</div>
                     <div className="text-xs text-[#6B7280] font-numeric">
@@ -166,7 +170,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                   </div>
                   <div
                     className="grid gap-2"
-                    style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(92px, 1fr))` }}
+                    style={{ gridTemplateColumns: `repeat(auto-fit, minmax(min(100%,88px), 1fr))` }}
                   >
                     {columns.map(col => {
                       const variant = styleVariants.find(v => v.width === width && col.matches(v));
@@ -187,8 +191,9 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                           type="button"
                           disabled={disabled}
                           onClick={() => onSelectVariant(variant)}
+                          title={variant.sku}
                           aria-label={`${style.name} ${selectedColor} ${col.label} ${col.guide} ${variant.stockQty} left · ${width}`}
-                          className={`min-h-[58px] flex flex-col items-center justify-center rounded-lg border transition-all active:scale-[0.97] ${
+                          className={`${initialVariant?.id === variant.id ? 'ring-2 ring-teal-600 ring-offset-1' : ''} min-h-[58px] flex flex-col items-center justify-center rounded-lg border transition-all active:scale-[0.97] ${
                             disabled
                               ? 'bg-[#F6F7F9] border-[#E2E6EC] text-[#9CA3AF] cursor-not-allowed'
                               : isLow
@@ -207,6 +212,9 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                           >
                             {isOut ? '0' : `${variant.stockQty} left`}
                           </span>
+                          {pricesVary && <span className="my-1 text-[11px] break-all">
+                            {formatMoney(variant.priceOverrideCents ?? style.retailPriceCents, currencySymbol)}
+                          </span>}
                         </button>
                       );
                     })}
@@ -217,7 +225,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
           ) : (
             <div className="space-y-3">
               {style.widths.map((finish) => (
-                <div key={finish} className="grid grid-cols-[120px_1fr] items-center gap-3">
+                <div key={finish} className="grid sm:grid-cols-[120px_1fr] items-center gap-3">
                   <div className="text-left">
                     <div className="text-sm font-semibold text-[#111827]">{finish}</div>
                     <div className="text-xs text-[#6B7280]">Finish / Material</div>
@@ -236,7 +244,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                           disabled={disabled}
                           onClick={() => onSelectVariant(variant)}
                           aria-label={`${style.name} ${selectedColor} ${lbl} ${finish}, ${variant.stockQty} in stock`}
-                          className={`min-h-[64px] min-w-[140px] px-4 flex flex-col items-center justify-center rounded-lg border transition-all active:scale-[0.97] ${
+                          className={`${initialVariant?.id === variant.id ? 'ring-2 ring-teal-600 ring-offset-1' : ''} min-h-[64px] min-w-0 break-all px-4 flex flex-col items-center justify-center rounded-lg border transition-all active:scale-[0.97] ${
                             disabled
                               ? 'bg-[#F6F7F9] border-[#E2E6EC] text-[#9CA3AF] cursor-not-allowed'
                               : isLow
@@ -255,6 +263,9 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                           >
                             {isOut ? 'Out of stock' : `${variant.stockQty} in stock`}
                           </span>
+                          {pricesVary && <span className="my-1 text-[11px] break-all">
+                            {formatMoney(variant.priceOverrideCents ?? style.retailPriceCents, currencySymbol)}
+                          </span>}
                         </button>
                       );
                     })}

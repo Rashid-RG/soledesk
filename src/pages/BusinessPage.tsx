@@ -6,7 +6,7 @@ import { accountantCsv, exportsList, type ExportName } from '../domain/businessC
 import { calendar, categories, entries, payFrom, signed, type Entry, type PostRequest } from '../domain/journal';
 import { formatMoney, parsePaymentCents } from '../domain/posMath';
 import { downloadCsv } from '../domain/csv';
-import type { BusinessPosting } from '../types/pos';
+import type { BusinessPosting, NavPage } from '../types/pos';
 
 const panel = 'bg-white border border-border-hairline rounded-xl p-5 space-y-4 min-w-0';
 const field = 'bg-white border border-gray-300 rounded-lg px-3 py-2.5 text-sm min-w-0 max-w-full';
@@ -122,8 +122,8 @@ function PostingForm({form,today,exit}:{form:Form;today:string;exit:(saved:boole
   </dialog>;
 }
 
-export default function BusinessPage() {
-  const {db,activeStore,activeOperator,pushToast} = usePOS();
+export default function BusinessPage({ navigate }: { navigate: (page: NavPage) => void }) {
+  const {db,activeStore,activeOperator,pushToast,activeShift,lowStockStyleCount} = usePOS();
   const [now,setNow] = useState(()=>new Date().toISOString());
   const today = calendar(db.settings.timezone)(now);
   const [period,setPeriod] = useState<Period>('Month');
@@ -186,9 +186,9 @@ export default function BusinessPage() {
       </select>
       <button className="text-teal-800 font-semibold text-sm" onClick={()=>{setAnchor('');setPeriod('Day');}}>Today</button>
     </div>
-    <div className="flex overflow-x-auto gap-5 border-b border-gray-200">
+    <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-gray-200">
       {tabs.map(t=><button key={t} onClick={()=>go(t)} aria-pressed={tab===t}
-        className={'whitespace-nowrap pb-3 font-semibold border-b-2 '+(tab===t?'text-teal-800 border-teal-700':'border-transparent text-gray-600')}>{t==='Customers'?'Customer balances':t==='Suppliers'?'Supplier balances':t}</button>)}
+        className={'whitespace-nowrap min-h-[44px] font-semibold border-b-2 '+(tab===t?'text-teal-800 border-teal-700':'border-transparent text-gray-600')}>{t==='Customers'?'Customer balances':t==='Suppliers'?'Supplier balances':t}</button>)}
     </div>
     {!r ? <p role="alert">{result instanceof Error ? result.message : 'Choose a valid period. The end date must follow or equal the start date.'}</p> :
       <>
@@ -206,6 +206,21 @@ export default function BusinessPage() {
                 {label==='Net profit' && <p className="text-xs mt-1 text-teal-100">Before SSCL and income tax</p>}
               </div>)}
           </div>
+          <section className="rounded-xl border border-slate-200 bg-white p-4">
+            <h2 className="font-semibold">Shop actions <span className="text-slate-500 font-normal">· Current balances and stock</span></h2>
+            <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-2 mt-3">
+              {([
+                [activeShift ? 'View shift' : 'Start a shift', activeStore.code, () => navigate(activeShift ? 'reports' : 'register')],
+                ['Review stock', lowStockStyleCount + ' low styles · ' + activeStore.code, () => navigate('inventory')],
+                ['Review customer credit', r.customers.filter(c=>c.balance>0).length + ' customers · all branches', () => go('Customers')],
+                ['Check suppliers', [...r.suppliers.values()].filter(s=>s.due>0 || s.review).length + ' due or unverified · selected scope', () => go('Suppliers')],
+              ] as const).map(([label,detail,action]) =>
+                <button key={label} onClick={action} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 p-3 text-left hover:bg-teal-50">
+                  <span><span className="block font-semibold text-teal-800">{label}</span><span className="text-xs text-slate-600">{detail}</span></span>
+                  <ArrowUpRight size={16} className="shrink-0 text-teal-700"/>
+                </button>)}
+            </div>
+          </section>
           <div className="grid lg:grid-cols-2 gap-4">
             <section className={panel}>
               <h2 className="text-lg font-bold">Profit and loss</h2>

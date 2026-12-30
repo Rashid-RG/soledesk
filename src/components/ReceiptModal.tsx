@@ -8,6 +8,7 @@ import {
   formatVariantBadge,
   formatWhatsAppReceipt,
   getTenderLabel,
+  normalizeWhatsAppPhone,
 } from '../domain/posMath';
 import { receiptLogo, receiptStatus, receiptTax, receiptTime } from '../domain/receipt';
 import { printDocument } from '../domain/print';
@@ -26,6 +27,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   onClose,
   onNewSale,
 }) => {
+  const [copyError, setCopyError] = useState(false);
   const [copied, setCopied] = useState(false);
   const [whatsappPhone, setWhatsappPhone] = useState(sale.customerPhone ?? '');
   const [paperMode, setPaperMode] = useState<'80mm' | '58mm' | 'a4'>(settings.receiptWidth || '80mm');
@@ -38,13 +40,18 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const isLkr = currency === 'LKR' || sym.trim().startsWith('Rs');
   const netExclVatCents = Math.max(0, sale.grandTotalCents - sale.taxCents);
 
+  const change = sale.tenders.reduce((sum, t) => sum + (t.changeCents ?? 0), 0);
+  const onAccount = sale.tenders.reduce((sum, t) => sum + (t.method === 'CREDIT' ? t.amountCents : 0), 0);
+  const units = sale.items.reduce((sum, item) => sum + item.qty, 0);
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(waText);
       setCopied(true);
+      setCopyError(false);
       setTimeout(() => setCopied(false), 2000);
     } catch {
       setCopied(false);
+      setCopyError(true);
     }
   };
 
@@ -55,21 +62,24 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   };
 
   const waHref = buildWhatsAppUrl(whatsappPhone, waText, settings.whatsappCountryCode || '94');
+  const phone = normalizeWhatsAppPhone(whatsappPhone, settings.whatsappCountryCode || '94');
+  const invalidPhone = !!whatsappPhone.trim() && (!/^[+() 0-9-]+$/.test(whatsappPhone.trim()) ||
+    !(phone.startsWith('94') ? /^94[0-9]{9}$/.test(phone) : /^[1-9][0-9]{8,14}$/.test(phone)));
   const taxLabel = info?.taxLabel || 'VAT';
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={`Receipt ${sale.receiptNo}`}
     >
-      <div className="w-full max-w-xl rounded-xl bg-white border border-[#E2E6EC] shadow-xl overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="w-full max-w-xl rounded-xl bg-white border border-[#E2E6EC] shadow-xl overflow-hidden flex flex-col max-h-[96dvh] receipt-sheet">
         {/* Header */}
-        <div className="no-print flex items-center justify-between px-6 py-4 border-b border-[#E2E6EC]">
+        <div className="no-print flex flex-wrap gap-1 items-center justify-between px-3 sm:px-5 py-2 border-b border-[#E2E6EC]">
           <div>
             <h2 className="text-base font-semibold text-[#111827]">
-              {isTaxInvoice ? 'Tax Invoice Ready' : 'Sale Completed'}
+              {!onNewSale ? 'Receipt copy' : isTaxInvoice ? 'Tax Invoice Ready' : 'Sale Completed'}
             </h2>
             <p className="text-xs text-[#6B7280] font-numeric">
               {sale.receiptNo}
@@ -80,10 +90,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             <div className="flex rounded-lg border border-[#E2E6EC] overflow-hidden text-[11px] font-medium">
               {(['80mm', '58mm', 'a4'] as const).map((m) => (
                 <button
-                  key={m}
+                  key={m} aria-pressed={paperMode === m}
                   type="button"
                   onClick={() => setPaperMode(m)}
-                  className={`px-2.5 py-1.5 uppercase transition-colors ${
+                  className={`px-2.5 min-h-[40px] uppercase transition-colors ${
                     paperMode === m ? 'bg-[#0F766E] text-white' : 'bg-white text-[#4B5563] hover:bg-[#F6F7F9]'
                   }`}
                 >
@@ -103,7 +113,13 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         </div>
 
         {/* Thermal / A4 Receipt Preview (also print target) */}
-        <div className="overflow-y-auto px-6 py-5 bg-[#F6F7F9]">
+        <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-teal-50 text-teal-950 px-4 py-2 text-sm">
+          <span>{units} {units === 1 ? 'item' : 'items'} · <strong>{formatMoney(sale.grandTotalCents, sym)}</strong></span>
+          {sale.status !== 'COMPLETED' ? <strong>{receiptStatus(sale)}</strong> :
+            <>{onAccount > 0 && <span>On account · {formatMoney(onAccount, sym)}</span>}
+              {change > 0 && <strong>{onNewSale ? 'Give change' : 'Change returned'} · {formatMoney(change, sym)}</strong>}</>}
+        </div>
+        <div className="overflow-y-auto px-2 py-3 sm:px-6 bg-[#F6F7F9]">
           <div
             ref={paper}
             className={`receipt-print-target print-only mx-auto bg-white border border-[#E2E6EC] rounded-lg p-5 font-numeric text-xs text-[#111827] ${
@@ -207,7 +223,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               {sale.items.map((item) => (
                 <div key={item.variantId} className="receipt-line space-y-0.5">
                   <div className="flex justify-between font-medium">
-                    <span className="truncate pr-2">{item.styleName}</span>
+                    <span className="break-words min-w-0 pr-2">{item.styleName}</span>
                     <span className="shrink-0">{formatMoney(item.lineTotalCents, sym)}</span>
                   </div>
                   <div className="text-[10px] text-[#6B7280] flex justify-between">
@@ -220,7 +236,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                         item.sizeLabel,
                         item.productType,
                       )}{' '}
-                      ×{item.qty}
+                      ×{item.qty} at {formatMoney(item.unitPriceCents, sym)}
                     </span>
                     {item.discountCents > 0 && <span>-{formatMoney(item.discountCents, sym)}</span>}
                   </div>
@@ -303,6 +319,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </div>
 
             <div className="receipt-end pt-3 text-center">
+              <p className="text-[10px] font-sans mb-1">Please keep this receipt for any exchange.</p>
               <BarcodeSvg value={sale.receiptNo} height={36} className="w-48 mx-auto" />
               <p className="text-[10px] text-[#6B7280] mt-2 font-sans">
                 {info?.footer ?? 'Legacy invoice · original shop settings unavailable'}
@@ -312,7 +329,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         </div>
 
         {/* Actions Footer */}
-        <div className="no-print px-6 py-4 border-t border-[#E2E6EC] bg-white space-y-3">
+        <div className="no-print px-3 py-3 sm:px-5 border-t border-[#E2E6EC] bg-white space-y-2">
           <div className="flex items-center gap-2">
             <label htmlFor="wa-phone-input" className="sr-only">
               WhatsApp phone number
@@ -322,43 +339,46 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               type="tel"
               value={whatsappPhone}
               onChange={(e) => setWhatsappPhone(e.target.value)}
-              placeholder="Sri Lanka mobile e.g. 077-312-7741"
-              className="flex-1 min-h-[40px] px-3 text-sm rounded-lg border border-[#E2E6EC] bg-white text-[#111827] placeholder:text-[#9CA3AF]"
+              placeholder="077 123 4567 or +94…"
+              aria-invalid={invalidPhone}
+              className="flex-1 min-w-0 min-h-[44px] px-3 text-sm rounded-lg border border-[#E2E6EC] bg-white text-[#111827] placeholder:text-[#9CA3AF]"
             />
             <a
-              href={waHref}
+              href={invalidPhone ? undefined : waHref} aria-disabled={invalidPhone}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[40px] px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#15803D] text-white text-xs font-medium hover:bg-[#166534] transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[44px] aria-disabled:opacity-50 px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#15803D] text-white text-xs font-medium hover:bg-[#166534] transition-colors whitespace-nowrap shrink-0"
             >
-              <MessageCircle className="w-4 h-4" />
+              <MessageCircle className="hidden sm:inline w-4 h-4" />
               WhatsApp
             </a>
           </div>
 
-          <div className="flex items-center justify-between gap-2">
+          {invalidPhone && <p role="alert" className="text-xs text-red-800">Check the phone number or clear it to choose a contact in WhatsApp.</p>}
+          {copyError && <p role="alert" className="text-xs text-red-800">Copy failed. Allow clipboard access or use Print.</p>}
+          <div className="flex items-center flex-wrap justify-between gap-2">
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={handlePrint}
-                className="min-h-[44px] px-4 inline-flex items-center gap-2 rounded-lg border border-[#E2E6EC] bg-white text-sm font-medium text-[#111827] hover:bg-[#F6F7F9] transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[44px] px-2 sm:px-4 inline-flex items-center gap-2 rounded-lg border border-[#E2E6EC] bg-white text-sm font-medium text-[#111827] hover:bg-[#F6F7F9] transition-colors whitespace-nowrap shrink-0"
               >
-                <Printer className="w-4 h-4" />
+                <Printer className="hidden sm:inline w-4 h-4" />
                 Print {paperMode.toUpperCase()}
               </button>
               <button
                 type="button"
                 onClick={handleCopy}
-                className="min-h-[44px] px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-sm font-medium text-[#4B5563] hover:bg-[#F6F7F9] transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[44px] px-2 sm:px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-sm font-medium text-[#4B5563] hover:bg-[#F6F7F9] transition-colors whitespace-nowrap shrink-0"
               >
-                {copied ? <Check className="w-4 h-4 text-[#15803D]" /> : <Copy className="w-4 h-4" />}
+                {copied ? <Check className="w-4 h-4 text-[#15803D]" /> : <Copy className="hidden sm:inline w-4 h-4" />}
                 {copied ? 'Copied' : 'Copy Text'}
               </button>
             </div>
             <button
               type="button"
               onClick={onNewSale ?? onClose}
-              className="min-h-[44px] px-5 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E] transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[44px] px-2 sm:px-5 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E] transition-colors whitespace-nowrap shrink-0"
             >
               {onNewSale ? 'New Sale' : 'Done'}
             </button>

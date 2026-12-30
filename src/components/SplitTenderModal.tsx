@@ -31,6 +31,7 @@ import { hasMerchant } from '../domain/lankaQr';
 import { LankaQrModal } from './LankaQrModal';
 
 interface SplitTenderModalProps {
+  reviewing?: boolean;
   grandTotalCents: number;
   settings: StoreSettings;
   storeCredits: StoreCreditNote[];
@@ -46,6 +47,7 @@ const QUICK_BILLS_DEFAULT = [50, 100, 500, 1000, 2000, 5000];
 export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
   grandTotalCents,
   settings,
+  reviewing = false,
   storeCredits,
   customer,
   activeStore,
@@ -65,6 +67,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
   const [showLankaQr, setShowLankaQr] = useState(false);
 
   const saving = React.useRef(false);
+  const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState('');
   const back = () => {
     if (!saving.current && (!tenders.length ||
@@ -72,14 +75,16 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
       onClose();
     }
   };
-  const confirm = async () => {
+  const confirm = async (lines: TenderEntry[]) => {
     if (saving.current) return;
     saving.current = true;
+    setBusy(true);
     setSaveError('');
     try {
-      await onConfirm(tenders);
+      await onConfirm(lines);
     } catch (err) {
       saving.current = false;
+      setBusy(false);
       setSaveError(err instanceof Error ? err.message : 'Could not save this sale.');
     }
   };
@@ -88,6 +93,19 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
     () => calculateTenderSummary(grandTotalCents, tenders),
     [grandTotalCents, tenders],
   );
+
+  const quickCash = !reviewing && !tenders.length && activeMethod === 'CASH' && grandTotalCents > 0 &&
+    Number.isSafeInteger(enteredCents) && enteredCents >= grandTotalCents;
+  const change = quickCash ? enteredCents - grandTotalCents : summary.totalCashChangeCents;
+  const finishCash = () => {
+    if (!quickCash || saving.current) return;
+    const lines = [buildCashTender(grandTotalCents, enteredCents, 'ten-' + crypto.randomUUID())];
+    // Keep the actual amount and change on screen if storage fails.
+    setTenders(lines);
+    setAmountInput('0.00');
+    setError('');
+    void confirm(lines);
+  };
 
   const usedCreditMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -108,7 +126,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
     setError('');
     const cents = overrideCents !== undefined ? overrideCents : enteredCents;
     if (!Number.isSafeInteger(cents) || cents <= 0) {
-      setError('Enter an amount greater than zero.');
+      setError('Enter a positive amount with up to two decimal places, for example 1,250.00.');
       return;
     }
     if (summary.balanceDueCents <= 0) {
@@ -214,25 +232,26 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Split payment checkout"
     >
-      <div className="w-full max-w-4xl rounded-xl bg-white border border-[#E2E6EC] shadow-xl overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="w-full max-w-4xl rounded-xl bg-white border border-[#E2E6EC] shadow-xl overflow-hidden flex flex-col max-h-[96dvh] payment-sheet">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[#E2E6EC]">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-[#E2E6EC]">
           <div>
-            <h2 className="text-lg font-semibold text-[#111827]">Payment & Split Tender</h2>
+            <h2 className="text-lg font-semibold text-[#111827]">Payment &amp; Split Tender</h2>
             <p className="text-xs text-[#6B7280] mt-0.5">
-              Record payments here. Confirm card and digital payments on the terminal first.
+              {reviewing ? 'Check the drawer or terminal. Record money already received once. Do not charge again.' :
+                'Confirm digital payments on the terminal before recording them.'}
             </p>
           </div>
           <button
             type="button"
             onClick={back}
             aria-label="Close payment modal"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#EEF1F5]"
+            className="min-h-[44px] min-w-[40px] flex items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#EEF1F5]"
           >
             <X className="w-5 h-5" />
           </button>
@@ -240,34 +259,34 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
 
         {/* Summary Strip */}
         <div className="grid grid-cols-3 divide-x divide-[#E2E6EC] bg-[#F6F7F9] border-b border-[#E2E6EC]">
-          <div className="px-6 py-3.5">
+          <div className="px-2 sm:px-5 py-2 min-w-0 break-words">
             <div className="text-xs text-[#6B7280]">Total Due</div>
-            <div className="text-xl font-bold font-numeric text-[#111827] mt-0.5">
+            <div className="text-sm sm:text-xl font-bold font-numeric text-[#111827] mt-0.5">
               {formatMoney(grandTotalCents, sym)}
             </div>
           </div>
-          <div className="px-6 py-3.5">
-            <div className="text-xs text-[#6B7280]">Remaining Balance</div>
+          <div className="px-2 sm:px-5 py-2 min-w-0 break-words">
+            <div className="text-xs text-[#6B7280]">{quickCash ? 'Cash received' : 'Remaining Balance'}</div>
             <div
-              className={`text-xl font-bold font-numeric mt-0.5 ${
+              className={`text-sm sm:text-xl font-bold font-numeric mt-0.5 ${
                 summary.balanceDueCents === 0 ? 'text-[#15803D]' : 'text-[#0F766E]'
               }`}
             >
-              {formatMoney(summary.balanceDueCents, sym)}
+              {formatMoney(quickCash ? enteredCents : summary.balanceDueCents, sym)}
             </div>
           </div>
-          <div className="px-6 py-3.5">
+          <div className="px-2 sm:px-5 py-2 min-w-0 break-words">
             <div className="text-xs text-[#6B7280]">Cash Change</div>
-            <div className="text-xl font-bold font-numeric text-[#111827] mt-0.5">
-              {formatMoney(summary.totalCashChangeCents, sym)}
+            <div className="text-sm sm:text-xl font-bold font-numeric text-[#111827] mt-0.5">
+              {formatMoney(change, sym)}
             </div>
           </div>
         </div>
 
-        <div className="p-6 overflow-y-auto grid grid-cols-1 md:grid-cols-[1.2fr_0.8fr] gap-6">
+        <div inert={busy} className="p-3 sm:p-4 overflow-y-auto grid grid-cols-1 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] gap-4">
           {/* Left: Method & Amount Entry */}
           <div className="space-y-4">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,102px),1fr))] gap-1.5">
               {[
                 { id: 'CASH' as TenderMethod, label: 'Cash', icon: Banknote },
                 { id: 'CARD' as TenderMethod, label: 'Card', icon: CreditCard },
@@ -282,13 +301,13 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
                 const active = activeMethod === m.id;
                 return (
                   <button
-                    key={m.id}
+                    key={m.id} aria-pressed={active}
                     type="button"
                     onClick={() => {
                       setActiveMethod(m.id);
                       setError('');
                     }}
-                    className={`min-h-[44px] px-2.5 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`min-h-[44px] px-2.5 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-medium transition-colors ${
                       active
                         ? 'bg-[#0F766E] text-white border-[#0F766E]'
                         : 'bg-white text-[#111827] border-[#E2E6EC] hover:bg-[#F6F7F9]'
@@ -303,10 +322,10 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
 
             <div>
               <label htmlFor="tender-amount-input" className="block text-xs font-medium text-[#4B5563] mb-1.5">
-                Tender Amount ({settings.currencyCode})
+                {activeMethod === 'CASH' ? 'Cash received' : 'Payment amount'} ({settings.currencyCode})
               </label>
               <input
-                id="tender-amount-input"
+                id="tender-amount-input" onFocus={e => e.target.select()}
                 type="text"
                 inputMode="decimal"
                 value={amountInput}
@@ -326,7 +345,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
                     type="button"
                     onClick={() => addTender(summary.balanceDueCents)}
                     disabled={summary.balanceDueCents <= 0}
-                    className="min-h-[40px] px-3 rounded-lg bg-[#EEF1F5] text-xs font-semibold font-numeric text-[#111827] hover:bg-[#E2E6EC] disabled:opacity-50"
+                    className="min-h-[44px] px-3 rounded-lg bg-[#EEF1F5] text-xs font-semibold font-numeric text-[#111827] hover:bg-[#E2E6EC] disabled:opacity-50"
                   >
                     Exact ({formatMoney(summary.balanceDueCents, sym)})
                   </button>
@@ -334,8 +353,8 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
                     <button
                       key={bill}
                       type="button"
-                      onClick={() => setAmountInput(bill.toFixed(2))}
-                      className="min-h-[40px] px-3 rounded-lg border border-[#E2E6EC] bg-white text-xs font-medium font-numeric text-[#111827] hover:bg-[#F6F7F9]"
+                      onClick={() => { setAmountInput(bill.toFixed(2)); setError(''); }}
+                      className="min-h-[44px] px-3 rounded-lg border border-[#E2E6EC] bg-white text-xs font-medium font-numeric text-[#111827] hover:bg-[#F6F7F9]"
                     >
                       {sym}
                       {bill.toLocaleString()}
@@ -466,16 +485,6 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
               </div>
             )}
 
-            {error && <p className="text-xs text-[#DC2626]">{error}</p>}
-
-            <button
-              type="button"
-              onClick={() => addTender()}
-              disabled={summary.balanceDueCents <= 0}
-              className="w-full min-h-[46px] rounded-lg bg-[#111827] text-white text-sm font-semibold hover:bg-[#1F2937] disabled:opacity-40 transition-colors"
-            >
-              Add Payment Line
-            </button>
           </div>
 
           {/* Right: Applied Tenders */}
@@ -485,7 +494,9 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
             </div>
             {tenders.length === 0 ? (
               <div className="flex-1 flex flex-col items-center justify-center text-center py-8 text-xs text-[#6B7280]">
-                No payments added yet. Choose a method and click Add Payment Line.
+                {quickCash ? 'Check the amount and change. Finish only when you have the cash.' :
+                  'Choose a payment method and add the amount received.'}
+                <p className="mt-2">For a split payment, add each amount separately.</p>
               </div>
             ) : (
               <div className="space-y-2 flex-1 overflow-y-auto">
@@ -525,26 +536,24 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
           </div>
         </div>
 
-        {saveError && (
-          <p role="alert" className="bg-red-50 px-6 py-3 text-sm font-medium text-red-800">{saveError}</p>
+        {(saveError || error) && (
+          <p role="alert" className="bg-red-50 px-4 py-2 text-sm font-medium text-red-800">{saveError || error}</p>
         )}
-        {/* Footer */}
-        <div className="flex items-center justify-between gap-3 px-6 py-4 border-t border-[#E2E6EC] bg-white">
-          <button
-            type="button"
-            onClick={back}
-            className="min-h-[46px] px-5 rounded-lg border border-[#E2E6EC] text-sm font-medium text-[#4B5563] hover:bg-[#F6F7F9]"
-          >
+        <div className="shrink-0 flex items-stretch flex-wrap gap-2 px-3 py-3 border-t border-[#E2E6EC] bg-white">
+          <button type="button" onClick={back} disabled={busy}
+            className="min-h-[46px] px-3 rounded-lg border text-sm font-medium text-slate-700 hover:bg-slate-50">
             Back to Basket
           </button>
-          <button
-            type="button"
-            disabled={!summary.isSettled || summary.overpaidCents > 0}
-            onClick={confirm}
-            className="min-h-[46px] px-6 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E] disabled:opacity-40 transition-colors whitespace-nowrap"
-          >
-            {saveError ? 'Retry Save' : 'Complete Sale'} · {formatMoney(grandTotalCents, sym)}
-          </button>
+          {summary.balanceDueCents > 0 && <button type="button" onClick={() => addTender()} disabled={busy}
+            className="min-h-[46px] flex-1 px-3 rounded-lg bg-slate-900 text-white text-sm font-semibold">
+            Add Payment Line
+          </button>}
+          {(quickCash || summary.isSettled) && <button type="button"
+            disabled={busy || summary.overpaidCents > 0}
+            onClick={() => quickCash ? finishCash() : void confirm(tenders)}
+            className="min-h-[46px] flex-auto px-3 rounded-lg bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 disabled:opacity-50">
+            {busy ? 'Saving…' : saveError ? 'Retry Save' : quickCash ? 'Cash received · Finish sale' : 'Complete Sale'} · {formatMoney(grandTotalCents, sym)}
+          </button>}
         </div>
       </div>
 

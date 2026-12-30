@@ -9,9 +9,9 @@ export const ToastStack: React.FC = () => {
   return (
     <div
       aria-live="polite"
-      className="no-print fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm"
+      className="no-print fixed top-2 left-1/2 -translate-x-1/2 z-[60] flex flex-col gap-2 w-[min(92vw,420px)] pointer-events-none"
     >
-      {toasts.map((t) => {
+      {toasts.slice(-1).map((t) => {
         const toneCls =
           t.tone === 'ok'
             ? 'bg-[#111827] text-white border-[#111827]'
@@ -30,7 +30,7 @@ export const ToastStack: React.FC = () => {
               type="button"
               onClick={() => dismissToast(t.id)}
               aria-label="Dismiss notification"
-              className="opacity-70 hover:opacity-100"
+              className="pointer-events-auto min-h-[32px] min-w-[32px] grid place-items-center opacity-80 hover:opacity-100"
             >
               <X className="w-3.5 h-3.5" />
             </button>

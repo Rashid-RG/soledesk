@@ -185,6 +185,12 @@ def run(pw, directory, url):
         }""", data)
         p.reload()
         login()
+        if '--counter' in sys.argv:
+            from counter_day import check
+            ctx.set_offline(True)
+            check(p, btn, visible, db)
+            assert not errors, errors
+            return
         btn('Reports')
         p.get_by_label('Opening float').fill('5000')
         btn('Open Shift')

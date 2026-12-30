@@ -445,6 +445,7 @@ test('a scanner sale interrupted before commit reopens for review without postin
   assert.deepEqual(interrupted.variants, before.variants);
   assert.equal(interrupted.heldSales.filter(h => h.checkout).length, 1);
   await click('Review payment');
+  assert.equal(screen.queryByText(/^Cash received · Finish sale/), null);
   await click('Add Payment Line');
   await click(/^Complete Sale/);
   await screen.findByText('New Sale');
@@ -453,6 +454,63 @@ test('a scanner sale interrupted before commit reopens for review without postin
   assert.equal(after.heldSales.some(h => h.checkout), false);
   assert.equal(after.variants.find(v => v.id === item.id).stockQty, item.stockQty - 1);
   reopen();
+  await waitFor(() => assert.equal(held, false));
+});
+
+test('cash shortcut keeps change on a failed write and a double retry posts just once', async t => {
+  const close = mount(container);
+  try {
+    await screen.findByText('Sign in to open register');
+    await enterPin('4851');
+    await screen.findByText('Attach customer by phone');
+    const before = await readLedger();
+    const item = before.variants.find(v => v.stockQty > 0);
+    let clock = 1000;
+    const scan = (code, pauseAt, delay) => {
+      [...code, 'Enter'].forEach((key, i) => {
+        clock += i === pauseAt ? delay : 5;
+        const event = new window.KeyboardEvent('keydown', { key });
+        Object.defineProperty(event, 'timeStamp', { value: clock });
+        fireEvent(window, event);
+      });
+    };
+    scan('x' + item.barcode, 1, 350);
+    await screen.findByText(/Scan interrupted/);
+    assert.equal(screen.queryByText('Subtotal (1 item)'), null);
+    scan(item.barcode, 3, 150);
+    await screen.findByText('Subtotal (1 item)');
+    await click(/^Charge /);
+    const amount = await screen.findByLabelText(/^Cash received/);
+    const due = Number(amount.value);
+    fill(amount, '1.00');
+    assert.equal(screen.queryByText(/^Cash received · Finish sale/), null);
+    fill(amount, (due + 50).toFixed(2));
+    const staged = await readLedger();
+    const put = IDBObjectStore.prototype.put;
+    const fault = t.mock.method(IDBObjectStore.prototype, 'put', function (...args) {
+      if (this.name === 'syncOutbox') throw new DOMException('Storage full', 'QuotaExceededError');
+      return put.apply(this, args);
+    });
+    const finish = screen.getByText(/^Cash received · Finish sale/);
+    fireEvent.click(finish);
+    fireEvent.click(finish);
+    await screen.findByText(/Sale not saved/);
+    assert.deepEqual(await readLedger(), staged);
+    fault.mock.restore();
+    const retry = screen.getByText(/^Retry Save/);
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    await screen.findByText('New Sale');
+    const after = await readLedger();
+    assert.equal(after.sales.length, before.sales.length + 1);
+    const sale = after.sales.find(row => !before.sales.some(old => old.id === row.id));
+    assert.equal(sale.tenders.length, 1);
+    assert.equal(sale.tenders[0].changeCents, 5000);
+    assert.equal(sale.tenders[0].receivedCents, sale.grandTotalCents + 5000);
+    assert.equal(after.variants.find(v => v.id === item.id).stockQty, item.stockQty - 1);
+    assert.equal(after.movements.filter(m => m.referenceId === sale.receiptNo).length, 1);
+    assert.equal(after.heldSales.some(h => h.checkout), false);
+  } finally { close(); }
   await waitFor(() => assert.equal(held, false));
 });
 

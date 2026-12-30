@@ -547,7 +547,10 @@ export function formatWhatsAppReceipt(sale: Sale, settings: StoreSettings): stri
     `${receiptTax(sale)}: ${formatMoney(sale.taxCents, sym)}`,
     `*Total: ${formatMoney(sale.grandTotalCents, sym)}*`,
     isTaxInvoice && isLkr ? amountInWordsLkr(sale.grandTotalCents) : null,
-    `Paid: ${tenders}`,
+    `Payment methods: ${tenders}`,
+    ...sale.tenders.filter(t => t.method === 'CASH' && t.receivedCents != null)
+      .map(t => `Cash received: ${formatMoney(t.receivedCents!, sym)} · Change: ${formatMoney(t.changeCents ?? 0, sym)}`),
+    'Please keep this receipt for any exchange.',
     sale.loyaltyPointsEarned > 0 ? `Points Earned: +${sale.loyaltyPointsEarned} pts` : null,
     ``,
     sale.status !== 'COMPLETED' ? receiptStatus(sale) : null,

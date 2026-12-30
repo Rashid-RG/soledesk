@@ -2,6 +2,34 @@
 
 SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for footwear and lifestyle retail counters (with Sri Lanka LKR, VAT/SSCL Tax Invoice, LankaQR, Koko/Mintpay, and WhatsApp receipt support).
 
+## Phase 7D · Cashier and customer experience
+
+**0.7.3-test.1 · TEST only.** The English register uses the current branch,
+shop currency and existing stock records. No stock conversion or import is required.
+
+1. Choose **Open shift** on the register and enter the actual starting cash.
+2. Press **F2** to search. Combine terms such as `runner grey EU 42 wide` or
+   `navy UK 6.5`. Sizes refer to the box label, not the approximate guide.
+   **In stock** limits results to available matches. Enter opens the size
+   picker for a single style. Check the highlighted pair before tapping it.
+   An exact, unambiguous SKU or barcode adds the pair directly.
+3. Use **View Basket** on smaller screens. **F8** holds a basket and **F9**
+   opens payment. For a single cash payment, enter the cash received, check
+   the change and select **Cash received · Finish sale** only after receiving it.
+   For split payments, add each confirmed payment line and complete the sale.
+4. If saving fails, keep the window open and retry the save. After an
+   interruption, check the drawer, terminal and invoices before recording
+   money already received. Never collect it again.
+5. Check change, print the receipt or open a WhatsApp draft. Verify the
+   customer and send it manually. **New Sale** returns to a clear search.
+
+The **Owner dashboard** links to shifts, stock, customer balances and suppliers.
+Check the branch shown on each action. Customer balances span branches.
+
+Run `npm test` for search, checkout and payment recovery checks. After
+`npm run build`, use `python tests/trading_day.py --counter` for the offline
+screen-size and cashier drill with the same dependencies as the trading-day test.
+
 ## Phase 7C · Owner dashboard and accounts
 
 **TEST only.** Sign in as the shop owner. Open **Owner dashboard** and choose
@@ -133,7 +161,7 @@ and Chromium to test the embedded offline counter with a disposable shop.
 
 ## Phase 6 · Windows commercial preparation
 
-**0.7.0-test.1 is for internal tests only.** See the [Windows setup guide and
+**Windows TEST builds are for internal tests only.** See the [Windows setup guide and
 release review](windows/README.md) for the per-user installer, offline startup,
 publisher configuration, example pricing and data-preserving removal.
 The CI evaluation artifact uses a disposable TEST signature and cannot issue or

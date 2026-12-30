@@ -133,3 +133,19 @@
   #sole-paper:not([data-format="a4_grid"]) .label-sheet-print:not(:last-child) { break-after: page; }
   @page { margin: 4mm; }
 }
+
+/* Keep checkout actions within reach when Windows scaling reduces the viewport. */
+@media screen and (max-height: 680px) {
+  .register-screen .basket-total { padding-block: 8px; }
+  .register-screen .basket-total > * { margin-block-end: 4px; }
+  .payment-sheet > div:first-child, .receipt-sheet > div:first-child { padding-block: 5px; }
+  .payment-sheet > div:last-child, .receipt-sheet > div:last-child { padding-block: 6px; }
+}
+@media screen and (max-height: 500px) {
+  .payment-sheet, .receipt-sheet { overflow-y: auto; }
+  .payment-sheet > div, .receipt-sheet > div { flex-shrink: 0; overflow: visible; }
+  .payment-sheet > div:last-child, .receipt-sheet > div:last-child { position: sticky; bottom: 0; }
+  .register-screen > aside { overflow-y: auto; }
+  .register-screen > aside > div { flex-shrink: 0; }
+  .register-screen > aside > .overflow-y-auto { flex-basis: auto; overflow: visible; }
+}

@@ -788,7 +788,6 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
 
       if (!saved) throw new Error('Sale not saved. Keep this window open. Retry saving without taking payment again.');
       clearCart();
-      pushToast(`Completed ${receiptNo}`, 'ok');
       return sale;
     },
     [
@@ -803,7 +802,6 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       isLocked,
       commitDb,
       clearCart,
-      pushToast,
     ],
   );
 
@@ -1488,7 +1486,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         adjustments: [],
         openedAt: now,
       };
-      const saved = await commitDb((prev) => ({
+      await commitDb((prev) => ({
         ...prev,
         shifts: [shift, ...prev.shifts],
         auditLogs: appendAudit(
@@ -1499,8 +1497,6 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           shift.id,
         ),
       }));
-      if (!saved) return;
-      pushToast(`Opened shift at ${activeStore.name}`, 'ok');
     },
     [activeShift, activeOperator, activeStore, isLocked, refreshLicense, commitDb, pushToast],
   );
@@ -1607,8 +1603,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     });
     if (!ok) throw new Error('Sign-in was not saved. Check storage and retry.');
     setIsLocked(false);
-    pushToast('Welcome, ' + op.name, 'ok');
-  }, [isLocked, commitDb, pushToast]);
+  }, [isLocked, commitDb]);
 
   const verifyManagerPin = useCallback(async (pin: string) => {
     const start = session.current;

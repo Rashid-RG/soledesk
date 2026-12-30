@@ -88,8 +88,10 @@ class AppErrorBoundary extends React.Component<
       return (
         <div className="min-h-screen flex items-center justify-center bg-[#F6F7F9] p-6">
           <div className="max-w-md w-full bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-3">
-            <h1 className="text-lg font-bold text-[#111827]">Something went wrong</h1>
-            <p className="text-xs text-[#6B7280] font-numeric">{this.state.message}</p>
+            <h1 className="text-lg font-bold text-[#111827]">SoleDesk could not show this screen</h1>
+            <p className="text-sm">If you were taking payment, check Invoices and your drawer or terminal after reloading. Never take the same payment twice.</p>
+            <p className="text-sm">Keep this shop profile and its data. If the issue continues, share the error below with support.</p>
+            <details className="text-xs break-words"><summary>Error details</summary>{this.state.message}</details>
             <button
               type="button"
               onClick={() => window.location.reload()}
@@ -145,7 +147,18 @@ const POSShell: React.FC = () => {
   const inPayment = db.heldSales.some(h => h.checkout);
   const owner = activeOperator.role === 'manager' && activeOperator.id === db.settings.ownerOperatorId;
 
+  React.useEffect(() => {
+    if (!mobileNavOpen) return;
+    const closeOnDesktop = () => { if (window.matchMedia('(min-width: 48rem)').matches) setMobileNavOpen(false); };
+    window.addEventListener('resize', closeOnDesktop);
+    return () => window.removeEventListener('resize', closeOnDesktop);
+  }, [mobileNavOpen]);
+  const content = React.useRef<HTMLElement>(null);
+  React.useEffect(() => {
+    if (content.current) content.current.scrollTop = 0;
+  }, [activePage]);
   const navigate = (page: NavPage) => {
+    if (inPayment) return;
     if (page === 'business' && !owner) return;
     if (page === 'settings' && !owner) {
       setMobileNavOpen(false);
@@ -164,7 +177,8 @@ const POSShell: React.FC = () => {
   };
 
   const handleBranchSelect = (nextBranchId: string) => {
-    if (nextBranchId === activeStore.id) return;
+    if (inPayment || nextBranchId === activeStore.id) return;
+    setMobileNavOpen(false);
     if (activeOperator.role === 'cashier' && activeOperator.assignedStoreId) {
       pushToast('Sign in as a manager to change branch.', 'warn');
       return;
@@ -181,15 +195,15 @@ const POSShell: React.FC = () => {
   };
 
   return (
-    <div className="h-screen w-full overflow-hidden flex bg-[#F6F7F9] text-[#111827]">
+    <div className="h-dvh w-full overflow-hidden flex bg-[#F6F7F9] text-[#111827]">
       {/* Desktop Left Navigation Rail */}
-      <aside inert={inPayment} className="no-print hidden md:flex w-[220px] shrink-0 flex-col bg-white border-r border-[#E2E6EC]">
+      <aside inert={inPayment} className="no-print hidden md:flex w-[178px] xl:w-[208px] shrink-0 flex-col bg-white border-r border-[#E2E6EC]">
         <div className="h-[60px] px-5 flex items-center gap-2.5 border-b border-[#E2E6EC]">
           {(activeStore.logoDataUrl || db.settings.companyLogoDataUrl) ? (
             <img
               src={activeStore.logoDataUrl || db.settings.companyLogoDataUrl}
               alt={db.settings.shopName || activeStore.name || 'Store logo'}
-              className="max-h-8 max-w-[160px] object-contain"
+              className="max-h-8 max-w-full object-contain"
             />
           ) : (
             <span className="text-lg font-bold font-display tracking-tight text-[#111827] truncate">
@@ -242,7 +256,7 @@ const POSShell: React.FC = () => {
                 id="rail-branch-select"
                 value={activeStore.id}
                 onChange={(e) => handleBranchSelect(e.target.value)}
-                className="w-full min-h-[34px] px-2 text-xs font-medium rounded-lg border border-[#E2E6EC] bg-[#F6F7F9] text-[#111827]"
+                className="w-full min-h-[40px] px-2 text-xs font-medium rounded-lg border border-[#E2E6EC] bg-[#F6F7F9] text-[#111827]"
               >
                 {db.settings.stores.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -265,12 +279,12 @@ const POSShell: React.FC = () => {
               onClick={() => lockCounter()}
               title="Lock counter (switch staff PIN)"
               aria-label="Lock counter"
-              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-[#E2E6EC] text-[#4B5563] hover:bg-[#F6F7F9] hover:text-[#111827] shrink-0"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg border border-[#E2E6EC] text-[#4B5563] hover:bg-[#F6F7F9] hover:text-[#111827] shrink-0"
             >
               <Lock className="w-3.5 h-3.5" />
             </button>
           </div>
-          <div className="px-2 text-[10px] text-[#9CA3AF]">RS Nextward</div>
+          <div className="px-2 text-[11px] text-slate-600">RS Nextward</div>
         </div>
       </aside>
 
@@ -301,6 +315,7 @@ const POSShell: React.FC = () => {
                     key={item.id}
                     type="button"
                     onClick={() => navigate(item.id)}
+                    aria-current={active ? 'page' : undefined}
                     className={`w-full min-h-[46px] px-3 flex items-center gap-3 rounded-lg text-sm font-medium ${
                       active
                         ? 'bg-[#ECFDF5] text-[#0F766E]'
@@ -314,6 +329,12 @@ const POSShell: React.FC = () => {
               })}
             </nav>
             <div className="p-3 border-t border-[#E2E6EC] space-y-2">
+              <label className="block font-medium text-xs">Active branch
+                <select className="block w-full rounded-lg border min-h-[44px] px-2 mt-1" value={activeStore.id}
+                  onChange={e => handleBranchSelect(e.target.value)}>
+                  {db.settings.stores.map(branch => <option key={branch.id} value={branch.id}>{branch.code} · {branch.name}</option>)}
+                </select>
+              </label>
               <PWAInstallButton />
               <button
                 type="button"
@@ -326,7 +347,7 @@ const POSShell: React.FC = () => {
                 <Lock className="w-3.5 h-3.5" />
                 Lock Counter ({activeOperator.name})
               </button>
-              <div className="px-2 text-[10px] text-[#9CA3AF]">RS Nextward</div>
+              <div className="px-2 text-[11px] text-slate-600">RS Nextward</div>
             </div>
           </aside>
         </div>
@@ -336,7 +357,7 @@ const POSShell: React.FC = () => {
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
         {/* Mobile Compact Header */}
         <header inert={inPayment} className="no-print md:hidden h-[56px] px-4 bg-white border-b border-[#E2E6EC] flex items-center justify-between gap-4 shrink-0">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
@@ -358,12 +379,12 @@ const POSShell: React.FC = () => {
             )}
           </div>
           <span className="text-xs font-medium text-[#4B5563] capitalize whitespace-nowrap">
-            {activePage}
+            {NAV_ITEMS.find(item => item.id === activePage)?.label}
           </span>
         </header>
 
         {(backup.status.error || (owner && (!backup.canReset || (!backup.status.pending && !backup.status.folder)))) && !inPayment && activePage !== 'settings' && (
-            <div role="status" className="no-print bg-amber-50 px-5 py-2 text-xs text-amber-900">
+            <div role="status" className="no-print bg-amber-50 px-4 py-1.5 text-xs text-amber-900">
               {backup.status.error ? 'Backup needs attention. Changes are saved on this counter.' :
                 !backup.canReset ? 'Set up your owner recovery key.' : 'Choose a folder for automatic backups.'}
               {owner && <button className="ml-2 font-semibold underline" onClick={() => {
@@ -375,7 +396,7 @@ const POSShell: React.FC = () => {
           )}
         {licensing.status.message && !inPayment && activePage !== 'settings' &&
           (owner || !licensing.status.allowShift) && (
-          <div role="status" className="no-print bg-amber-50 px-5 py-2 text-xs text-amber-950">
+          <div role="status" className="no-print bg-amber-50 px-4 py-1.5 text-xs text-amber-950">
             <span>{owner ? licensing.status.message : 'Ask the owner to check the subscription before the next shift.'}</span>
             {owner && <button className="ml-2 font-semibold underline" onClick={() => {
               setOpenLicense(true);
@@ -384,7 +405,8 @@ const POSShell: React.FC = () => {
             }}>Manage license</button>}
           </div>
         )}
-        <main className="flex-1 min-h-0 overflow-y-auto">
+        <OfflineBanner />
+        <main ref={content} inert={mobileNavOpen} className="flex-1 min-h-0 overflow-y-auto">
           <Suspense
             fallback={
               <div className="h-full min-h-[240px] flex items-center justify-center text-sm text-[#6B7280]">
@@ -392,7 +414,7 @@ const POSShell: React.FC = () => {
               </div>
             }
           >
-            {activePage === 'register' && <RegisterPage />}
+            {activePage === 'register' && <RegisterPage navigate={navigate} paused={mobileNavOpen || !!pendingGate} />}
             {activePage === 'sales' && <SalesHistoryPage />}
             {activePage === 'exchanges' && <ExchangesPage />}
             {activePage === 'inventory' && (
@@ -406,14 +428,13 @@ const POSShell: React.FC = () => {
             {activePage === 'labels' && <LabelsPage initialStyleId={labelStyleId} />}
             {activePage === 'customers' && <CustomersPage />}
             {activeOperator.role === 'manager' && activePage === 'suppliers' && <SuppliersPage />}
-            {owner && activePage === 'business' && <BusinessPage />}
+            {owner && activePage === 'business' && <BusinessPage navigate={navigate} />}
             {activePage === 'reports' && <ReportsPage />}
             {owner && activePage === 'settings' && <SettingsPage openBackups={openBackups} openLicense={openLicense} />}
           </Suspense>
         </main>
       </div>
 
-      <OfflineBanner />
       <ToastStack />
 
       {pendingGate && (

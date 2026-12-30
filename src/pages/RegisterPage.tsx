@@ -1,3 +1,4 @@
+import { findProducts, indexRegister } from '../domain/registerSearch';
 import { rateText } from '../domain/receipt';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -16,7 +17,7 @@ import {
 } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
-import type { DiscountSpec, Sale, ShoeCategory, ShoeStyle, SizeScale } from '../types/pos';
+import type { DiscountSpec, Sale, ShoeCategory, ShoeStyle, ShoeVariant, SizeScale, NavPage } from '../types/pos';
 import {
   calculateCartTotals,
   formatMoney,
@@ -76,7 +77,7 @@ function renderCardSilhouette(style: ShoeStyle) {
   );
 }
 
-export const RegisterPage: React.FC = () => {
+export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) => void; paused: boolean }) => {
   const {
     db,
     writing,
@@ -84,6 +85,7 @@ export const RegisterPage: React.FC = () => {
     activeOperator,
     activeStore,
     activeShift,
+    openShift,
     cart,
     cartDiscount,
     selectedCustomerId,
@@ -117,8 +119,15 @@ export const RegisterPage: React.FC = () => {
 
   const [category, setCategory] = useState<ShoeCategory | 'All'>('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [availableOnly, setAvailableOnly] = useState(false);
+  const [initialVariant, setInitialVariant] = useState<ShoeVariant>();
+  const [lastAdded, setLastAdded] = useState<{ id: string; text: string }>();
+  const [opening, setOpening] = useState(false);
+  const [float, setFloat] = useState('');
+  const [starting, setStarting] = useState(false);
   const [displayScale, setDisplayScale] = useState<SizeScale>(db.settings.primarySizeScale);
   const [matrixStyle, setMatrixStyle] = useState<ShoeStyle | null>(null);
+  const [reviewing, setReviewing] = useState(false);
   const [showTender, setShowTender] = useState(false);
   const [completedSale, setCompletedSale] = useState<Sale | null>(null);
   const [showHeldDrawer, setShowHeldDrawer] = useState(false);
@@ -140,78 +149,68 @@ export const RegisterPage: React.FC = () => {
     [db.customers, selectedCustomerId],
   );
 
-  // Stock rollup by style
-  const stockByStyle = useMemo(() => {
-    const map = new Map<string, { total: number; lowCount: number }>();
-    for (const v of db.variants) {
-      const entry = map.get(v.styleId) ?? { total: 0, lowCount: 0 };
-      entry.total += v.stockQty;
-      if (v.stockQty <= v.reorderPoint) entry.lowCount += 1;
-      map.set(v.styleId, entry);
-    }
-    return map;
-  }, [db.variants]);
-
-  const filteredStyles = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return db.styles.filter((s) => {
-      if (!s.active) return false;
-      if (category !== 'All' && s.category !== category) return false;
-      if (!q) return true;
-      const matchesStyle =
-        s.name.toLowerCase().includes(q) ||
-        s.brand.toLowerCase().includes(q) ||
-        s.styleCode.toLowerCase().includes(q) ||
-        s.colorways.some((c) => c.toLowerCase().includes(q));
-      if (matchesStyle) return true;
-      return db.variants.some(
-        (v) =>
-          v.styleId === s.id &&
-          (v.sku.toLowerCase().includes(q) || v.barcode.includes(q) ||
-            (v.sizeLabel ?? 'EU ' + v.euSize).toLowerCase().includes(q)),
-      );
-    });
-  }, [db.styles, db.variants, category, searchQuery]);
+  const index = useMemo(() => indexRegister(db.styles, db.variants), [db.styles, db.variants]);
+  const results = useMemo(() => findProducts(index, searchQuery, category, availableOnly),
+    [index, searchQuery, category, availableOnly]);
+  const resetFilters = () => { setSearchQuery(''); setCategory('All'); setAvailableOnly(false); };
+  const pick = (result: typeof results[number]) => {
+    setInitialVariant(result.filtered ? result.first : undefined);
+    setMatrixStyle(result.style);
+  };
+  const add = (item: ShoeVariant) => {
+    if (!addToCart(item)) return;
+    const style = index.catalog.get(item.styleId)?.style;
+    const badge = formatVariantBadge(item.euSize, item.width, displayScale, item.sizeLabel, style?.productType);
+    setLastAdded({ id: item.id, text: [style?.name, item.colorway, badge].join(' · ') });
+    setMatrixStyle(null);
+    setSearchQuery('');
+  };
+  const nextSale = () => {
+    setCompletedSale(null);
+    setMobileShowBasket(false);
+    setLastAdded(undefined);
+    resetFilters();
+  };
+  useEffect(() => { if (activeShift) { setOpening(false); setFloat(''); } }, [activeShift]);
+  useEffect(() => { if (!cart.length) setLastAdded(undefined); }, [cart.length]);
 
   const pending = db.heldSales.find(h => h.checkout);
-  const shortcutsEnabled = !writing && !isLocked && !pending && !matrixStyle && !showTender &&
+  const shortcutsEnabled = !paused && !writing && !opening && !isLocked && !pending && !matrixStyle && !showTender &&
     !completedSale && !pendingPinDiscount && !showCustomerPicker && !showDiscountForm && !showHeldDrawer;
   const charge = async () => {
-    if (await beginCheckout()) setShowTender(true);
+    if (!activeShift) {
+      setMobileShowBasket(false);
+      setOpening(true);
+      return;
+    }
+    if (await beginCheckout()) { setReviewing(false); setShowTender(true); }
   };
 
   const handleBarcodeMatch = (code: string) => {
-    const matches = db.variants.filter(
-      (v) => v.barcode === code || v.sku.toLowerCase() === code.toLowerCase(),
-    );
+    const matches = index.codes.get(code.trim().toLowerCase()) ?? [];
     if (matches.length > 1) {
       pushToast('More than one item uses this code. Check Inventory before selling.', 'warn');
       return;
     }
     const exact = matches[0];
     if (!exact) {
-      pushToast(`No item found for barcode "${code}"`, 'warn');
+      pushToast(`Code "${code}" was not found. Check the label or search by name and size.`, 'warn');
       return;
     }
-    const st = db.styles.find((s) => s.id === exact.styleId);
+    const st = index.catalog.get(exact.styleId)?.style;
     if (st && st.active === false) {
       pushToast(`${st.name} is archived and cannot be sold.`, 'warn');
       return;
     }
-    const ok = addToCart(exact);
-    if (ok) {
-      const badge = formatVariantBadge(
-        exact.euSize,
-        exact.width,
-        db.settings.primarySizeScale,
-        exact.sizeLabel,
-        st?.productType,
-      );
-      pushToast(`Added ${st?.name ?? exact.sku} (${badge})`, 'ok');
+    if (!st) {
+      pushToast('This label has no matching product. Check Inventory before selling.', 'warn');
+      return;
     }
+    add(exact);
   };
 
-  useBarcodeScanner(handleBarcodeMatch, shortcutsEnabled);
+  useBarcodeScanner(handleBarcodeMatch, shortcutsEnabled, () =>
+    pushToast('Scan interrupted. Nothing added. Press F2 and scan the whole label again.', 'warn'));
 
   useEffect(() => {
     if (!shortcutsEnabled) return;
@@ -219,6 +218,7 @@ export const RegisterPage: React.FC = () => {
       if (e.repeat || e.defaultPrevented) return;
       if (e.key === 'F2') {
         e.preventDefault();
+        setMobileShowBasket(false);
         searchRef.current?.select();
       } else if (e.key === 'F8' && cart.length) {
         e.preventDefault();
@@ -230,20 +230,19 @@ export const RegisterPage: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [shortcutsEnabled, cart.length, holdCurrentSale, beginCheckout]);
+  }, [shortcutsEnabled, cart.length, holdCurrentSale, beginCheckout, activeShift]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const q = searchQuery.trim();
     if (!q || !shortcutsEnabled) return;
-    const exact = db.variants.find(
-      (v) => v.barcode === q || v.sku.toLowerCase() === q.toLowerCase(),
-    );
-    if (exact) {
+    if (index.codes.has(q.toLowerCase())) {
       handleBarcodeMatch(q);
       setSearchQuery('');
-    } else if (filteredStyles.length === 1) {
-      setMatrixStyle(filteredStyles[0]);
+    } else if (results.length === 1) {
+      pick(results[0]);
+    } else if (!results.length) {
+      searchRef.current?.select();
     }
   };
 
@@ -305,17 +304,18 @@ export const RegisterPage: React.FC = () => {
     return <div role="alert" className="mx-auto mt-12 max-w-lg rounded-xl border bg-white p-6 space-y-4">
       <h1 className="text-xl font-bold">Check interrupted payment</h1>
       <p>{new Date(pending.createdAt).toLocaleString()} · {formatMoney(pending.checkout.totalCents, sym)}</p>
-      <p>This checkout has no completed invoice here. Check cash and terminal records first.
+      <p>This checkout has no completed invoice here. Check the cash drawer and terminal history first. If payment is uncertain, stop and ask the manager.
         Record any money already received without charging the customer again.</p>
       <ul>{pending.items.map(item => <li key={item.variantId}>{item.qty} × {item.styleName} · {item.sku}</li>)}</ul>
       <button className="bg-teal-700 text-white px-4 py-3 rounded-lg" onClick={() => {
+        setReviewing(true);
         resumeHeldSale(pending.id);
         setShowTender(true);
       }}>Review payment</button>
     </div>;
   }
   return (
-    <div className="h-full flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_390px] xl:grid-cols-[minmax(0,1fr)_420px] min-h-0 relative">
+    <div className="register-screen h-full flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_354px] xl:grid-cols-[minmax(0,1fr)_390px] min-h-0 relative">
       {/* Left: Footwear Catalog */}
       <section inert={showTender || !!completedSale}
         className={`flex-1 flex-col min-h-0 lg:border-r border-[#E2E6EC] bg-[#F6F7F9] ${
@@ -323,7 +323,38 @@ export const RegisterPage: React.FC = () => {
         }`}
       >
         {/* Toolbar */}
-        <div className="px-5 py-4 bg-white border-b border-[#E2E6EC] space-y-3">
+        <div className="px-3 sm:px-4 py-2 bg-white border-b border-[#E2E6EC] space-y-2">
+          <div className="flex items-center gap-2 min-h-[44px] text-xs">
+            <button className={'shrink-0 rounded-lg px-3 min-h-[44px] font-semibold ' +
+              (activeShift ? 'bg-teal-50 text-teal-900' : 'bg-amber-100 text-amber-950')}
+              onClick={() => activeShift ? navigate('reports') : setOpening(!opening)}>
+              {activeShift ? 'Shift open · ' + activeStore.code : 'Open shift'}
+            </button>
+            <span role="status" className="flex-1 min-w-0 line-clamp-2 text-slate-600">
+              {lastAdded && cart.some(item => item.variantId === lastAdded.id)
+                ? 'Added · ' + lastAdded.text : activeShift ? 'Ready to sell' : 'Open the drawer before taking payment'}
+            </span>
+            {!activeShift && <button className="font-semibold text-teal-800 min-h-[44px]" onClick={() => navigate('reports')}>Shift history</button>}
+          </div>
+          {opening && !activeShift && (
+            <form className="flex flex-wrap items-end gap-2 rounded-lg bg-amber-50 p-3 text-xs"
+              onSubmit={async e => {
+                e.preventDefault();
+                if (starting || writing) return;
+                setStarting(true);
+                try { await openShift(parsePaymentCents(float)); }
+                catch { pushToast('Check the shift in Reports before trying again.', 'error'); }
+                finally { setStarting(false); }
+              }}>
+              <label className="flex-1 min-w-[120px] font-medium">
+                Starting cash · {activeStore.code} ({db.settings.currencyCode})
+                <input required autoFocus inputMode="decimal" value={float} placeholder="0.00"
+                  onChange={e => setFloat(e.target.value)} className="mt-1 w-full rounded-lg border bg-white px-3 min-h-[44px]" />
+              </label>
+              <button disabled={starting || writing} className="bg-teal-700 text-white rounded-lg min-h-[44px] px-4 font-semibold">Start shift</button>
+              <button type="button" disabled={starting} onClick={() => setOpening(false)} className="px-2 min-h-[44px]">Cancel</button>
+            </form>
+          )}
           <div className="flex flex-wrap items-center gap-3">
             <form onSubmit={handleSearchSubmit} className="relative flex-1 min-w-[220px]">
               <Search className="w-4 h-4 text-[#6B7280] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -332,30 +363,16 @@ export const RegisterPage: React.FC = () => {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search style, SKU, colorway, or scan barcode (F2)…"
+                placeholder="Search style, colour, size or scan (F2)"
+                onKeyDown={e => { if (e.key === 'Escape') resetFilters(); }}
                 aria-label="Search footwear catalog or scan barcode"
                 className="w-full min-h-[44px] pl-10 pr-10 text-sm rounded-lg border border-[#E2E6EC] bg-[#F6F7F9] focus:bg-white text-[#111827] placeholder:text-[#6B7280]"
               />
-              <ScanBarcode className="w-4 h-4 text-[#6B7280] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              {searchQuery ? <button type="button" aria-label="Clear search" onClick={() => {
+                setSearchQuery(''); searchRef.current?.focus();
+              }} className="absolute right-0 inset-y-0 w-11 grid place-items-center"><X size={16}/></button> :
+                <ScanBarcode className="w-4 h-4 text-[#6B7280] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />}
             </form>
-
-            {/* Size Scale Toggle */}
-            <div className="flex items-center gap-1 p-1 bg-[#F6F7F9] border border-[#E2E6EC] rounded-lg shrink-0">
-              {(['EU', 'US_M', 'US_W', 'UK'] as SizeScale[]).map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => setDisplayScale(s)}
-                  className={`min-h-[34px] px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    displayScale === s
-                      ? 'bg-white text-[#111827] shadow-sm'
-                      : 'text-[#6B7280] hover:text-[#111827]'
-                  }`}
-                >
-                  {SCALE_LABELS[s]}
-                </button>
-              ))}
-            </div>
 
             {db.heldSales.length > 0 && (
               <button
@@ -369,53 +386,53 @@ export const RegisterPage: React.FC = () => {
             )}
           </div>
 
-          {/* Category Filter Bar */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            {categories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCategory(cat)}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  category === cat
-                    ? 'bg-[#111827] text-white'
-                    : 'bg-[#F6F7F9] text-[#4B5563] hover:bg-[#EEF1F5] hover:text-[#111827]'
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
+          {!!db.styles.length && <div className="flex items-center flex-wrap gap-2 text-xs">
+            <select aria-label="Product category" value={category} onChange={e => setCategory(e.target.value as typeof category)}
+              className="flex-1 min-w-0 max-w-[175px] border border-slate-200 rounded-lg px-2 min-h-[44px]">
+              {categories.map(cat => <option key={cat} value={cat}>{cat === 'All' ? 'All categories' : cat}</option>)}
+            </select>
+            <select aria-label="Size guide" value={displayScale} onChange={e => setDisplayScale(e.target.value as SizeScale)}
+              className="rounded-lg border border-slate-200 min-h-[44px] px-2">
+              {(['EU','UK','US_M','US_W'] as SizeScale[]).map(s => <option key={s} value={s}>{SCALE_LABELS[s]} guide</option>)}
+            </select>
+            <button aria-pressed={availableOnly} onClick={() => setAvailableOnly(!availableOnly)}
+              className={'rounded-lg px-3 font-semibold min-h-[44px] ' + (availableOnly ? 'bg-teal-700 text-white' : 'bg-slate-100')}>In stock</button>
+            <span className="ml-auto text-slate-600 hidden sm:block">{results.length} styles</span>
+          </div>}
         </div>
 
         {/* Product Grid */}
-        <div className="flex-1 overflow-y-auto p-5">
-          {filteredStyles.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center py-16">
+        <div className="flex-1 overflow-y-auto p-3 sm:p-4">
+          {results.length === 0 ? (
+            <div className="min-h-full flex flex-col items-center justify-center text-center py-5">
               <Footprints className="w-10 h-10 text-[#9CA3AF] mb-3" />
               <p className="text-sm font-medium text-[#111827]">{db.styles.length ? 'No matching products' : 'Your catalog is empty'}</p>
               <p className="text-xs text-[#6B7280] mt-1">
                 {db.styles.length ? 'Try another search term or scan a barcode.' :
                   'Open Inventory to add your first product and its stock.'}
               </p>
+              <button className="mt-4 px-4 min-h-[44px] bg-teal-700 text-white font-semibold rounded-lg"
+                onClick={() => db.styles.length ? resetFilters() : navigate('inventory')}>
+                {db.styles.length ? 'Clear filters' : 'Go to inventory'}
+              </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-              {filteredStyles.map((style) => {
-                const stats = stockByStyle.get(style.id) ?? { total: 0, lowCount: 0 };
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,190px),1fr))] gap-3">
+              {results.map(result => {
+                const { style, first, filtered } = result;
                 const isFootwear = (style.productType ?? 'FOOTWEAR') === 'FOOTWEAR';
                 return (
                   <button
                     key={style.id}
                     type="button"
-                    onClick={() => setMatrixStyle(style)}
+                    onClick={() => pick(result)}
                     className="group text-left bg-white rounded-xl border border-[#E2E6EC] hover:border-[#0F766E] transition-all overflow-hidden flex flex-col focus-visible:outline-[#0F766E]"
                   >
-                    <div className="relative aspect-[4/3] w-full bg-[#EEF1F5] overflow-hidden">
+                    <div className="relative aspect-[16/9] max-h-[142px] w-full bg-[#EEF1F5] overflow-hidden">
                       {style.imageUrl ? (
                         <img
                           src={style.imageUrl}
-                          alt={style.name}
+                          loading="lazy" alt={style.name}
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                         />
@@ -447,24 +464,25 @@ export const RegisterPage: React.FC = () => {
                       </div>
 
                       <div className="space-y-1.5">
-                        <div className="flex items-baseline justify-between gap-2">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
                           <span className="text-[15px] font-bold font-numeric text-[#111827]">
-                            {formatMoney(style.retailPriceCents, sym)}
+                            {result.pricesVary ? 'See prices' : formatMoney(result.price, sym)}
                           </span>
                           <span
                             className={`text-xs font-medium font-numeric shrink-0 ${
-                              stats.total === 0
+                              result.total === 0
                                 ? 'text-[#DC2626]'
-                                : stats.total <= 8
+                                : result.total <= 8
                                   ? 'text-[#B45309]'
                                   : 'text-[#15803D]'
                             }`}
                           >
-                            {stats.total} {isFootwear ? 'pairs' : 'in stock'}
+                            {result.total} {filtered ? 'matching' : isFootwear ? 'pairs' : 'in stock'}
                           </span>
                         </div>
                         <div className="pt-1.5 border-t border-[#F1F3F5] text-[11px] text-[#4B5563] font-numeric truncate">
-                          {isFootwear
+                          {filtered && first ? first.colorway + ' · ' + formatVariantBadge(first.euSize, first.width,
+                            displayScale, first.sizeLabel, style.productType) : isFootwear
                             ? sizeRange(style, displayScale) + ' · ' + style.widths.length + ' widths'
                             : `${(style.sizeLabels ?? ['One Size']).join(' / ')} · ${style.widths[0] ?? 'Standard'}`}
                         </div>
@@ -533,7 +551,7 @@ export const RegisterPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowCustomerPicker(true)}
-              className="flex-1 min-h-[42px] px-3 flex items-center gap-2 rounded-lg border border-dashed border-[#CBD5E1] text-xs font-medium text-[#4B5563] hover:border-[#0F766E] hover:text-[#0F766E] transition-colors"
+              className="flex-1 min-h-[44px] px-3 flex items-center gap-2 rounded-lg border border-dashed border-[#CBD5E1] text-xs font-medium text-[#4B5563] hover:border-[#0F766E] hover:text-[#0F766E] transition-colors"
             >
               <UserPlus className="w-4 h-4 shrink-0" />
               Attach customer by phone
@@ -548,7 +566,7 @@ export const RegisterPage: React.FC = () => {
                 setLoyaltyPointsToRedeem(0);
               }}
               aria-label="Detach customer"
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#EEF1F5]"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#EEF1F5]"
             >
               <X className="w-4 h-4" />
             </button>
@@ -569,7 +587,7 @@ export const RegisterPage: React.FC = () => {
               <div className="w-full max-w-[260px] space-y-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => searchRef.current?.focus()}
+                  onClick={() => { setMobileShowBasket(false); requestAnimationFrame(() => searchRef.current?.focus()); }}
                   className="w-full min-h-[38px] px-3 flex items-center justify-center gap-2 rounded-lg border border-[#E2E6EC] bg-[#F6F7F9] text-xs font-medium text-[#111827] hover:border-[#0F766E] hover:text-[#0F766E] transition-colors"
                 >
                   <ScanBarcode className="w-3.5 h-3.5" />
@@ -634,7 +652,7 @@ export const RegisterPage: React.FC = () => {
                           type="button"
                           onClick={() => updateCartQty(item.variantId, item.qty - 1)}
                           aria-label={`Decrease quantity for ${item.styleName}`}
-                          className="min-h-[36px] min-w-[36px] flex items-center justify-center text-[#4B5563] hover:text-[#111827]"
+                          className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#4B5563] hover:text-[#111827]"
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
@@ -645,7 +663,7 @@ export const RegisterPage: React.FC = () => {
                           type="button"
                           onClick={() => updateCartQty(item.variantId, item.qty + 1)}
                           aria-label={`Increase quantity for ${item.styleName}`}
-                          className="min-h-[36px] min-w-[36px] flex items-center justify-center text-[#4B5563] hover:text-[#111827]"
+                          className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#4B5563] hover:text-[#111827]"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
@@ -673,7 +691,7 @@ export const RegisterPage: React.FC = () => {
         </div>
 
         {/* Totals & Primary Charge Footer */}
-        <div className="border-t border-[#E2E6EC] bg-[#F6F7F9] p-5 space-y-3">
+        <div className="basket-total border-t border-[#E2E6EC] bg-[#F6F7F9] p-3 space-y-2">
           {/* Loyalty & Discount quick toggles */}
           {cart.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
@@ -794,7 +812,7 @@ export const RegisterPage: React.FC = () => {
               onClick={charge}
               className="min-h-[52px] px-5 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E] disabled:opacity-40 transition-colors active:scale-[0.99]"
             >
-              Charge {formatMoney(totals.grandTotalCents, sym)} (F9)
+              {activeShift || !cart.length ? 'Charge ' + formatMoney(totals.grandTotalCents, sym) + ' (F9)' : 'Open shift to charge'}
             </button>
           </div>
           {cartNote && (
@@ -816,16 +834,15 @@ export const RegisterPage: React.FC = () => {
           variants={db.variants}
           currencySymbol={sym}
           initialScale={displayScale}
+          initialVariant={initialVariant}
           onClose={() => setMatrixStyle(null)}
-          onSelectVariant={(variant) => {
-            addToCart(variant);
-            setMatrixStyle(null);
-          }}
+          onSelectVariant={add}
         />
       )}
 
       {showTender && (
         <SplitTenderModal
+          reviewing={reviewing}
           grandTotalCents={totals.grandTotalCents}
           settings={db.settings}
           storeCredits={db.storeCredits}
@@ -846,8 +863,8 @@ export const RegisterPage: React.FC = () => {
         <ReceiptModal
           sale={completedSale}
           settings={db.settings}
-          onClose={() => setCompletedSale(null)}
-          onNewSale={() => setCompletedSale(null)}
+          onClose={nextSale}
+          onNewSale={nextSale}
         />
       )}
 
@@ -865,7 +882,7 @@ export const RegisterPage: React.FC = () => {
                 type="button"
                 onClick={() => setShowCustomerPicker(false)}
                 aria-label="Close customer lookup"
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#EEF1F5]"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#EEF1F5]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -877,7 +894,7 @@ export const RegisterPage: React.FC = () => {
                 value={customerSearch}
                 onChange={(e) => setCustomerSearch(e.target.value)}
                 placeholder="Search by phone or name…"
-                className="w-full min-h-[42px] px-3 text-sm rounded-lg border border-[#E2E6EC] bg-[#F6F7F9]"
+                className="w-full min-h-[44px] px-3 text-sm rounded-lg border border-[#E2E6EC] bg-[#F6F7F9]"
               />
               <div className="max-h-72 overflow-y-auto divide-y divide-[#F1F3F5]">
                 {filteredCustomers.map((c) => (
@@ -922,7 +939,7 @@ export const RegisterPage: React.FC = () => {
                 type="button"
                 onClick={() => setShowHeldDrawer(false)}
                 aria-label="Close held baskets"
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#EEF1F5]"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#EEF1F5]"
               >
                 <X className="w-4 h-4" />
               </button>
