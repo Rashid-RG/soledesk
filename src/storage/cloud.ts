@@ -23,6 +23,18 @@ export function relayOrigin(input:string) {
   return u.origin;
 }
 
+export function transferTimeout(path:string,size=0) {
+  if (path==='push') return Math.min(330000,30000+Math.ceil(size/65536)*1000);
+  return path.startsWith('mail/') || path==='preview' ? 300000 : 15000;
+}
+// Cancel stuck transfers on link loss. A fresh cycle always checks server
+// state before sending again, even when an acknowledgment was interrupted.
+let connection=new AbortController();
+export function interruptTransfers() {
+  connection.abort();
+  connection=new AbortController();
+}
+export class Isolated extends Error {}
 export class Revoked extends Error {}
 class Unauthorized extends Error {}
 export class ClaimPending extends Error {}
@@ -32,11 +44,14 @@ async function request(origin:string,token:string,path:string,body?:Blob) {
   try {
     r=await fetch(relayOrigin(origin)+'/v1/'+path,{method:body?'POST':'GET',body,
       credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',
-      headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(20000)});
+      headers:{Authorization:'Bearer '+token},signal:AbortSignal.any([
+        connection.signal,AbortSignal.timeout(transferTimeout(path,body?.size)),
+      ])});
   } catch { throw Error('Relay unavailable. Local changes will retry automatically.'); }
   if (r.status===410 && r.headers.get('X-SoleDesk-Device')==='replaced') throw new Revoked('Cloud device access revoked.');
   if (r.status===401) throw new Unauthorized(path==='preview' || path==='claim' ?
     'Ticket expired or already used.' : 'Check relay authorization. Local changes retained.');
+  if (r.status===423) throw new Isolated('Server recovered. Pause trading and ask the owner to reconnect this register.');
   if (r.status===409) throw Error('Cloud revision changed. Recheck the registered device.');
   if (r.status===404 && path.startsWith('mail/')) throw Error('Waiting for the other register’s first upload.');
   check(r.ok,'Check relay permissions and storage ('+r.status+').');
@@ -48,7 +63,7 @@ function revision(r:Response) {
   check(raw!==null && String(value)===raw && Number.isSafeInteger(value) && value>=0,'Invalid relay revision.');
   return value;
 }
-async function bytes(r:Response) {
+async function bytes(r:Response,limit=sizeLimit) {
   const stream=r.body?.getReader();
   check(stream,'Missing cloud file.');
   const chunks:Uint8Array<ArrayBuffer>[]=[];
@@ -57,7 +72,7 @@ async function bytes(r:Response) {
     const {value,done}=await stream.read();
     if (done) break;
     size+=value.length;
-    if (size>sizeLimit) { await stream.cancel(); throw Error('Cloud file exceeds 64 MiB.'); }
+    if (size>limit) { await stream.cancel(); throw Error('Cloud response exceeds the size limit.'); }
     chunks.push(new Uint8Array(value));
   }
   return new Uint8Array(await new Blob(chunks).arrayBuffer());
@@ -229,7 +244,7 @@ export async function receiveCloud(links:Links,peer:Peer,review=false) {
   const seen=review?0:unchanged.get(peer) ?? peer.seen;
   const r=await request(c.origin,c.access,'mail/'+sender+'/'+seen);
   const rev=revision(r);
-  check(rev>=peer.seen,'Relay has an older copy. Check the source register.');
+  check(rev>=peer.seen && rev>=seen,'Relay has an older copy. Check the source register.');
   if (r.status===204) { check(rev===seen,'Check cloud delivery.'); return; }
   const packet=await decrypt<Packet>(peer.key,route(sender,idOf(c.access),rev),await bytes(r));
   check(packet.from===peer.branch && packet.version===1,'Wrong cloud sender.');
@@ -329,4 +344,63 @@ export async function syncCloud(writer:RegisterWriter,ready:()=>boolean) {
     check(state.revision===store.revision,'Check the latest uploaded backup.');
   }
   return {errors,state};
+}
+
+// A disaster restore never grants the old credential access. Stage a fresh
+// one-use claim on this same register while keeping all local documents.
+export async function reconnectCloud(store:StoredRegister,ticket:string):Promise<Links> {
+  const links=store.links, c=links?.cloud;
+  check(c && links && !c.pending && !c.retired && idOf(ticket)===await registerId(links.code),
+    'Use a reconnection ticket for this register.');
+  let isolated=false;
+  try { await cloudState(c); } catch(e) { if (!(e instanceof Isolated)) throw e; isolated=true; }
+  check(isolated,'Only a register isolated by a server restore can reconnect.');
+  const r=await request(c.origin,ticket,'reconnect');
+  check(revision(r)<=store.revision,'The restored server has newer data. Keep both copies for review.');
+  return {...links,cloud:{...c,pending:ticket,access:access(idOf(ticket))}};
+}
+
+export async function reportHealth(store:StoredRegister,paused:boolean) {
+  const links=store.links!,c=links.cloud!;
+  const report={local:store.revision,holds:links.peers.filter(p=>p.hold).length,paused};
+  await request(c.origin,c.access,'contact',new Blob([JSON.stringify(report)]));
+}
+
+interface Device {
+  id:string; revision:number; saved:string|null; active:number;
+  checked:string|null; local:number|null; holds:number|null; paused:number|null;
+}
+interface Health {
+  devices:Device[]; at:string; interval:number;
+  vault:{verified:string|null; failed:string|null};
+}
+const date=(value:unknown)=>typeof value==='string' && Number.isFinite(Date.parse(value));
+const count=(value:number|null)=>value!==null && Number.isSafeInteger(value) && value>=0;
+export async function readHealth(store:StoredRegister) {
+  const {links,snapshot:{settings}}=store;
+  const c=links?.cloud;
+  check(links && c && !c.pending && !c.retired && settings.network?.main===settings.activeStoreId &&
+    settings.ownerOperatorId && settings.ownerOperatorId===settings.activeOperatorId,'Use the main register owner account.');
+  const r=await request(c.origin,c.access,'health');
+  const h:Health=JSON.parse(text(await bytes(r,128*1024)));
+  check(date(h.at) && Array.isArray(h.devices) && h.vault && Number.isInteger(h.interval) && h.interval>=5 &&
+    h.interval<=1440 && [h.vault.verified,h.vault.failed].every(v=>v===null || date(v)) &&
+    h.devices.every(d=>count(d.revision) && (d.revision===0?d.saved===null:date(d.saved)) &&
+      (d.active===1 || d.active===0) && (d.checked===null || (date(d.checked) && count(d.local) &&
+      count(d.holds) && (d.paused===0 || d.paused===1)))),'Check the server health report.');
+  const expected=[{code:links.code,branch:settings.activeStoreId},...links.peers];
+  const rows=await Promise.all(expected.map(async p=>{
+    const id=await registerId(p.code);
+    const d=h.devices.find(d=>d.id===id);
+    const status=!d?'Unregistered':!d.active?'Activation required':!d.checked?'No check-in':
+      Date.parse(h.at)-Date.parse(d.checked)>120000?'Check-in overdue':
+      d.holds?'Delivery held':d.paused?'Sync paused':!d.revision?'Waiting for upload':
+      d.local!>d.revision?'Upload pending':d.local!==d.revision?'Review revisions':'Up to date';
+    return {branch:p.branch,status,checked:d?.checked,saved:d?.saved,revision:d?.revision,local:d?.local,holds:d?.holds};
+  }));
+  const {verified,failed}=h.vault;
+  const elapsed=Date.parse(h.at)-Date.parse(verified ?? '');
+  const backup=failed?'Backup failed':!verified?'No verified backup':elapsed<0?'Check server clock':
+    elapsed>(h.interval+5)*60000?'Backup overdue':'Backup verified';
+  return {rows,at:h.at,verified,backup};
 }

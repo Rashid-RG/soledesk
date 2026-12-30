@@ -1,3 +1,4 @@
+import { BranchHealth, localTime } from './BranchHealth';
 import { useState } from 'react';
 import { Cloud, ShieldCheck } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
@@ -41,9 +42,20 @@ export function CloudPanel() {
       <div className="flex gap-2 items-center text-sm font-semibold text-teal-900">
         <ShieldCheck className="size-4 shrink-0"/>
         {sync.pending?'Waiting for activation':status.revision?
-          'Cloud backup · Revision '+status.revision+' · '+new Date(status.saved).toLocaleString():'Waiting for verified upload'}
+          'Cloud backup · Revision '+status.revision+' · '+localTime(status.saved)+' (Sri Lanka)':'Waiting for verified upload'}
       </div>
       {status.revision<sync.localRevision && <p className="text-amber-800">Local changes waiting · Revision {sync.localRevision}</p>}
+      {!!sync.retryAt && <p>Automatic retry around {localTime(new Date(sync.retryAt).toISOString())} (Sri Lanka).</p>}
+      {sync.isolated && <fieldset disabled={busy} className="space-y-2 rounded-lg p-3 bg-amber-50 text-amber-950">
+        <h4 className="font-semibold">Reconnect after server recovery</h4>
+        <p>Stop trading. Confirm this is the original working register, keep a local backup and check the restored revisions with the owner. This keeps local records and uploads them to the recovered server.</p>
+        <label className="block">Reconnection ticket<input type="password" className={field} autoComplete="off"
+          value={ticket} onChange={e=>setTicket(e.target.value)}/></label>
+        {owner}
+        <button className={button} disabled={status.busy || !pin || !ticket.trim()} onClick={()=>void run(async()=>{
+          await sync.reconnect(pin,ticket); setTicket('');
+        })}>Keep local records and reconnect</button>
+      </fieldset>}
       <details><summary className="cursor-pointer font-semibold">Replace this register</summary>
         <p className="mt-2">Finish sales, close shifts and check the latest upload. Stop using this device. Give the relay administrator the register ID below to issue a replacement ticket. On the new device choose Recover your shop and Cloud backup. Keep the recovery key private.</p>
         <p className="font-mono break-all mt-2">{id}</p>
@@ -67,7 +79,7 @@ export function CloudPanel() {
           })}>{busy?'Verifying…':'Enable cloud sync'}</button>
         </fieldset>}
     </>}
-    {!!holds.length && <div className="rounded-lg bg-amber-50 text-amber-950 p-3 space-y-3">
+    {!!holds.length && !sync.isolated && <div className="rounded-lg bg-amber-50 text-amber-950 p-3 space-y-3">
       <h3 className="font-bold">Held deliveries · {holds.length}</h3>
       <p>Local records are unchanged. Compare the original documents at the sending branch. After a corrected upload, check the new totals and approve only a matching delivery. Enter your PIN for each step.</p>
       {owner}
@@ -85,6 +97,7 @@ export function CloudPanel() {
         })}>{preview?.branch===branch?'Approve verified delivery':'Review latest upload'}</button>
       </div>)}
     </div>}
+    <BranchHealth/>
     {error && <p role="alert" className="text-red-800">{error}</p>}
   </section>;
 }

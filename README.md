@@ -2,6 +2,17 @@
 
 SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for footwear and lifestyle retail counters (with Sri Lanka LKR, VAT/SSCL Tax Invoice, LankaQR, Koko/Mintpay, and WhatsApp receipt support).
 
+## Phase 7I · Private relay deployment and recovery
+
+**0.7.8-test.1 · TEST only.** Follow the [relay deployment and recovery guide](deploy/README.md) to prepare a private Node 24 host. Run `python scripts/package-relay.py` to create the standalone ZIP under build. It includes the server, HTTPS configuration example, service unit and file checksums. No host or credentials are provisioned automatically.
+
+- The main owner dashboard and Branches & Stores show check-ins, uploaded revisions, held deliveries and verified archive age in Sri Lanka time. Set SOLEDESK_MONITOR_ID to the main register ID. A check-in can happen with a locked screen or open basket. Always check delivery and archive status separately.
+- Transfers allow extra time on slow connections. Automatic retries back off on failures. Wake and reconnect prompt a new check. An interrupted response is reconciled using the saved revision before sending again.
+- The hosted relay takes verified encrypted snapshots hourly by default. Keep independent copies of archives and keys. A restore creates a separate, locked database with all old credentials disabled. Use **reconnect** only for intact registers after review and **replace** for a lost device. A server restore cannot recover a sale that was never uploaded if its register is also lost.
+- Phase 7H pairing, encrypted branch backups, conflict review and existing local data stay in place. The older loopback setup below is for development. Use **host** with the deployment guide for the HTTPS service.
+
+Run `npm test` and `python tests/deployment.py` locally with Node 24, Python 3 and OpenSSL. The latter tests the extracted package with private TLS, concurrent clients, interrupted uploads, restart and restoration. After building, run `python tests/cloud.py`, `python tests/branches.py`, `python tests/trading_day.py --browser-crash` and `python tests/trading_day.py` with the browser test dependencies. These simulations use disposable data. Physical TEST hardware, hosting, storage isolation and network performance still require an on-site trial.
+
 ## Phase 7H · Cloud delivery and branch recovery
 
 **0.7.7-test.1 · TEST only.** A shop can move its paired registers from the

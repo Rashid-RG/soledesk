@@ -1,0 +1,36 @@
+[Unit]
+Description=SoleDesk TEST shop relay
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/soledesk-test /srv/soledesk-archives
+AssertPathIsMountPoint=/srv/soledesk-archives
+StartLimitIntervalSec=120
+StartLimitBurst=4
+
+[Service]
+Type=simple
+User=soledesk-test
+Group=soledesk-test
+EnvironmentFile=/etc/soledesk-test/relay.env
+WorkingDirectory=/opt/soledesk-test
+ExecStart=/usr/bin/env node scripts/relay.mjs host
+UMask=0077
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=390
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/soledesk-test /srv/soledesk-archives
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

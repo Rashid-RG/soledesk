@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 from playwright.sync_api import sync_playwright
 from branches import click, wait, login, counter, data, deliver, setup, link, sync, sell
 from trading_day import Handler, inventory
@@ -71,10 +72,18 @@ def test(browser,url,relay,ticket):
         link(b,resp,'928514')
         deliver(b,a)
         sync(a)
-        activate(a,'492713',relay,ticket)
+        main,_=activate(a,'492713',relay,ticket)
         register,key=activate(b,'928514',relay,ticket)
         sync(a)
         sync(b)
+        click(a,'Refresh health')
+        a.get_by_text('Up to date',exact=True).nth(1).wait_for()
+        wait(a,'Server · Backup verified')
+        assert not b.get_by_role('region',name='Branch health').count()
+        a.set_viewport_size({'width':390,'height':850})
+        assert a.get_by_role('region',name='Branch health').evaluate('el=>el.scrollWidth<=el.clientWidth')
+        a.set_viewport_size({'width':1366,'height':840})
+        print('PASS main-only health, verified server archive and mobile layout')
         print('PASS cloud activation and first verified uploads for two paired registers')
         click(a,'Inventory')
         click(a,'New Transfer')
@@ -89,14 +98,33 @@ def test(browser,url,relay,ticket):
         click(b,re.compile('^Transfers'))
         click(b,'Receive')
         wait(b,'RECEIVED')
+        click(b,'Settings')
+        sync(b)
+        sync(a)
+        ticket('snapshot',None)
         b.context.set_offline(True)
         sell(b,seed['variants'][0]['barcode'])
         click(b,'Sync now')
         wait(b,'Sync now')
         b.get_by_text(re.compile('Relay unavailable')).first.wait_for()
         assert len(data(a)['sales'])==0
-        b.context.set_offline(False)
+        dropped=[]
+        def delay_and_drop(route):
+            if route.request.method!='POST':
+                return route.continue_()
+            time.sleep(0.5)
+            assert route.fetch().status==204
+            dropped.append(True)
+            route.abort()
+        b.route('**/v1/push',delay_and_drop)
+        with b.expect_event('requestfailed',predicate=lambda req:req.url.endswith('/v1/push')):
+            b.context.set_offline(False)
+        wait(b,'Sync now')
+        assert dropped==[True]
+        b.unroute('**/v1/push')
+        b.evaluate("document.dispatchEvent(new Event('resume'))")
         b.get_by_text(re.compile('Relay unavailable')).first.wait_for(state='hidden')
+        print('PASS delayed upload committed, response lost and simulated wake rechecked revision')
         wait(b,'Sync now')
         sync(a)
         sync(b)
@@ -104,6 +132,23 @@ def test(browser,url,relay,ticket):
         assert len(data(a)['sales'])==1
         assert data(a)['customers'][0]['loyaltyPoints']==490
         print('PASS cloud transfer, offline sale, automatic reconnect, stock and points delivered once')
+        ticket('recover',None)
+        for page,pin,rid in [(b,'928514',register),(a,'492713',main)]:
+            click(page,'Sync now')
+            wait(page,'Reconnect after server recovery')
+            page.get_by_label('Reconnection ticket').fill(ticket('reconnect',rid))
+            page.get_by_label('Owner PIN for cloud sync').fill(pin)
+            click(page,'Keep local records and reconnect')
+            page.get_by_text('Reconnect after server recovery').wait_for(state='hidden')
+            wait(page,'Sync now')
+        sync(b)
+        sync(a)
+        for page in [a,b]:
+            records=data(page)
+            assert len(records['sales'])==1
+            assert records['customers'][0]['loyaltyPoints']==490
+            assert sorted(records['variants'][0]['branchStock'].values())==[3,16]
+        print('PASS abrupt server stop, older archive restored separately, newer local sale preserved on both registers')
         replacement=ticket('replace',register)
         click(b,'Sync now')
         wait(b,'Device replaced')
@@ -183,7 +228,7 @@ def test(browser,url,relay,ticket):
         print('PASS held stock conflict, verified correction, owner approval and no duplicate sale')
     except Exception:
         for p in [a,b,new]:
-            print(p.locator('body').inner_text()[:900])
+            print(p.locator('body').inner_text()[:2100])
         print(errors)
         raise
 
@@ -199,23 +244,56 @@ if __name__=='__main__':
         env=dict(os.environ,SOLEDESK_RELAY_DB=str(Path(tmp)/'test.sqlite'),PORT='0',SOLEDESK_ORIGINS=url)
         cmd=['node','--disable-warning=ExperimentalWarning','scripts/relay.mjs']
 
-        def issue(action,register):
-            return subprocess.check_output([*cmd,action,register],env=env,text=True).strip()
+        env.update(SOLEDESK_BACKUP_DIR=tmp,SOLEDESK_BACKUP_KEY=str(Path(tmp)/'archive.key'))
+        def cli(*args):
+            return subprocess.check_output([*cmd,*args],env=env,text=True).strip()
 
-        with subprocess.Popen([*cmd,'serve'],env=env,stdout=subprocess.PIPE,text=True) as proc:
+        def launch():
+            global proc,relay
+            proc=subprocess.Popen([*cmd,'serve'],env=env,stdout=subprocess.PIPE,text=True)
             relay='http://'+proc.stdout.readline().strip().split()[-1]
-            app=None
-            try:
-                if embedded:
-                    app=subprocess.Popen([str(Path('build/smoke-Evaluation').resolve())],cwd=tmp,stdin=subprocess.PIPE,
-                                         stdout=subprocess.PIPE,text=True,env=dict(os.environ,SOLEDESK_TEST_RELAY=relay))
-                    assert app.stdout.readline().strip()==url+'/'
-                with sync_playwright() as pw:
-                    browser=pw.chromium.launch(executable_path=os.getenv('CHROMIUM'))
-                    test(browser,url,relay,issue)
-                    browser.close()
-            finally:
-                if app:
-                    app.communicate(chr(10),timeout=5)
-                    assert app.returncode==0
-                proc.terminate()
+            env['PORT']=relay.split(':')[-1]
+
+        def stop():
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            proc.stdout.close()
+
+        def issue(action,register):
+            global archive
+            if action=='register' and not env.get('SOLEDESK_MONITOR_ID'):
+                stop()
+                env['SOLEDESK_MONITOR_ID']=register
+                launch()
+            if action=='snapshot':
+                archive=cli('backup')
+                return
+            if action=='recover':
+                stop()
+                target=Path(tmp)/'recovered'
+                cli('restore',archive,str(target))
+                env['SOLEDESK_RELAY_DB']=str(target/'relay.sqlite')
+                cli('release','OLD-SERVER-ISOLATED')
+                launch()
+                return
+            return cli(action,register)
+
+        env.pop('SOLEDESK_MONITOR_ID',None)
+        cli('keygen')
+        launch()
+        app=None
+        try:
+            if embedded:
+                app=subprocess.Popen([str(Path('build/smoke-Evaluation').resolve())],cwd=tmp,stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE,text=True,env=dict(os.environ,SOLEDESK_TEST_RELAY=relay))
+                assert app.stdout.readline().strip()==url+'/'
+            with sync_playwright() as pw:
+                browser=pw.chromium.launch(executable_path=os.getenv('CHROMIUM'))
+                test(browser,url,relay,issue)
+                browser.close()
+        finally:
+            stop()
+            if app:
+                app.communicate(chr(10),timeout=5)
+                assert app.returncode==0

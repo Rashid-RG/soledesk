@@ -26,6 +26,7 @@ export class RegisterWriter {
     this.draft = stored.snapshot;
   }
 
+  get availableForSync() { return !this.revoked && !this.checking && !this.unavailable && !this.stale; }
   get current() { return this.stored; }
 
   private notifyCommitted() {
@@ -116,6 +117,7 @@ export class RegisterWriter {
     this.status('saving');
     try {
       await this.flush();
+      if (this.revoked) throw Error('This register has been replaced.');
       const next = change(this.stored.snapshot);
       this.stored = await commitSnapshot(this.stored, next, recovery);
       this.draft = next;

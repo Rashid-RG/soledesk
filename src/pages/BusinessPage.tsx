@@ -1,3 +1,4 @@
+import { BranchHealth } from '../components/BranchHealth';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Download, Plus, Undo2, X } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
@@ -207,6 +208,7 @@ export default function BusinessPage({ navigate }: { navigate: (page: NavPage) =
                 {label==='Net profit' && <p className="text-xs mt-1 text-teal-100">Before SSCL and income tax</p>}
               </div>)}
           </div>
+          <BranchHealth/>
           <section className="rounded-xl border border-slate-200 bg-white p-4">
             <h2 className="font-semibold">Shop actions <span className="text-slate-500 font-normal">· Current balances and stock</span></h2>
             <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-2 mt-3">

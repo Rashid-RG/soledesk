@@ -11,7 +11,7 @@ import {newIdentity, connectKey} from '../src/storage/branchSync.ts';
 import {loadLocalSnapshot, recordRevocation} from '../src/storage/idbStore.ts';
 import {RegisterWriter} from '../src/storage/registerWriter.ts';
 import {claim, cloudPreview, cloudState, prepareCloud, publishCloud, receiveCloud, recoverCloud,
-  registerId, relayOrigin, reviewConflict, Revoked, rotateCapsule, syncCloud} from '../src/storage/cloud.ts';
+  reportHealth, readHealth, transferTimeout, registerId, relayOrigin, reviewConflict, Revoked, rotateCapsule, syncCloud} from '../src/storage/cloud.ts';
 
 const fresh=await createShop('TEST','Owner','492715');
 const seed=createSeedDatabase();
@@ -26,12 +26,12 @@ const mockWriter=store=>({
 
 async function fixture(t) {
   const db=openRelay(':memory:');
-  const server=relayServer(db,['http://127.0.0.1:48761']);
+  const a=await newIdentity(), b=await newIdentity();
+  const server=relayServer(db,['http://127.0.0.1:48761'],{monitor:await registerId(a.code)});
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
   t.after(()=>{server.close();server.closeAllConnections();db.close();});
   const url='http://127.0.0.1:'+server.address().port;
-  const a=await newIdentity(), b=await newIdentity();
   const source=structuredClone(fresh), main=source.settings.activeStoreId;
   source.settings.stores.push({...mainBranch('Kandy','Owner'),id:'kdy',receiptPrefix:'KDY-',code:'KDY'});
   source.customers=[{...seed.customers[0],name:'Private customer',loyaltyPoints:480}];
@@ -200,4 +200,62 @@ test('replacement revokes old writer, protects rotated recovery keys and restore
   const locked=new RegisterWriter(await loadLocalSnapshot(),()=>{},()=>{});
   assert.equal(locked.revoked,true);
   await assert.rejects(locked.transact(x=>x),/replaced/);
+});
+
+test('main-only monitoring distinguishes paused, late, held and pending from confirmed uploads',async t=>{
+  const {a,b,url,db}=await fixture(t);
+  const headers={Authorization:'Bearer '+b.store.links.cloud.access};
+  assert.equal((await fetch(url+'/v1/health',{headers})).status,403);
+  assert.equal((await fetch(url+'/v1/contact',{headers,method:'POST',body:'{}'})).status,400);
+  await assert.rejects(readHealth(b.store),/main register/);
+  await publishCloud(b.store,0);
+  await reportHealth(b.store,true);
+  const report=()=>readHealth(a.store);
+  assert.equal((await report()).rows[1].status,'Sync paused');
+  await reportHealth(b.store,false);
+  assert.equal((await report()).rows[1].status,'Up to date');
+  await reportHealth({...b.store,revision:6},false);
+  assert.equal((await report()).rows[1].status,'Upload pending');
+  b.store.links.peers[0].hold={reason:'Private customer'};
+  await reportHealth(b.store,false);
+  const h=await report();
+  assert.equal(h.rows[1].status,'Delivery held');
+  assert.equal(h.backup,'No verified backup');
+  for (const secret of [a.id,b.id,b.store.links.cloud.access,'Private customer',b.key])
+    assert.equal(JSON.stringify(h).includes(secret),false);
+  db.exec("UPDATE contacts SET checked='2020-01-01T00:00:00Z'; UPDATE vault_status SET failed='2020-01-01T00:00:00Z'");
+  assert.equal((await report()).rows[1].status,'Check-in overdue');
+  assert.equal((await report()).backup,'Backup failed');
+  db.exec("UPDATE vault_status SET verified=failed,failed=NULL");
+  assert.equal((await report()).backup,'Backup overdue');
+  issueTicket(db,b.id,true);
+  assert.equal((await report()).rows[1].status,'Activation required');
+  await assert.rejects(reportHealth(b.store,false),Revoked);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM contacts').get().n,0);
+});
+
+test('slow link budget is bounded, dropped push acknowledgment is reconciled before retry',async t=>{
+  assert.equal(transferTimeout('push',65536*10),40000);
+  assert.equal(transferTimeout('push',128*1024*1024),330000);
+  assert.equal(transferTimeout('state'),15000);
+  const {a,b}=await fixture(t);
+  await publishCloud(b.store,0);
+  const w=mockWriter(a.store);
+  const fetchReal=globalThis.fetch;
+  let writes=0;
+  t.mock.method(globalThis,'fetch',async (...args)=>{
+    const response=await fetchReal(...args);
+    if(args[0].endsWith('/push')) {
+      writes++;
+      if(response.status===204 && writes===1) throw Error('Disconnected after commit');
+    }
+    return response;
+  });
+  await assert.rejects(syncCloud(w,ready),/Relay unavailable/);
+  const before=w.current;
+  const {state,errors}=await syncCloud(w,ready);
+  assert.deepEqual(errors,[]);
+  assert.equal(state.revision,before.revision);
+  assert.equal(writes,1);
+  assert.equal(w.current,before);
 });
