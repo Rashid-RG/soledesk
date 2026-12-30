@@ -2,6 +2,14 @@
 
 SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for footwear and lifestyle retail counters (with Sri Lanka LKR, VAT/SSCL Tax Invoice, LankaQR, Koko/Mintpay, and WhatsApp receipt support).
 
+## Phase 6 · Windows commercial preparation
+
+**0.6.0-test.1 is for internal tests only.** See the [Windows setup guide and
+release review](windows/README.md) for the per-user installer, offline startup,
+publisher configuration, example pricing and data-preserving removal.
+The CI evaluation artifact uses a disposable TEST signature and cannot issue or
+activate licenses. A licensed package requires the TEST publisher’s public key.
+
 ## Key Features
 
 - **Counter Checkout**: Fast search, USB HID keyboard-wedge barcode scanning, size/width matrix picker, held/parked sales, split tenders (`CASH`, `CARD`, `LankaQR`, `Koko`, `Mintpay`, `BANK_TRANSFER`, `CREDIT`, `STORE_CREDIT`), manager-gated discounts, and keyboard shortcuts (`F2` search, `F8` hold, `F9` charge).
@@ -198,8 +206,8 @@ Use `npm run build` to produce the complete `dist/` directory, including
 `release.json`. Publish one complete build at the root of a dedicated HTTPS
 origin. Keep `sw.js`, the HTML, release metadata and web manifest revalidatable.
 Only serve artifacts from a trusted publisher. File hashes check completeness
-and consistency with that origin. This flow does not include independent
-publisher signatures or a native Windows installer.
+and consistency with that origin. For Windows packaging and TEST signatures see the separate
+[installer guide](windows/README.md).
 
 Use a new, increasing `x.y.z-test.n` version for each published TEST build.
 Never republish different bytes under one version. The browser manages the
@@ -219,9 +227,9 @@ npm ci
 python -m pip install playwright
 python -m playwright install chromium
 test_dir=$(mktemp -d)
-SOLEDESK_VERSION=0.5.2-test.2 npm run build
+SOLEDESK_VERSION=0.6.0-test.2 npm run build
 cp -R dist "$test_dir/new"
-SOLEDESK_VERSION=0.5.2-test.1 npm run build
+SOLEDESK_VERSION=0.6.0-test.1 npm run build
 python tests/updates.py dist "$test_dir/new"
 ```
 

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { usePOS } from '../context/POSContext';
+import { money, rates } from '../domain/pricing';
 import { dateLabel, type Grant } from '../domain/license';
 import { ManagerPinModal } from './ManagerPinModal';
 import { field, primary, secondary } from './Recovery';
@@ -51,6 +52,15 @@ export function LicensePanel({ openBackups }: { openBackups: () => void }) {
     <p>{db.settings.shopName || db.settings.storeName} · One counter</p>
     {!licensing.managed ? <p>This evaluation build has no TEST issuer. Ask the publisher for the licensing-enabled build to activate a subscription.</p> :
       <>
+        <div className="rounded-lg border border-teal-100 bg-teal-50 p-4 space-y-2">
+          <h3 className="font-semibold text-teal-900">TEST prices · Examples only</h3>
+          <div className="flex flex-wrap gap-x-6 gap-y-1">
+            <span>Monthly <b>{money(rates.monthly)}</b></span>
+            <span>Annual <b>{money(rates.annual)}</b></span>
+          </div>
+          <p>Setup {money(rates.setup)} on first activation only. No fee for device replacement.
+            Confirm the price with your publisher before paying.</p>
+        </div>
         {status.grant && <p className="break-words">Plan · {status.grant.plan} · Revision {status.grant.serial}<br />
           Subscription · {status.grant.subscription}</p>}
         {status.until && <p>Term ends · {dateLabel(status.until)}</p>}

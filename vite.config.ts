@@ -22,8 +22,8 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'SoleDesk Footwear POS',
-          short_name: 'SoleDesk',
+          name: 'SoleDesk TEST · Footwear POS',
+          short_name: 'SoleDesk TEST',
           description: 'Offline-first footwear retail point-of-sale for Windows counters with size/width matrix inventory, exchanges, store credit, labels, and protected backups.',
           theme_color: '#0F766E',
           background_color: '#F6F7F9',

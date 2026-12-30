@@ -1,5 +1,7 @@
 import React, { useRef, useState } from 'react';
-import { Store } from 'lucide-react';
+import { issuer } from '../storage/licensing';
+import { DAY, TRIAL } from '../domain/license';
+import { appVersion } from '../updates/runtime';
 import { createShop } from '../data/shop';
 import { newPinError } from '../domain/pinCrypto';
 import { commitSnapshot, RegisterChangedError, type StoredRegister } from '../storage/idbStore';
@@ -36,10 +38,28 @@ export function ShopSetup({ onCreated, onRecover }: { onRecover: () => void; onC
   };
 
   return (
-    <main className="min-h-screen bg-slate-50 px-4 py-10 flex items-center justify-center text-slate-900">
-      <form onSubmit={submit} className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 sm:p-9 shadow-sm">
-        <div className="flex items-center gap-2 font-bold text-teal-700"><Store size={22} /> SoleDesk</div>
-        <h1 className="mt-5 text-2xl font-bold tracking-tight">Set up your shop</h1>
+    <main className="min-h-screen bg-slate-50 px-4 py-6 flex items-center justify-center text-slate-900">
+      <form onSubmit={submit} className="w-full max-w-4xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm md:grid md:grid-cols-[2fr_3fr]">
+        <div className="bg-teal-950 p-6 sm:p-9 text-white flex flex-col">
+          <div className="flex items-center gap-3 text-xl font-bold">
+            <img src="/icon.svg" alt="" className="h-11 w-11" /> SoleDesk
+            <span className="rounded bg-teal-800 px-2 py-1 text-xs text-teal-100">TEST</span>
+          </div>
+          <p className="mt-5 text-sm text-teal-100">{issuer ? TRIAL / DAY + '-day trial · One counter' : 'Evaluation only · No activation'}</p>
+          <ol className="hidden md:block my-8 space-y-5 text-sm text-teal-100">
+            <li><b className="block text-white">1. Create your shop</b>Use sample data only. Sign in with your owner PIN.</li>
+            <li><b className="block text-white">2. Protect your records</b>In Settings → Windows App &amp; Backups, save your recovery key and verify a backup.</li>
+            <li><b className="block text-white">3. {issuer ? 'Activate this counter' : 'Explore the register'}</b>
+              {issuer ? 'Send the request from Settings → License to your publisher. Keep your key private.' : 'Ask your publisher for a licensed TEST installer before activation.'}</li>
+          </ol>
+          <button type="button" disabled={saving} className="mt-4 md:mt-auto text-left font-semibold text-sm underline underline-offset-4" onClick={onRecover}>
+            Recover an existing shop
+          </button>
+          <p className="mt-2 text-xs text-teal-100">Replacing a counter? Restore a protected backup instead of creating another shop.</p>
+          <p className="mt-6 hidden md:block text-xs text-teal-200">RS Nextward · {appVersion}</p>
+        </div>
+        <div className="p-6 sm:p-9">
+        <h1 className="text-2xl font-bold tracking-tight">Set up your shop</h1>
         <p className="mt-2 text-sm text-slate-600">Start with one empty branch on this device. You can add staff, tax details and payment methods later in Settings.</p>
         <fieldset disabled={saving} className="mt-6 space-y-4 text-sm font-medium">
           <label className="block">Shop name
@@ -65,10 +85,8 @@ export function ShopSetup({ onCreated, onRecover }: { onRecover: () => void; onC
           <button type="submit" className="min-h-12 w-full rounded-lg bg-teal-700 text-white font-semibold hover:bg-teal-800 disabled:opacity-60">
             {saving ? 'Saving shop…' : 'Create shop'}
           </button>
-          <button type="button" className="w-full py-1 text-teal-800 font-semibold" onClick={onRecover}>
-            Recover an existing shop
-          </button>
         </fieldset>
+        </div>
       </form>
     </main>
   );

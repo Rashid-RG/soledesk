@@ -3,6 +3,7 @@ import { createPublicKey, generateKeyPairSync, randomBytes, randomUUID, timingSa
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
+import { quote } from '../src/domain/pricing.ts';
 import { GRACE, LICENSE, validId, verifyRequest, verifyGrant, signDocument } from '../src/domain/license.ts';
 
 export const root = resolve(process.env.SOLEDESK_ISSUER_HOME || join(homedir(), '.soledesk-test-issuer'));
@@ -122,6 +123,7 @@ export async function issue(input, customer) {
   const tmp = mkdtempSync(join(folder, '.pending-'));
   try {
     write(join(tmp, grantName), doc);
+    write(join(tmp, 'quote.json'), JSON.stringify(quote(input.action, grant.plan)));
     if (grant.serial === 1 && customer) write(join(tmp, 'customer.json'), JSON.stringify(customer));
     if (grant.serial === 1 || replacing) write(join(tmp, transferName), randomBytes(32).toString('base64url'));
     if (replacing) {

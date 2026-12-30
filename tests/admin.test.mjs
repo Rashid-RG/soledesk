@@ -65,6 +65,8 @@ test('publisher verifies action, payment, delivery, history and replacement on t
   const request = (d = old) => activationRequest(d, shop, key);
   const start = { operation:'activate', name:'Demo', owner:'Alex', contact:'555-1234', plan:'monthly', text:await request() };
   const preview = await api('review',start);
+  const {rates} = await api('list');
+  assert.equal(preview.quote.total, rates.setup + rates.monthly);
   const approve = { ticket:preview.ticket, verified:true, paid:true };
   await assert.rejects(api('issue',{ticket:preview.ticket}),/Verify/);
   await assert.rejects(api('issue',{...approve,paid:false}),/payment/);
@@ -97,6 +99,7 @@ test('publisher verifies action, payment, delivery, history and replacement on t
   await assert.rejects(api('review',{...renew,shop:crypto.randomUUID()}),/this shop/);
   await assert.rejects(api('review',{...renew,text:await request(next)}),/different counter/);
   const renewal = await api('review',renew);
+  assert.equal(renewal.quote.total, rates.annual);
   const duplicate = await api('review',renew);
   const renewed = await api('issue',{...approve,ticket:renewal.ticket});
   assert.ok(renewed.until >= grant.until + 365 * DAY);
@@ -120,6 +123,7 @@ test('publisher verifies action, payment, delivery, history and replacement on t
   const retired = await api('download',{shop,serial:5,file:'retired.solelicense'});
   assert.equal((await verifyGrant(retired.text,key,shop,old.publicKey)).status,'retired');
   const records = (await api('history',{shop,serial:5})).entries;
+  assert.deepEqual(records.map(r=>r.estimate.total),[0,0,0,rates.annual,rates.setup+rates.monthly]);
   assert.deepEqual(records.map(r=>r.action),['Device replaced','Resumed','Cancellation scheduled','Renewed','Activated']);
   writeFileSync(join(root,shop,'5','counter.solelicense'),'invalid');
   assert.deepEqual((await api('list')).errors,[shop]);
@@ -132,4 +136,17 @@ test('publisher expiry and grace follow the counter policy', () => {
   assert.equal(termStatus(g,g.until),'grace');
   assert.equal(termStatus(g,g.until + GRACE),'expired');
   assert.equal(termStatus({...g,status:'cancelled'},g.until),'expired');
+});
+
+test('TEST rates use whole LKR and charge setup only at activation', async () => {
+  const { rates, quote, validatePrices } = await import('../src/domain/pricing.ts');
+  for (const plan of ['monthly', 'annual']) {
+    assert.equal(quote('activate', plan).total, rates.setup + rates[plan]);
+    assert.equal(quote('renew', plan).total, rates[plan]);
+    for (const operation of ['cancel', 'resume', 'replace']) assert.equal(quote(operation, plan).total, 0);
+  }
+  for (const invalid of [{mode:'LIVE'}, {currency:'USD'}, {setup:-1}, {annual:0}, {monthly:1.5}]) {
+    assert.throws(() => validatePrices({...rates,...invalid}));
+  }
+  assert.throws(() => quote('renew','lifetime'));
 });

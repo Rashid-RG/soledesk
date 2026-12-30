@@ -68,6 +68,10 @@ class Publisher:
         if revision == 1:
             self.click('Back')
             self.click('Review request')
+        page.get_by_text('TEST prices · Examples only', exact=True).wait_for()
+        page.get_by_text('Estimated total', exact=True).wait_for()
+        if revision == 3:
+            page.get_by_text('LKR 0', exact=True).wait_for()
         self.check('verified')
         self.check('retired' if revision == 3 else 'paid')
         self.click('Issue license')

@@ -14,3 +14,10 @@ coverage/
 *.soletransfer
 *.solerequest
 *.solelicense
+*.pfx
+*.p12
+*.key
+*.pem
+*.exe
+*.syso
+__pycache__/

@@ -7,6 +7,8 @@ history.replaceState(null, '', '/');
 if (token) sessionStorage.setItem('access', token);
 const inactivity = () => setTimeout(() => end('Session timed out. Reopen the publisher dashboard.'), 30 * 60000);
 let expiry = inactivity();
+const money = value => 'LKR ' + value.toLocaleString('en-US');
+let rates;
 let shops = [], filter = 'all', selected, pending, busy = false;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -90,6 +92,7 @@ function draw() {
 async function refresh() {
   const data = await api('list');
   shops = data.shops;
+  rates = data.rates;
   $('#setup').hidden = !data.setup;
   $('#directory').hidden = !!data.setup;
   $('#add').disabled = !!data.setup;
@@ -120,6 +123,7 @@ async function detail(id, message = '') {
   const target = $('#history ol');
   const {entries} = await api('history', reference());
   target.innerHTML = entries.map(e => `<li>${escape(e.action)} · ${escape(e.plan)} · Revision ${e.serial}
+    ${e.estimate ? row('TEST estimate', money(e.estimate.total)) : ''}
     <p>${format(e.issued,true)} — term ends ${format(e.until)}</p></li>`).join('');
 }
 const labels = {activate:'Add shop', renew:'Renew plan', cancel:'Schedule cancellation', resume:'Resume subscription', replace:'Replace device'};
@@ -142,8 +146,9 @@ function wizard(operation) {
     ${selected ? '<h3>' + escape(nameOf(selected)) + '</h3>' : ''}
     <p>${guidance[operation]} Never request the owner PIN or backup key.</p>
     ${selected ? '' : fields()}
-    ${paid ? `<label>Subscription plan<select name="plan"><option value="monthly">Monthly</option>
-       <option value="annual" ${selected?.plan === 'annual' ? 'selected' : ''}>Annual</option></select></label>` : ''}
+    ${paid ? `<label>Subscription plan<select name="plan"><option value="monthly">Monthly · ${money(rates.monthly)}</option>
+       <option value="annual" ${selected?.plan === 'annual' ? 'selected' : ''}>Annual · ${money(rates.annual)}</option></select></label>
+       <small>TEST examples only. ${selected ? 'No setup fee on renewal.' : 'One-time setup · ' + money(rates.setup)}</small>` : ''}
     <label>${operation === 'replace' ? 'New counter' : 'Counter'} request<input type="file" name="request" accept=".solerequest" required></label>
     ${operation === 'replace' ? '<label>Current owner transfer file<input type="file" name="transfer" accept=".soletransfer" required></label>' : ''}
     ${submit('Review request', selected ? 'detail' : 'close')}</form>`);
@@ -161,6 +166,9 @@ async function review(form, data) {
       ${operation === 'replace' ? row('Old counter',selected.counter) : ''}${row('Counter',preview.counter)}
       ${row('Plan',title(preview.plan))}${selected ? row('Current term ends',format(selected.until,true)) : ''}
       ${row('Expected end',format(preview.until,true))}${row('Result',preview.status)}</div>
+    <div class="box"><b>TEST prices · Examples only</b>
+      ${paid ? row('Subscription',money(preview.quote.term)) + row('Setup',money(preview.quote.setup)) : ''}
+      ${row('Estimated total',money(preview.quote.total))}</div>
     ${agree('verified','I verified the owner, shop ID and counter.')}
     ${paid ? agree('paid','I confirmed payment separately. SoleDesk will not collect money.') : ''}
     ${operation === 'replace' ? agree('retired','The old counter is out of service. The current transfer file will stop working.') : ''}

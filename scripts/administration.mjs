@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, renameSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { current, check, guardRoot, initialize, issue, prepare, publisher, root, termStatus } from './issuer.mjs';
+import { quote, rates } from '../src/domain/pricing.ts';
 import { DAY, validId, verifyGrant } from '../src/domain/license.ts';
 
 const read = path => readFileSync(path, 'utf8');
@@ -52,7 +53,7 @@ async function list() {
       shops.push({ ...summary(g), ...profile(id), confirmed: existsSync(confirmed(g)) });
     } catch { errors.push(id); }
   }
-  return { shops: shops.sort((a, b) => a.until - b.until), errors };
+  return { rates, shops: shops.sort((a, b) => a.until - b.until), errors };
 }
 
 async function latest(data) {
@@ -71,7 +72,9 @@ async function history(g) {
     check(grant.serial === serial && grant.subscription === g.subscription, 'Check the issuer history.');
     const action = !prior ? 'Activated' : grant.device !== prior.device ? 'Device replaced' :
       grant.until !== prior.until ? 'Renewed' : grant.status === 'cancelled' ? 'Cancellation scheduled' : 'Resumed';
-    entries.push({ action, serial, issued: grant.issued, plan: grant.plan, until: grant.until });
+    const file = join(root, g.shop, String(serial), 'quote.json');
+    const estimate = existsSync(file) ? JSON.parse(read(file)) : undefined;
+    entries.push({ action, estimate, serial, issued: grant.issued, plan: grant.plan, until: grant.until });
     prior = grant;
   }
   return { entries: entries.reverse() };
@@ -115,7 +118,7 @@ export function administration() {
       for (const [id, item] of pending) if (item.expires < Date.now()) pending.delete(id);
       check(pending.size < 100, 'Close unused reviews and restart the dashboard.');
       pending.set(ticket, { input, details, paid, expires: Date.now() + 300000 });
-      return { ticket, ...summary(grant) };
+      return { ticket, ...summary(grant), quote: quote(operation, grant.plan) };
     }
     if (action === 'issue') {
       const item = pending.get(data.ticket);

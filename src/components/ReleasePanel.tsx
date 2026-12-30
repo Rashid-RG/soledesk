@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { usePOS } from '../context/POSContext';
-import { usePWAInstall } from '../hooks/usePWAInstall';
+import { desktopCounter, usePWAInstall } from '../hooks/usePWAInstall';
 import { compareRelease, latest, verifyCache, type Release } from '../updates/releases';
 import { appVersion, workingRelease } from '../updates/runtime';
 import { ManagerPinModal } from './ManagerPinModal';
@@ -60,7 +60,7 @@ export function ReleasePanel() {
       <p className="font-medium mt-1">SoleDesk {appVersion}</p>
       <p role="status" className={ready ? 'text-teal-800' : 'text-slate-600'}>{status}</p>
     </div>
-    {isInstalled ? <p>Installed on this device</p> : <>
+    {desktopCounter ? <p>Use your SoleDesk TEST shortcut every time. After installing a newer package, check for updates below to switch versions.</p> : isInstalled ? <p>Installed on this device</p> : <>
       <p>Use the same browser profile and shop address each time. Keep site data when removing a shortcut.</p>
       {isInstallable ? <button className={primary} disabled={!ready || busy} onClick={install}>Install SoleDesk</button> :
         <p>In Edge or Chrome, use the install icon in the address bar or the browser’s Apps menu.</p>}

@@ -1,0 +1,7 @@
+{
+  "mode": "TEST",
+  "currency": "LKR",
+  "setup": 5000,
+  "monthly": 2500,
+  "annual": 25000
+}
