@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Printer, Trash2 } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
+import { printDocument } from '../domain/print';
 import { BarcodeSvg } from '../components/BarcodeSvg';
 import { formatMoney, formatVariantBadge } from '../domain/posMath';
 import { formatMultiScaleSize } from '../domain/sizes';
@@ -10,7 +11,8 @@ interface LabelsPageProps {
 }
 
 export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
-  const { db, updateSettings } = usePOS();
+  const { db, activeOperator, updateSettings } = usePOS();
+  const sheet = React.useRef<HTMLDivElement>(null);
   const sym = db.settings.currencySymbol;
   const [styleId, setStyleId] = useState(initialStyleId ?? db.styles[0]?.id ?? '');
   const [preset, setPreset] = useState<'50x30' | '60x40' | 'a4_grid'>(db.settings.labelPreset);
@@ -28,15 +30,6 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
     () => (activeStyle ? db.variants.filter((v) => v.styleId === activeStyle.id) : []),
     [db.variants, activeStyle],
   );
-
-  // Pre-seed a clean initial preview batch so label studio looks alive immediately
-  useEffect(() => {
-    if (queue.length === 0 && styleVariants.length > 0) {
-      setQueue(
-        styleVariants.slice(0, 4).map((v) => ({ variantId: v.id, copies: 1 })),
-      );
-    }
-  }, [styleVariants, queue.length]);
 
   const addVariantToQueue = (variantId: string) => {
     setQueue((prev) => {
@@ -66,8 +59,10 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
   }, [queue]);
 
   const handlePrint = () => {
-    updateSettings({ labelPreset: preset });
-    window.print();
+    if (activeOperator.id === db.settings.ownerOperatorId && preset !== db.settings.labelPreset) {
+      updateSettings({ labelPreset: preset });
+    }
+    if (sheet.current) printDocument(sheet.current, preset);
   };
 
   return (
@@ -221,7 +216,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
                           value={q.copies}
                           aria-label={`Copies for ${v.sku}`}
                           onChange={(e) => {
-                            const next = Math.max(1, Number.parseInt(e.target.value, 10) || 1);
+                            const next = Math.min(50, Math.max(1, Number.parseInt(e.target.value, 10) || 1));
                             setQueue((prev) =>
                               prev.map((x) => (x.variantId === q.variantId ? { ...x, copies: next } : x)),
                             );
@@ -260,6 +255,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
             </div>
           ) : (
             <div
+              ref={sheet}
               className={`grid gap-3 ${
                 preset === 'a4_grid'
                   ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3'

@@ -112,6 +112,26 @@ test('pending edits save before a transaction, sync acknowledgements follow it, 
   assert.equal(states.at(-1), 'ready');
 });
 
+test('wake pauses writes while storage is unavailable, retries and rejects a changed register', async t => {
+  const start = await existingRegister();
+  const states: WriteState[] = [];
+  const writer = new RegisterWriter(start, () => {}, state => states.push(state));
+  await writer.probeAfterGap();
+  assert.deepEqual(states, []);
+  const fault = t.mock.method(IDBDatabase.prototype, 'transaction', () => { throw new Error('sleep'); });
+  await writer.resume();
+  assert.deepEqual(states, ['checking', 'unavailable']);
+  await assert.rejects(writer.transact(db => db), /reconnect/);
+  fault.mock.restore();
+  await writer.resume();
+  assert.equal(states.at(-1), 'ready');
+  const next = await commitSnapshot(start, { ...start.snapshot });
+  await writer.probeAfterGap();
+  assert.equal(states.at(-1), 'stale');
+  await assert.rejects(writer.transact(db => db), RegisterChangedError);
+  assert.equal((await existingRegister()).revision, next.revision);
+});
+
 test('missing metadata cannot silently reseed a populated database or reopen the old blob', async () => {
   const db = await openDB('soledesk-pos-db');
   const rows = await db.getAll('sales');
@@ -126,15 +146,17 @@ test('checkout rejects overselling, duplicate lines, invalid payments and excess
   const item = db.variants.find(v => v.stockQty > 0)!;
   const line = { variantId: item.id, styleId: item.styleId, qty: 1, unitPriceCents: 100 } as CartItem;
   const cash: TenderEntry = { id: 't', method: 'CASH', amountCents: 100 };
-  const check = (payments: TenderEntry[], cart = [line]) => validateCheckout(db, cart, payments, 100, null, 0, 0);
+  const check = (payments: TenderEntry[], cart = [line]) => validateCheckout(db, cart, payments, 100, db.storeCredits[0].customerId, 0, 0);
   check([cash]);
   assert.throws(() => check([cash], [line, line]), /stock/);
   assert.throws(() => check([cash], [{ ...line, qty: item.stockQty + 1 }]), /stock/);
   assert.throws(() => check([{ ...cash, amountCents: 99 }]), /exactly/);
   assert.throws(() => check([{ ...cash, amountCents: 101 }]), /exactly/);
   assert.throws(() => check([{ ...cash, receivedCents: 150, changeCents: 10 }]), /change/);
-  assert.throws(() => check([{ ...cash, method: 'CREDIT' }]), /credit limit/);
+  assert.throws(() => validateCheckout(db, [line], [{ ...cash, method: 'CREDIT' }], 100, null, 0, 0), /credit limit/);
+  assert.throws(() => check([{ ...cash, method: 'UNKNOWN' } as unknown as TenderEntry]), /payment method/);
   const credit: TenderEntry = { ...cash, method: 'STORE_CREDIT', creditNoteId: db.storeCredits[0].id, amountCents: 50 };
+  assert.throws(() => validateCheckout(db, [line], [credit], 50, null, 0, 0), /named on this credit/);
   db.storeCredits[0].remainingCents = 75;
   assert.throws(() => check([credit, { ...credit, id: 't2' }]), /Insufficient/);
 });

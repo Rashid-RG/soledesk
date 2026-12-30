@@ -1,54 +1,47 @@
 import { useEffect, useRef } from 'react';
 
-/**
- * Listens for rapid USB HID keyboard-wedge barcode scanner bursts ending in Enter.
- * Ignores regular human typing inside form inputs so cashiers can search/type freely.
+/** A keyboard-wedge scanner behaves like rapid typing followed by Enter.
+ * A focused search field uses its normal form submission instead of this listener.
  */
 export function useBarcodeScanner(onScan: (barcode: string) => void, enabled = true) {
-  const bufferRef = useRef('');
-  const lastTimeRef = useRef(0);
   const onScanRef = useRef(onScan);
   onScanRef.current = onScan;
 
   useEffect(() => {
     if (!enabled) return;
-
+    let buffer = '';
+    let last = 0;
+    const reset = () => { buffer = ''; last = 0; };
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      const tag = target?.tagName?.toLowerCase();
-      const isEditable =
-        tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable;
-
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-
+      if (e.defaultPrevented || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey ||
+          target?.isContentEditable || target?.closest?.('input, textarea, select, [role="textbox"]')) {
+        reset();
+        return;
+      }
       const now = performance.now();
-      const delta = now - lastTimeRef.current;
-
+      const gap = now - last;
       if (e.key === 'Enter') {
-        const code = bufferRef.current.trim();
-        bufferRef.current = '';
-        if (code.length >= 6 && delta < 120) {
+        const code = buffer.trim();
+        reset();
+        if (code.length >= 6 && gap < 120) {
           e.preventDefault();
           onScanRef.current(code);
         }
-        return;
-      }
-
-      if (e.key.length === 1) {
-        if (isEditable && delta > 45) {
-          bufferRef.current = '';
-          return;
-        }
-        if (delta > 65) {
-          bufferRef.current = e.key;
-        } else {
-          bufferRef.current += e.key;
-        }
-        lastTimeRef.current = now;
-      }
+      } else if (e.key.length === 1) {
+        buffer = gap > 65 ? e.key : buffer + e.key;
+        last = now;
+      } else if (e.key !== 'Shift') reset();
     };
-
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('blur', reset);
+    document.addEventListener('visibilitychange', reset);
+    document.addEventListener('freeze', reset);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('blur', reset);
+      document.removeEventListener('visibilitychange', reset);
+      document.removeEventListener('freeze', reset);
+    };
   }, [enabled]);
 }

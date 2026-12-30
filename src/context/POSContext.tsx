@@ -34,7 +34,8 @@ import {
   calculateCartTotals,
   calculateLoyaltyPointsEarned,
   computeEffectiveSsclCents,
-  computeExpectedShiftCash,
+  expectedDrawer,
+  refundForUnit,
   formatMoney,
   generateCreditCode,
   generateReceiptNumber,
@@ -102,6 +103,8 @@ interface POSContextValue {
   deleteHeldSale: (heldId: string) => void;
 
   // Transactions
+  beginCheckout: () => Promise<boolean>;
+  cancelCheckout: () => Promise<boolean>;
   completeSale: (input: CompleteSaleInput) => Promise<Sale>;
   voidSale: (saleId: string, reason: string) => Promise<boolean>;
   processExchange: (input: ProcessExchangeInput) => Promise<ExchangeRecord | null>;
@@ -231,12 +234,27 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
 
   useEffect(() => {
     automatic.start(writer.current);
+    // OS sleep can suspend a visible window without sending a browser lifecycle event.
+    let lastTick = Date.now();
+    const resume = () => { lastTick = Date.now(); void writer.resume(); };
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      if (document.visibilityState === 'visible' && now - lastTick > 30000) void writer.probeAfterGap();
+      lastTick = now;
+    }, 5000);
+    const wake = (event: PageTransitionEvent) => { if (event.persisted) resume(); };
     const flush = () => {
+      if (document.visibilityState === 'visible') resume();
       if (document.visibilityState === 'hidden' && writer.current.protection) void automatic.run();
     };
     document.addEventListener('visibilitychange', flush);
+    document.addEventListener('resume', resume);
+    window.addEventListener('pageshow', wake);
     return () => {
+      window.clearInterval(timer);
       document.removeEventListener('visibilitychange', flush);
+      document.removeEventListener('resume', resume);
+      window.removeEventListener('pageshow', wake);
       automatic.stop();
     };
   }, [automatic, writer]);
@@ -473,6 +491,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       setSelectedCustomerId(target.customerId);
       setLoyaltyPointsToRedeem(target.loyaltyPointsToRedeem);
       setCartNote(target.note);
+      if (target.checkout) return;
       updateDb((prev) => ({
         ...prev,
         heldSales: prev.heldSales.filter((h) => h.id !== heldId),
@@ -492,6 +511,27 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     [updateDb],
   );
 
+  // Persist the basket before the cashier can accept money. Never replay external payments.
+  const beginCheckout = useCallback(async () => {
+    if (isLocked || !cart.length || dbRef.current.heldSales.some(h => h.checkout)) return false;
+    if (!activeShift) {
+      pushToast('Open a shift in Reports before taking payment.', 'warn');
+      return false;
+    }
+    const total = calculateCartTotals(cart, dbRef.current.settings, cartDiscount, loyaltyPointsToRedeem);
+    const draft: HeldSale = {
+      id: makeId('checkout'), label: 'Payment in progress', createdAt: new Date().toISOString(),
+      items: cart, cartDiscount, customerId: selectedCustomerId, loyaltyPointsToRedeem, note: cartNote,
+      checkout: { storeId: activeStore.id, shiftId: activeShift.id, totalCents: total.grandTotalCents },
+    };
+    return commitDb(prev => ({ ...prev, heldSales: [draft, ...prev.heldSales] }));
+  }, [isLocked, cart, activeShift, activeStore.id, cartDiscount, loyaltyPointsToRedeem,
+    selectedCustomerId, cartNote, commitDb, pushToast]);
+
+  const cancelCheckout = useCallback(async () => {
+    return commitDb(prev => ({ ...prev, heldSales: prev.heldSales.filter(h => !h.checkout) }));
+  }, [commitDb]);
+
   // Complete Sale (atomic local ledger update + monotonic counter + outbox enqueue)
   const completeSale = useCallback(
     async ({ tenders, note }: CompleteSaleInput): Promise<Sale> => {
@@ -508,6 +548,13 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       if (isLocked || snapshot.settings.activeStoreId !== activeStore.id ||
           snapshot.settings.activeOperatorId !== activeOperator.id) {
         throw new Error('Check the active register and operator.');
+      }
+      const pending = snapshot.heldSales.find(h => h.checkout);
+      if (!pending?.checkout || !activeShift || pending.checkout.shiftId !== activeShift.id ||
+          pending.checkout.storeId !== activeStore.id || pending.checkout.totalCents !== totals.grandTotalCents ||
+          pending.items !== cart || pending.customerId !== selectedCustomerId ||
+          snapshot.sales.some(s => s.id === pending.id)) {
+        throw new Error('Check the saved basket, shift and invoice history before retrying.');
       }
       validateCheckout(snapshot, cart, tenders, totals.grandTotalCents, selectedCustomerId,
         loyaltyPointsToRedeem, totals.loyaltyDiscountCents);
@@ -536,7 +583,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       );
 
       const sale: Sale = {
-        id: makeId('sale'),
+        id: pending.id,
         storeId: activeStore.id,
         storeName: activeStore.name,
         receiptNo,
@@ -686,6 +733,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           variants,
           movements: [...newMovements, ...prev.movements],
           sales: [sale, ...prev.sales],
+          heldSales: prev.heldSales.filter(h => h.id !== pending.id),
           customers,
           storeCredits,
           syncOutbox: outbox,
@@ -718,6 +766,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     async (saleId: string, reason: string) => {
       const target = dbRef.current.sales.find((s) => s.id === saleId);
       if (!target || target.status === 'VOIDED') return false;
+      if (!activeShift || target.shiftId !== activeShift.id || target.status !== 'COMPLETED') {
+        pushToast('Only untouched invoices in the open shift can be voided. Use a return instead.', 'warn');
+        return false;
+      }
       const now = new Date().toISOString();
 
       const saved = await commitDb((prev) => {
@@ -808,13 +860,17 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       pushToast(`Voided ${target.receiptNo}`, 'warn');
       return true;
     },
-    [activeOperator, commitDb, pushToast],
+    [activeShift, activeOperator, commitDb, pushToast],
   );
 
   // Process Exchange / Size Swap / Return & Store Credit
   const processExchange = useCallback(
     async (input: ProcessExchangeInput): Promise<ExchangeRecord | null> => {
       const snapshot = dbRef.current;
+      if (!activeShift) {
+        pushToast('Open a shift in Reports before processing returns.', 'warn');
+        return null;
+      }
       const sale = snapshot.sales.find((s) => s.id === input.originalSaleId);
       if (!sale || sale.status === 'VOIDED' || !input.returnedLines.length) {
         pushToast('Select a valid receipt and return items.', 'error');
@@ -827,7 +883,8 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         const original = sale.items.find(item => item.variantId === line.variantId);
         const count = (returns.get(line.variantId) ?? 0) + line.qty;
         if (!original || !Number.isSafeInteger(line.qty) || line.qty <= 0 ||
-            count > original.qty - original.returnedQty) {
+            count > original.qty - original.returnedQty || line.qty !== 1 ||
+            line.refundUnitCents !== refundForUnit(original.lineTotalCents, original.qty, original.returnedQty + count - 1)) {
           pushToast('Check the remaining return quantity on this receipt.', 'error');
           return null;
         }
@@ -858,6 +915,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       const isSwap = input.replacementLines.length > 0;
       const shouldIssueCredit = input.issueStoreCredit && netDeltaCents < 0;
 
+      if (netDeltaCents && !shouldIssueCredit && !input.settlementMethod) {
+        pushToast('Select the payment or refund method.', 'warn');
+        return null;
+      }
       const exchangeId = makeId('ex');
       const nextExchangeSeq = Math.max(snapshot.counters?.exchangeSeq ?? 0, snapshot.exchanges.length) + 1;
       const exchangeNo = `EX-${String(nextExchangeSeq).padStart(4, '0')}`;
@@ -892,7 +953,8 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         returnTotalCents,
         replacementTotalCents,
         netDeltaCents,
-        settlementMethod: input.settlementMethod,
+        shiftId: activeShift.id,
+        settlementMethod: shouldIssueCredit ? undefined : input.settlementMethod,
         issuedCreditNoteId: creditNote?.id,
         issuedCreditCode: creditNote?.code,
         operatorId: activeOperator.id,
@@ -999,7 +1061,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       );
       return record;
     },
-    [activeOperator, activeStore.id, commitDb, pushToast],
+    [activeShift, activeOperator, activeStore.id, commitDb, pushToast],
   );
 
   // Inventory & Style CRUD
@@ -1393,6 +1455,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   const openShift = useCallback(
     async (openingFloatCents: number) => {
       if (activeShift) return;
+      if (!Number.isSafeInteger(openingFloatCents) || openingFloatCents < 0) {
+        pushToast('Enter a valid opening float.', 'error');
+        return;
+      }
       const now = new Date().toISOString();
       const shift: ShiftSession = {
         id: makeId('shift'),
@@ -1424,7 +1490,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
 
   const addCashAdjustment = useCallback(
     async (type: 'CASH_IN' | 'CASH_OUT', amountCents: number, reason: string) => {
-      if (!activeShift || amountCents <= 0) return false;
+      if (!activeShift || !Number.isSafeInteger(amountCents) || amountCents <= 0) return false;
       const now = new Date().toISOString();
       const saved = await commitDb((prev) => ({
         ...prev,
@@ -1464,15 +1530,11 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   const closeShift = useCallback(
     async (closingCountedCents: number, denominations: Record<string, number>): Promise<ShiftSession | null> => {
       if (!activeShift) return null;
-      const salesInShift = dbRef.current.sales.filter((s) => s.shiftId === activeShift.id);
-      const creditPaymentsInShift = (dbRef.current.creditPayments ?? []).filter(
-        (p) => p.shiftId === activeShift.id,
-      );
-      const expectedCashCents = computeExpectedShiftCash(
-        activeShift,
-        salesInShift,
-        creditPaymentsInShift,
-      );
+      if (!Number.isSafeInteger(closingCountedCents) || closingCountedCents < 0) {
+        pushToast('Enter a valid cash count.', 'error');
+        return null;
+      }
+      const expectedCashCents = expectedDrawer(activeShift, dbRef.current);
       const varianceCents = closingCountedCents - expectedCashCents;
       const now = new Date().toISOString();
       const closed: ShiftSession = {
@@ -1806,6 +1868,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       reference?: string;
       note?: string;
     }): Promise<CreditPayment | null> => {
+      if (!activeShift) {
+        pushToast('Open a shift in Reports before taking payment.', 'warn');
+        return null;
+      }
       const cust = dbRef.current.customers.find((c) => c.id === input.customerId);
       if (!cust || !Number.isSafeInteger(input.amountCents) || input.amountCents <= 0 ||
           input.amountCents > (cust.creditBalanceCents ?? 0)) {
@@ -2072,6 +2138,8 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     holdCurrentSale,
     resumeHeldSale,
     deleteHeldSale,
+    beginCheckout,
+    cancelCheckout,
     completeSale,
     voidSale,
     processExchange,
@@ -2119,6 +2187,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           <span className="rounded-lg bg-white p-4 shadow">Saving to this register…</span>
         </div>
       )}
+      {writeState === 'checking' && <div role="status" className="fixed inset-0 z-[100] grid place-items-center bg-white/70">Checking register…</div>}
+      {writeState === 'unavailable' && <StorageNotice title="Register temporarily unavailable"
+        message="Keep this window open. Your basket is still here. Retry when storage is available."
+        retry={() => void writer.resume()} />}
       {writeState === 'retry' && <StorageNotice title="Changes are waiting to be saved"
         message="Keep this window open. Check available space and retry. Billing will resume once your changes are saved."
         retry={() => writer.retry()} />}

@@ -25,9 +25,20 @@ stock or issue the same receipt number. Keep multi-counter operation out of this
 - Checkout waits for IndexedDB to commit the invoice, counter, stock, movements,
   balances, credit redemptions, audit entry and sync queue together. Voids, returns,
   repayments, parked baskets and shift operations also wait for the local commit.
-- If checkout fails, leave the payment screen open. Fix local storage and retry the save
-  without taking payment again. The unsaved basket and payment details are in memory.
-  After an unexpected shutdown, check invoices and any external payment record first.
+- Open a shift in **Reports** before payment, returns or account repayments. Close
+  the shift only after reconciling cash, refunds and external payment records.
+- **Charge** saves the basket before showing payment options. Tender lines stay
+  in memory until checkout commits. Use **Hold** for an unfinished basket before
+  that point. Returning to the basket deliberately cancels payment recovery.
+- If saving fails, keep the payment screen open and retry the save without taking
+  money again. After an interruption, sign in. **Check interrupted payment** means
+  this register still has the pending basket. Check cash and the terminal, then
+  choose **Review payment** and record the verified amounts once. If the sale
+  already committed, use **Invoices** to reprint it. Stop and reconcile unclear
+  charges or restored backups before continuing. SoleDesk records external
+  payments and cannot verify or reverse them with the provider.
+- On wake, let the register check local storage. If prompted, keep the window open
+  and retry. A different stored revision blocks further writes in the stale window.
 - If the database cannot open, keep site data intact and retry. Only an empty database
   opens registration. No sample transactions or users are loaded. The revision check prevents a
   stale writer using this build from replacing a more recent local transaction.
@@ -136,6 +147,58 @@ npm run dev
 | `npm run lint:rules` | Lint `firestore.rules` with Firebase security rules ESLint plugin |
 | `npm run build` | Build production bundle and PWA service worker to `dist/` |
 | `npm run preview` | Preview the production build locally |
+
+## Phase 4 counter checks
+
+The normal CI workflow runs the Node suite, type check, rules lint and build.
+Run the additional Chromium drill locally from a clean TEST checkout with Node 24,
+Python 3.12 and a disposable Python environment.
+
+```bash
+npm ci
+npm run build
+python -m pip install playwright pymupdf pillow zxing-cpp psutil
+python -m playwright install chromium
+python tests/trading_day.py
+python tests/trading_day.py --browser-crash
+node tests/device-check.mjs
+```
+
+Set `CHROMIUM` to use an existing compatible executable. The drill uses a temporary
+profile and loopback server. It loads the production build, registers a sample
+shop, adds synthetic inventory and tests keyboard input, print PDFs, offline
+reload, split tender, credit repayment, a return and two renderer crashes. It
+rasterizes receipt and label barcodes at 203 dpi for independent decoding.
+The first drawer should close at Rs. 6,500. The next shift advances the browser
+clock eight hours across 96 offline sales, with Rs. 53,000 counted by denomination.
+After reopening, check for 100 unique invoices, expected stock and zero variance.
+The separate `--browser-crash` run repeats only the first shift. It forcibly
+ends the dedicated test Chromium process before and after checkout, then reopens
+the temporary profile offline. It stops if it cannot identify exactly one browser
+child with the test profile and Playwright pipe.
+These are accelerated software checks. They cannot measure print quality, bank
+settlement, actual sleep behavior or storage durability during a power loss.
+
+### Physical counter acceptance
+
+Use a disposable TEST profile and synthetic records only. Record device models,
+driver, paper width, browser version and results. Keep business profiles closed.
+
+1. Open `build/SoleDesk-Device-Check.html` locally in Edge or Chrome. Print the
+   sample slip at actual size with headers and footers off. Check totals, change,
+   edges and barcode. Use keyboard mode with an Enter suffix. Expect exactly one
+   match per scan before and after normal sleep. The file has no database access.
+2. In the TEST app print two copies of one stock label. Check the paper feed,
+   scan each copy into one basket and verify quantity two. Cancel one receipt
+   print and reprint it from **Invoices**. Check that stock moved only once.
+3. Use only a terminal training mode or test account. Compare a split payment,
+   a declined payment, change and a refund to terminal records. Never record a
+   decline as received. Confirm the cash total on the closing report.
+4. Sleep the computer during a split payment. On wake verify the basket, amounts
+   and scanner. Check restart before and after saving on disposable data.
+   Keep actual power-loss qualification separate and controlled on dedicated
+   equipment. Never cut power to a working counter. Check invoice uniqueness,
+   stock, customer balance, drawer totals and backup readability after restart.
 
 ## TEST deployment scope
 

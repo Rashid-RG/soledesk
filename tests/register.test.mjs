@@ -104,7 +104,7 @@ const fill = (el, value) => fireEvent.change(el, { target: { value } });
 async function readLedger() {
   const db = await openDB('soledesk-pos-db');
   try {
-    const names = ['meta', 'sales', 'variants', 'customers', 'storeCredits', 'movements', 'auditLogs', 'syncOutbox'];
+    const names = ['meta', 'heldSales', 'sales', 'variants', 'customers', 'storeCredits', 'movements', 'auditLogs', 'syncOutbox'];
     const tx = db.transaction(names);
     const records = await Promise.all(names.map(async name => [name, await tx.objectStore(name).getAll()]));
     await tx.done;
@@ -329,6 +329,9 @@ test('late checkout abort preserves split payment, retry and double-click save e
   await click('Credit Acct');
   await click('Add Payment Line');
 
+  const staged = await readLedger();
+  assert.equal(staged.heldSales.filter(h => h.checkout).length, 1);
+  assert.deepEqual(staged.sales, before.sales);
   // Fail after earlier stores have already received writes within the same transaction.
   const put = IDBObjectStore.prototype.put;
   let failed = false;
@@ -344,7 +347,7 @@ test('late checkout abort preserves split payment, retry and double-click save e
   assert.equal(failed, true);
   assert.equal(screen.queryByText('New Sale'), null);
   assert.equal(screen.queryByText(/^Completed CMB-/), null);
-  assert.deepEqual(await readLedger(), before);
+  assert.deepEqual(await readLedger(), staged);
   fault.mock.restore();
 
   const retry = screen.getByText(/^Retry Save/);
@@ -353,6 +356,7 @@ test('late checkout abort preserves split payment, retry and double-click save e
   await screen.findByText('New Sale');
   const after = await readLedger();
   assert.equal(after.sales.length, before.sales.length + 1);
+  assert.equal(after.heldSales.some(h => h.checkout), false);
   const sale = after.sales.find(row => !before.sales.some(old => old.id === row.id));
   assert.equal(after.variants.find(v => v.id === item.id).stockQty, item.stockQty - 1);
   assert.equal(after.movements.filter(m => m.referenceId === sale.receiptNo).length, 1);
@@ -372,6 +376,40 @@ test('late checkout abort preserves split payment, retry and double-click save e
   await screen.findByText('Sign in to open register');
   assert.deepEqual(await readLedger(), after);
   reopen();
+});
+
+test('a scanner sale interrupted before commit reopens for review without posting a payment', async () => {
+  const close = mount(container);
+  await screen.findByText('Sign in to open register');
+  await enterPin('4851');
+  await screen.findByText('Attach customer by phone');
+  const before = await readLedger();
+  const item = before.variants.find(v => v.stockQty >= 2);
+  for (const key of ['9', '9']) fireEvent.keyDown(window, { key });
+  fireEvent.blur(window);
+  for (const key of [...item.barcode, 'Enter']) fireEvent.keyDown(window, { key });
+  await click(/^Charge /);
+  await click('Add Payment Line');
+  close();
+  await waitFor(() => assert.equal(held, false));
+  const reopen = mount(container);
+  await screen.findByText('Sign in to open register');
+  await enterPin('4851');
+  await screen.findByText('Check interrupted payment');
+  const interrupted = await readLedger();
+  assert.deepEqual(interrupted.sales, before.sales);
+  assert.deepEqual(interrupted.variants, before.variants);
+  assert.equal(interrupted.heldSales.filter(h => h.checkout).length, 1);
+  await click('Review payment');
+  await click('Add Payment Line');
+  await click(/^Complete Sale/);
+  await screen.findByText('New Sale');
+  const after = await readLedger();
+  assert.equal(after.sales.length, before.sales.length + 1);
+  assert.equal(after.heldSales.some(h => h.checkout), false);
+  assert.equal(after.variants.find(v => v.id === item.id).stockQty, item.stockQty - 1);
+  reopen();
+  await waitFor(() => assert.equal(held, false));
 });
 
 test('starter-only legacy profiles preserve records and cannot reopen registration', async t => {

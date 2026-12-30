@@ -264,6 +264,7 @@ export interface Sale {
 }
 
 export interface HeldSale {
+  checkout?: { storeId: string; shiftId: string; totalCents: number };
   id: string;
   label: string;
   items: CartItem[];
@@ -301,6 +302,7 @@ export interface ExchangeReplacementLine {
 }
 
 export interface ExchangeRecord {
+  shiftId?: string | null;
   id: string;
   storeId?: string;
   exchangeNo: string;

@@ -10,6 +10,7 @@ import {
   getTenderLabel,
 } from '../domain/posMath';
 import { resolveReceiptLogoUrl } from '../domain/logoUtils';
+import { printDocument } from '../domain/print';
 import { BarcodeSvg } from './BarcodeSvg';
 
 interface ReceiptModalProps {
@@ -51,29 +52,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     settings.showLogoOnReceipt !== false,
   );
 
+  const paper = React.useRef<HTMLDivElement>(null);
   const handlePrint = () => {
-    const pageStyle = document.createElement('style');
-    pageStyle.setAttribute('data-soledesk-page', 'true');
-    pageStyle.textContent =
-      paperMode === '58mm'
-        ? '@page { size: 58mm auto; margin: 2mm; }'
-        : paperMode === 'a4'
-          ? '@page { size: A4 portrait; margin: 10mm; }'
-          : '@page { size: 80mm auto; margin: 2mm; }';
-    document.head.appendChild(pageStyle);
-    document.body.classList.add('printing-receipt');
-
-    let cleaned = false;
-    const cleanup = () => {
-      if (cleaned) return;
-      cleaned = true;
-      document.body.classList.remove('printing-receipt');
-      pageStyle.remove();
-      window.removeEventListener('afterprint', cleanup);
-    };
-    window.addEventListener('afterprint', cleanup);
-    window.print();
-    setTimeout(cleanup, 1200);
+    if (paper.current) printDocument(paper.current, paperMode);
   };
 
   const waHref = buildWhatsAppUrl(whatsappPhone, waText, settings.whatsappCountryCode || '94');
@@ -127,6 +108,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         {/* Thermal / A4 Receipt Preview (also print target) */}
         <div className="overflow-y-auto px-6 py-5 bg-[#F6F7F9]">
           <div
+            ref={paper}
             className={`receipt-print-target print-only mx-auto bg-white border border-[#E2E6EC] rounded-lg p-5 font-numeric text-xs text-[#111827] ${
               paperMode === '58mm'
                 ? 'receipt-print-58 max-w-[260px]'
@@ -185,6 +167,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </div>
 
             <div className="py-2.5 border-b border-dashed border-[#CBD5E1] space-y-1 text-[11px]">
+              {sale.status !== 'COMPLETED' && <div className="font-bold text-center">{sale.status.replaceAll('_', ' ')}</div>}
               <div className="flex justify-between">
                 <span className="text-[#6B7280]">Invoice No</span>
                 <span>{sale.receiptNo}</span>
@@ -225,7 +208,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
             <div className="py-2.5 border-b border-dashed border-[#CBD5E1] space-y-2">
               {sale.items.map((item) => (
-                <div key={item.variantId} className="space-y-0.5">
+                <div key={item.variantId} className="receipt-line space-y-0.5">
                   <div className="flex justify-between font-medium">
                     <span className="truncate pr-2">{item.styleName}</span>
                     <span className="shrink-0">{formatMoney(item.lineTotalCents, sym)}</span>
@@ -304,6 +287,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                       3 × {formatMoney(Math.round(t.amountCents / 3), sym)} interest-free
                     </div>
                   )}
+                  {t.method === 'CASH' && t.receivedCents != null && (
+                    <div className="flex justify-between"><span>Cash Received</span><span>{formatMoney(t.receivedCents, sym)}</span></div>
+                  )}
                   {(t.changeCents ?? 0) > 0 && (
                     <div className="flex justify-between text-[#6B7280]">
                       <span>Change Returned</span>
@@ -320,7 +306,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               )}
             </div>
 
-            <div className="pt-3 text-center">
+            <div className="receipt-end pt-3 text-center">
               <BarcodeSvg value={sale.receiptNo} height={36} className="w-48 mx-auto" />
               <p className="text-[10px] text-[#6B7280] mt-2 font-sans">
                 {branch?.receiptFooter || settings.receiptFooter}

@@ -12,6 +12,9 @@ import {
   calculateTenderSummary,
   computeEffectiveSsclCents,
   computeExpectedShiftCash,
+  expectedDrawer,
+  refundForUnit,
+  parsePaymentCents,
   formatMoney,
   formatVariantBadge,
   generateReceiptNumber,
@@ -44,6 +47,15 @@ const sampleItem: CartItem = {
   qty: 2,
   discount: null,
 };
+
+test('cash counts and payment amounts require a complete nonnegative currency amount', () => {
+  assert.equal(parsePaymentCents('0'), 0);
+  assert.equal(parsePaymentCents(' 2,500.50 '), 250050);
+  assert.equal(parsePaymentCents('.5'), 50);
+  for (const raw of ['', 'cash', '-1', '1..2', '2,50', '1e3', '20.001', '9999999999999999']) {
+    assert.ok(Number.isNaN(parsePaymentCents(raw)));
+  }
+});
 
 test('formatMoney handles positive, zero, and negative minor units cleanly', () => {
   assert.equal(formatMoney(12995, '$'), '$129.95');
@@ -191,11 +203,24 @@ test('shift expected cash and loyalty math', () => {
   assert.equal(nextRetryDelayMs(10), 30000);
 });
 
+test('cash drawer isolates the open shift, refunds, account repayments and credit notes', () => {
+  const db = createSeedDatabase();
+  const shift = { ...db.shifts[0], openingFloatCents: 500000, adjustments: [] };
+  db.sales = [];
+  const payment = { shiftId: shift.id, method: 'CASH', amountCents: 30000 } as NonNullable<typeof db.creditPayments>[number];
+  db.creditPayments = [payment, { ...payment, method: 'CARD' }, { ...payment, shiftId: 'previous' }];
+  const refund = { shiftId: shift.id, settlementMethod: 'CASH', netDeltaCents: -100000 } as typeof db.exchanges[number];
+  db.exchanges = [refund, { ...refund, settlementMethod: 'CARD' }, { ...refund, issuedCreditNoteId: 'voucher' },
+    { ...refund, shiftId: 'previous' }, { ...refund, netDeltaCents: 10000 }];
+  assert.equal(expectedDrawer(shift, db), 440000);
+  assert.deepEqual([0, 1, 2].map(i => refundForUnit(1000, 3, i)), [334, 333, 333]);
+});
+
 test('Code-128B encoder yields deterministic bar array with quiet zones', () => {
   const encoded = encodeCode128B('2000123456789');
   assert.ok(encoded.bars.length > 30);
   assert.ok(encoded.totalModules > 100);
-  assert.equal(encoded.bars[0].x, 8);
+  assert.equal(encoded.bars[0].x, 10);
   assert.ok(encoded.checksum >= 0 && encoded.checksum < 103);
 });
 

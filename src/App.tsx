@@ -137,6 +137,7 @@ const POSShell: React.FC = () => {
     description: string;
     onApproved: () => void;
   } | null>(null);
+  const inPayment = db.heldSales.some(h => h.checkout);
   const owner = activeOperator.role === 'manager' && activeOperator.id === db.settings.ownerOperatorId;
 
   const navigate = (page: NavPage) => {
@@ -175,7 +176,7 @@ const POSShell: React.FC = () => {
   return (
     <div className="h-screen w-full overflow-hidden flex bg-[#F6F7F9] text-[#111827]">
       {/* Desktop Left Navigation Rail */}
-      <aside className="no-print hidden md:flex w-[220px] shrink-0 flex-col bg-white border-r border-[#E2E6EC]">
+      <aside inert={inPayment} className="no-print hidden md:flex w-[220px] shrink-0 flex-col bg-white border-r border-[#E2E6EC]">
         <div className="h-[60px] px-5 flex items-center gap-2.5 border-b border-[#E2E6EC]">
           {(activeStore.logoDataUrl || db.settings.companyLogoDataUrl) ? (
             <img
@@ -327,7 +328,7 @@ const POSShell: React.FC = () => {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
         {/* Mobile Compact Header */}
-        <header className="no-print md:hidden h-[56px] px-4 bg-white border-b border-[#E2E6EC] flex items-center justify-between gap-4 shrink-0">
+        <header inert={inPayment} className="no-print md:hidden h-[56px] px-4 bg-white border-b border-[#E2E6EC] flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-2.5">
             <button
               type="button"
@@ -354,7 +355,7 @@ const POSShell: React.FC = () => {
           </span>
         </header>
 
-        {(backup.status.error || (owner && (!backup.canReset || (!backup.status.pending && !backup.status.folder)))) && activePage !== 'settings' && (
+        {(backup.status.error || (owner && (!backup.canReset || (!backup.status.pending && !backup.status.folder)))) && !inPayment && activePage !== 'settings' && (
             <div role="status" className="no-print bg-amber-50 px-5 py-2 text-xs text-amber-900">
               {backup.status.error ? 'Backup needs attention. Changes are saved on this counter.' :
                 !backup.canReset ? 'Set up your owner recovery key.' : 'Choose a folder for automatic backups.'}

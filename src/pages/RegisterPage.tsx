@@ -98,6 +98,8 @@ export const RegisterPage: React.FC = () => {
     holdCurrentSale,
     resumeHeldSale,
     deleteHeldSale,
+    beginCheckout,
+    cancelCheckout,
     completeSale,
     verifyManagerPin,
     pushToast,
@@ -168,10 +170,22 @@ export const RegisterPage: React.FC = () => {
     });
   }, [db.styles, db.variants, category, searchQuery]);
 
+  const pending = db.heldSales.find(h => h.checkout);
+  const shortcutsEnabled = !writing && !isLocked && !pending && !matrixStyle && !showTender &&
+    !completedSale && !pendingPinDiscount && !showCustomerPicker && !showDiscountForm && !showHeldDrawer;
+  const charge = async () => {
+    if (await beginCheckout()) setShowTender(true);
+  };
+
   const handleBarcodeMatch = (code: string) => {
-    const exact = db.variants.find(
+    const matches = db.variants.filter(
       (v) => v.barcode === code || v.sku.toLowerCase() === code.toLowerCase(),
     );
+    if (matches.length > 1) {
+      pushToast('More than one item uses this code. Check Inventory before selling.', 'warn');
+      return;
+    }
+    const exact = matches[0];
     if (!exact) {
       pushToast(`No item found for barcode "${code}"`, 'warn');
       return;
@@ -194,34 +208,31 @@ export const RegisterPage: React.FC = () => {
     }
   };
 
-  useBarcodeScanner(
-    handleBarcodeMatch,
-    !writing && !isLocked && !matrixStyle && !showTender && !completedSale && !pendingPinDiscount && !showCustomerPicker && !showDiscountForm,
-  );
+  useBarcodeScanner(handleBarcodeMatch, shortcutsEnabled);
 
-  // Keyboard shortcuts for fast Windows counter work (F2 Search, F8 Hold, F9 Charge)
   useEffect(() => {
-    if (writing || isLocked || showTender || completedSale) return;
+    if (!shortcutsEnabled) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.defaultPrevented) return;
       if (e.key === 'F2') {
         e.preventDefault();
-        searchRef.current?.focus();
-      } else if (e.key === 'F8' && cart.length > 0) {
+        searchRef.current?.select();
+      } else if (e.key === 'F8' && cart.length) {
         e.preventDefault();
-        holdCurrentSale();
-      } else if (e.key === 'F9' && cart.length > 0 && !showTender) {
+        void holdCurrentSale();
+      } else if (e.key === 'F9' && cart.length) {
         e.preventDefault();
-        setShowTender(true);
+        void charge();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [writing, isLocked, cart.length, holdCurrentSale, showTender, completedSale]);
+  }, [shortcutsEnabled, cart.length, holdCurrentSale, beginCheckout]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const q = searchQuery.trim();
-    if (!q) return;
+    if (!q || !shortcutsEnabled) return;
     const exact = db.variants.find(
       (v) => v.barcode === q || v.sku.toLowerCase() === q.toLowerCase(),
     );
@@ -286,10 +297,23 @@ export const RegisterPage: React.FC = () => {
       )
     : 0;
 
+  if (pending?.checkout && !showTender) {
+    return <div role="alert" className="mx-auto mt-12 max-w-lg rounded-xl border bg-white p-6 space-y-4">
+      <h1 className="text-xl font-bold">Check interrupted payment</h1>
+      <p>{new Date(pending.createdAt).toLocaleString()} · {formatMoney(pending.checkout.totalCents, sym)}</p>
+      <p>This checkout has no completed invoice here. Check cash and terminal records first.
+        Record any money already received without charging the customer again.</p>
+      <ul>{pending.items.map(item => <li key={item.variantId}>{item.qty} × {item.styleName} · {item.sku}</li>)}</ul>
+      <button className="bg-teal-700 text-white px-4 py-3 rounded-lg" onClick={() => {
+        resumeHeldSale(pending.id);
+        setShowTender(true);
+      }}>Review payment</button>
+    </div>;
+  }
   return (
     <div className="h-full flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_390px] xl:grid-cols-[minmax(0,1fr)_420px] min-h-0 relative">
       {/* Left: Footwear Catalog */}
-      <section
+      <section inert={showTender || !!completedSale}
         className={`flex-1 flex-col min-h-0 lg:border-r border-[#E2E6EC] bg-[#F6F7F9] ${
           mobileShowBasket ? 'hidden lg:flex' : 'flex'
         }`}
@@ -476,7 +500,7 @@ export const RegisterPage: React.FC = () => {
       )}
 
       {/* Right: Sticky Active Basket */}
-      <aside
+      <aside inert={showTender || !!completedSale}
         className={`flex-col bg-white min-h-0 h-full ${
           mobileShowBasket ? 'flex flex-1' : 'hidden lg:flex'
         }`}
@@ -767,7 +791,7 @@ export const RegisterPage: React.FC = () => {
             <button
               type="button"
               disabled={cart.length === 0}
-              onClick={() => setShowTender(true)}
+              onClick={charge}
               className="min-h-[52px] px-5 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E] disabled:opacity-40 transition-colors active:scale-[0.99]"
             >
               Charge {formatMoney(totals.grandTotalCents, sym)} (F9)
@@ -807,7 +831,9 @@ export const RegisterPage: React.FC = () => {
           storeCredits={db.storeCredits}
           customer={selectedCustomer}
           activeStore={activeStore}
-          onClose={() => setShowTender(false)}
+          onClose={async () => {
+            if (await cancelCheckout()) setShowTender(false);
+          }}
           onConfirm={async (tenders) => {
             const sale = await completeSale({ tenders });
             setShowTender(false);

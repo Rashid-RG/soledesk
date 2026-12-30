@@ -1,8 +1,8 @@
 import type { POSDatabaseSnapshot } from '../types/pos';
-import { commitSnapshot, RegisterChangedError, type RecoveryWrite, type StoredRegister } from './idbStore';
+import { commitSnapshot, readRegisterRevision, RegisterChangedError, type RecoveryWrite, type StoredRegister } from './idbStore';
 
 export type Change = (snapshot: POSDatabaseSnapshot) => POSDatabaseSnapshot;
-export type WriteState = 'ready' | 'saving' | 'retry' | 'stale';
+export type WriteState = 'ready' | 'saving' | 'retry' | 'stale' | 'checking' | 'unavailable';
 
 /** One writer per register. An uncommitted checkout never enters the visible or autosaved draft. */
 export class RegisterWriter {
@@ -11,6 +11,8 @@ export class RegisterWriter {
   private exclusive = false;
   private deferred: Change[] = [];
   private stale = false;
+  private checking = false;
+  private unavailable = false;
 
   constructor(
     private stored: StoredRegister,
@@ -35,7 +37,7 @@ export class RegisterWriter {
 
   // Ordinary edits can be combined. Each write starts from the last successful revision.
   update(change: Change) {
-    if (this.stale) return;
+    if (this.stale || this.checking || this.unavailable) return;
     if (this.exclusive) {
       // Preserve edits queued during a local transaction.
       this.deferred.push(change);
@@ -67,11 +69,43 @@ export class RegisterWriter {
     return this.pending;
   }
 
+  // A delayed timer may run in the middle of a scan. A healthy read must not
+  // take focus away from the search field. Writes still check their own revision.
+  async probeAfterGap() {
+    if (this.stale || this.checking || this.unsaved || this.pending) return;
+    const before = this.stored;
+    try {
+      if (await readRegisterRevision() === before.revision && !this.unavailable) return;
+    } catch {
+      // Confirm the failure with the normal blocking check before pausing billing.
+    }
+    if (this.stored === before) await this.resume();
+  }
+
+  async resume() {
+    // An in-flight write already checks the revision in its own transaction.
+    if (this.stale || this.checking || this.unsaved || this.pending) return;
+    this.checking = true;
+    this.status('checking');
+    try {
+      if (await readRegisterRevision() !== this.stored.revision) throw new RegisterChangedError();
+      this.unavailable = false;
+      this.status('ready');
+    } catch (error) {
+      this.stale = error instanceof RegisterChangedError;
+      this.unavailable = !this.stale;
+      this.status(this.stale ? 'stale' : 'unavailable');
+    } finally {
+      this.checking = false;
+    }
+  }
+
   retry() {
     if (!this.stale) void this.flush().catch(() => {});
   }
 
   async transact(change: Change, recovery?: RecoveryWrite) {
+    if (this.checking || this.unavailable) throw new Error('Wait for the register to reconnect.');
     if (this.exclusive) throw new Error('A transaction is already being saved.');
     if (this.stale) throw new RegisterChangedError();
     this.exclusive = true;

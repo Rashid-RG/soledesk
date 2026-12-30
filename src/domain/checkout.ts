@@ -34,6 +34,9 @@ export function validateCheckout(
   let paid = 0;
   let onAccount = 0;
   for (const tender of tenders) {
+    if (!['CASH', 'CARD', 'QR', 'KOKO', 'MINTPAY', 'BANK_TRANSFER', 'CREDIT', 'STORE_CREDIT'].includes(tender.method)) {
+      throw new Error('Check the payment method.');
+    }
     if (tender.method === 'QR' && !hasMerchant(db.settings.lankaQrMerchantId, db.settings.lankaQrBankCode)) {
       throw new Error('Configure LankaQR in Settings first.');
     }
@@ -55,6 +58,7 @@ export function validateCheckout(
       if (!note || note.status !== 'ACTIVE') throw new Error('Check the store credit code.');
       const applied = (credits.get(note.id) ?? 0) + amount;
       if (applied > note.remainingCents) throw new Error('Insufficient store credit.');
+      if (note.customerId && note.customerId !== customerId) throw new Error('Attach the customer named on this credit.');
       credits.set(note.id, applied);
     }
   }

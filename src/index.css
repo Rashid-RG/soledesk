@@ -71,6 +71,8 @@
   background: #94A3B8;
 }
 
+#sole-paper { display: none; }
+
 /* Thermal Receipt & Shoe-Box Barcode Label Print Isolation */
 @media print {
   body {
@@ -89,57 +91,45 @@
     box-shadow: none !important;
     border: none !important;
   }
-  /* When printing a receipt modal, hide background app shell so only the receipt prints */
-  body.printing-receipt * {
-    visibility: hidden !important;
-  }
-  body.printing-receipt .receipt-print-target,
-  body.printing-receipt .receipt-print-target * {
-    visibility: visible !important;
-  }
-  body.printing-receipt .receipt-print-target {
-    position: fixed !important;
-    left: 0 !important;
-    top: 0 !important;
-    right: 0 !important;
+
+  body.printing-paper > :not(#sole-paper) { display: none !important; }
+  body.printing-paper { margin: 0; height: auto; overflow: visible; }
+  #sole-paper {
+    display: block !important;
+    box-sizing: border-box;
+    border-radius: 0;
+    color: black;
+    overflow-wrap: anywhere;
     margin: 0 auto !important;
-    border: none !important;
-    box-shadow: none !important;
-    background: #FFFFFF !important;
-    border-radius: 0 !important;
-    z-index: 99999 !important;
+    max-width: 100% !important;
+    font-family: monospace;
   }
-  .receipt-print-80 {
-    width: 76mm !important;
-    max-width: 76mm !important;
-    padding: 2mm !important;
-    margin: 0 auto !important;
-    font-family: "JetBrains Mono", monospace !important;
-    color: #000000 !important;
+  #sole-paper * { color: black !important; }
+  #sole-paper .receipt-line, #sole-paper .receipt-end, #sole-paper .flex { break-inside: avoid; }
+  #sole-paper .receipt-line .truncate { white-space: normal; overflow: visible; }
+  #sole-paper .flex { gap: 1mm; }
+  #sole-paper .receipt-end > div { width: 100%; max-width: 76mm; }
+  #sole-paper.receipt-print-80 { width: 72mm !important; }
+  #sole-paper.receipt-print-58 { width: 48mm !important; font-size: 10px; }
+  #sole-paper.receipt-print-58 .text-sm { font-size: 11px; }
+  #sole-paper.receipt-print-a4 { width: 190mm !important; }
+  .receipt-logo-thermal { filter: grayscale(100%) contrast(135%); }
+  #sole-paper[data-format="a4_grid"] {
+    display: grid !important;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 3mm;
   }
-  .receipt-print-58 {
-    width: 54mm !important;
-    max-width: 54mm !important;
-    padding: 1.5mm !important;
-    margin: 0 auto !important;
-    font-family: "JetBrains Mono", monospace !important;
-    color: #000000 !important;
-  }
-  .receipt-print-a4 {
-    width: 190mm !important;
-    max-width: 190mm !important;
-    padding: 10mm !important;
-    margin: 0 auto !important;
-    color: #000000 !important;
-  }
-  .receipt-logo-thermal {
-    filter: grayscale(100%) contrast(135%);
-  }
-  .label-sheet-print {
-    page-break-inside: avoid;
+  #sole-paper .label-sheet-print {
+    width: 100%;
+    padding: 1.5mm;
+    height: 39mm;
     break-inside: avoid;
+    border: 0;
   }
-  @page {
-    margin: 4mm;
-  }
+  #sole-paper[data-format="50x30"] .label-sheet-print { height: 29mm; }
+  #sole-paper .label-sheet-print > div { margin: 0; padding: 0; }
+  #sole-paper .label-sheet-print * { font-size: 8px; line-height: 1.1; }
+  #sole-paper .label-sheet-print svg { height: 9mm !important; }
+  #sole-paper:not([data-format="a4_grid"]) .label-sheet-print:not(:last-child) { break-after: page; }
+  @page { margin: 4mm; }
 }

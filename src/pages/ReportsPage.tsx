@@ -4,10 +4,10 @@ import { usePOS } from '../context/POSContext';
 import {
   LKR_DENOMINATIONS,
   computeEffectiveSsclCents,
-  computeExpectedShiftCash,
+  expectedDrawer,
   formatMoney,
   getTenderLabel,
-  parseMoneyToCents,
+  parsePaymentCents,
 } from '../domain/posMath';
 import { buildSalesCsv, downloadCsv } from '../domain/csv';
 import type { TenderMethod } from '../types/pos';
@@ -108,16 +108,15 @@ export const ReportsPage: React.FC = () => {
       .slice(0, 6);
   }, [validSales]);
 
-  const expectedCash = useMemo(() => {
-    if (!activeShift) return 0;
-    const shiftSales = db.sales.filter((s) => s.shiftId === activeShift.id);
-    return computeExpectedShiftCash(activeShift, shiftSales);
-  }, [activeShift, db.sales]);
+  const expectedCash = useMemo(() => activeShift ? expectedDrawer(activeShift, db) : 0, [activeShift, db]);
 
   const handleCashAdj = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cents = parseMoneyToCents(adjAmount);
-    if (cents <= 0 || !adjReason.trim()) return;
+    const cents = parsePaymentCents(adjAmount);
+    if (!Number.isSafeInteger(cents) || cents <= 0 || !adjReason.trim()) {
+      pushToast('Enter a positive cash amount and a reason.', 'warn');
+      return;
+    }
     if (!await addCashAdjustment(adjType, cents, adjReason.trim())) return;
     setAdjAmount('');
     setAdjReason('');
@@ -134,7 +133,7 @@ export const ReportsPage: React.FC = () => {
 
   const handleCloseShift = async (e: React.FormEvent) => {
     e.preventDefault();
-    const counted = showDenomCounter ? denomTotalCents : parseMoneyToCents(closingCount);
+    const counted = showDenomCounter ? denomTotalCents : parsePaymentCents(closingCount);
     const savedDenoms: Record<string, number> = {};
     if (showDenomCounter) {
       LKR_DENOMINATIONS.forEach((d) => {
@@ -265,7 +264,7 @@ export const ReportsPage: React.FC = () => {
                   />
                   <button
                     type="button"
-                    onClick={() => openShift(parseMoneyToCents(floatInput))}
+                    onClick={() => openShift(parsePaymentCents(floatInput))}
                     className="min-h-[42px] px-5 rounded-lg bg-[#0F766E] text-white text-sm font-semibold"
                   >
                     Open Shift

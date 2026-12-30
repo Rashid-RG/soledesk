@@ -24,7 +24,7 @@ import {
   calculateTenderSummary,
   formatMoney,
   getTenderLabel,
-  parseMoneyToCents,
+  parsePaymentCents,
 } from '../domain/posMath';
 import { hasMerchant } from '../domain/lankaQr';
 import { LankaQrModal } from './LankaQrModal';
@@ -57,6 +57,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
   const [tenders, setTenders] = useState<TenderEntry[]>([]);
   const [activeMethod, setActiveMethod] = useState<TenderMethod>('CASH');
   const [amountInput, setAmountInput] = useState((grandTotalCents / 100).toFixed(2));
+  const enteredCents = parsePaymentCents(amountInput);
   const [referenceInput, setReferenceInput] = useState('');
   const [creditCodeInput, setCreditCodeInput] = useState('');
   const [error, setError] = useState('');
@@ -64,6 +65,12 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
 
   const saving = React.useRef(false);
   const [saveError, setSaveError] = useState('');
+  const back = () => {
+    if (!saving.current && (!tenders.length ||
+        window.confirm('Returning clears the recorded payment lines. Confirm that any money received has been accounted for.'))) {
+      onClose();
+    }
+  };
   const confirm = async () => {
     if (saving.current) return;
     saving.current = true;
@@ -98,8 +105,8 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
 
   const addTender = (overrideCents?: number) => {
     setError('');
-    const cents = overrideCents !== undefined ? overrideCents : parseMoneyToCents(amountInput);
-    if (cents <= 0) {
+    const cents = overrideCents !== undefined ? overrideCents : enteredCents;
+    if (!Number.isSafeInteger(cents) || cents <= 0) {
       setError('Enter an amount greater than zero.');
       return;
     }
@@ -108,6 +115,10 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
       return;
     }
 
+    if (activeMethod !== 'CASH' && cents > summary.balanceDueCents) {
+      setError('Amount exceeds the remaining balance. Check the payment before continuing.');
+      return;
+    }
     const id = `ten-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
     if (activeMethod === 'CASH') {
@@ -123,6 +134,10 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
       const note = storeCredits.find((c) => c.code.toUpperCase() === code && c.status === 'ACTIVE');
       if (!note) {
         setError('Enter a valid active Store Credit code (e.g., CR-SD842K).');
+        return;
+      }
+      if (note.customerId && note.customerId !== customer?.id) {
+        setError('Attach the customer named on this credit.');
         return;
       }
       const alreadyApplied = usedCreditMap.get(note.id) ?? 0;
@@ -156,7 +171,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
       const alreadyAdded = tenders
         .filter((t) => t.method === 'CREDIT')
         .reduce((sum, t) => sum + t.amountCents, 0);
-      if (customer.creditLimitCents && currentOwed + alreadyAdded + applyCents > customer.creditLimitCents) {
+      if (customer.creditLimitCents != null && currentOwed + alreadyAdded + applyCents > customer.creditLimitCents) {
         setError(
           `Exceeds ${customer.name}'s credit limit (${formatMoney(customer.creditLimitCents, sym)}).`,
         );
@@ -194,7 +209,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
     syncRemainingToInput(next);
   };
 
-  const activeCredits = storeCredits.filter((c) => c.status === 'ACTIVE' && c.remainingCents > 0);
+  const activeCredits = storeCredits.filter(c => c.status === 'ACTIVE' && c.remainingCents > 0 && (!c.customerId || c.customerId === customer?.id));
 
   return (
     <div
@@ -209,12 +224,12 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
           <div>
             <h2 className="text-lg font-semibold text-[#111827]">Payment & Split Tender</h2>
             <p className="text-xs text-[#6B7280] mt-0.5">
-              Combine cash, card, QR wallet, or store credit until balance reaches zero.
+              Record payments here. Confirm card and digital payments on the terminal first.
             </p>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={back}
             aria-label="Close payment modal"
             className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#EEF1F5]"
           >
@@ -335,7 +350,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
                   {activeMethod === 'KOKO' ? 'Koko' : 'Mintpay'} 3 interest-free installments
                 </span>
                 <span className="font-semibold font-numeric text-[#0F766E]">
-                  3 × {formatMoney(Math.round(Math.max(0, parseMoneyToCents(amountInput)) / 3), sym)}
+                  3 × {formatMoney(Math.round(Math.max(0, enteredCents || 0) / 3), sym)}
                 </span>
               </div>
             )}
@@ -343,12 +358,12 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
             {activeMethod === 'QR' && (
               <button
                 type="button"
-                disabled={summary.balanceDueCents <= 0 || parseMoneyToCents(amountInput) <= 0}
+                disabled={summary.balanceDueCents <= 0 || !(enteredCents > 0 && enteredCents <= summary.balanceDueCents)}
                 onClick={() => setShowLankaQr(true)}
                 className="w-full min-h-[44px] px-4 rounded-lg border border-[#0F766E] bg-[#ECFDF5] text-[#0F766E] text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-[#D1FAE5] disabled:opacity-40 transition-colors"
               >
                 <QrCode className="w-4 h-4" />
-                Show Scannable LankaQR ({formatMoney(Math.min(parseMoneyToCents(amountInput) || summary.balanceDueCents, summary.balanceDueCents), sym)})
+                Show Scannable LankaQR ({formatMoney(Math.min(enteredCents || summary.balanceDueCents, summary.balanceDueCents), sym)})
               </button>
             )}
 
@@ -516,7 +531,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
         <div className="flex items-center justify-between gap-3 px-6 py-4 border-t border-[#E2E6EC] bg-white">
           <button
             type="button"
-            onClick={onClose}
+            onClick={back}
             className="min-h-[46px] px-5 rounded-lg border border-[#E2E6EC] text-sm font-medium text-[#4B5563] hover:bg-[#F6F7F9]"
           >
             Back to Basket
@@ -535,7 +550,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
       {qrReady && showLankaQr && (
         <LankaQrModal
           amountCents={Math.min(
-            parseMoneyToCents(amountInput) || summary.balanceDueCents,
+            enteredCents || summary.balanceDueCents,
             summary.balanceDueCents,
           )}
           reference={`${activeStore?.code || 'CMB'}-${Date.now().toString().slice(-6)}`}
@@ -543,7 +558,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
           branch={activeStore ?? settings.stores[0]}
           onConfirmPaid={(ref) => {
             const amt = Math.min(
-              parseMoneyToCents(amountInput) || summary.balanceDueCents,
+              enteredCents || summary.balanceDueCents,
               summary.balanceDueCents,
             );
             const id = `ten-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;

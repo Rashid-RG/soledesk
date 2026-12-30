@@ -15,6 +15,7 @@ import {
   formatMoney,
   formatVariantBadge,
   getTenderLabel,
+  refundForUnit,
 } from '../domain/posMath';
 import { SizeMatrixModal } from '../components/SizeMatrixModal';
 import { ReceiptModal } from '../components/ReceiptModal';
@@ -72,7 +73,7 @@ export const ExchangesPage: React.FC = () => {
       .filter((it) => returnSelection[it.variantId]?.selected && it.qty - it.returnedQty > 0)
       .map((it) => {
         const cfg = returnSelection[it.variantId];
-        const perUnitNet = Math.round(it.lineTotalCents / Math.max(1, it.qty));
+        const perUnitNet = refundForUnit(it.lineTotalCents, it.qty, it.returnedQty);
         return {
           variantId: it.variantId,
           styleName: it.styleName,
@@ -523,9 +524,9 @@ export const ExchangesPage: React.FC = () => {
                     </label>
                   )}
 
-                  {settlement.direction === 'COLLECT' && (
+                  {(settlement.direction === 'COLLECT' || (settlement.direction === 'CREDIT_OR_REFUND' && !issueCredit)) && (
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs text-[#4B5563]">Collect via:</span>
+                      <span className="text-xs text-[#4B5563]">{settlement.direction === 'COLLECT' ? 'Collect via' : 'Refund via'}</span>
                       {(['CASH', 'CARD', 'QR', 'KOKO', 'MINTPAY', 'BANK_TRANSFER'] as TenderMethod[])
                         .filter(m => m !== 'QR' || hasMerchant(db.settings.lankaQrMerchantId, db.settings.lankaQrBankCode))
                         .map((m) => (

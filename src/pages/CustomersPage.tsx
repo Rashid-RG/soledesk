@@ -10,6 +10,7 @@ import {
   formatWhatsAppReceipt,
   getTenderLabel,
   parseMoneyToCents,
+  parsePaymentCents,
 } from '../domain/posMath';
 import { buildCustomersCsv, downloadCsv } from '../domain/csv';
 
@@ -114,8 +115,11 @@ export const CustomersPage: React.FC = () => {
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!payingCustomer) return;
-    const cents = parseMoneyToCents(payAmount);
-    if (cents <= 0) return;
+    const cents = parsePaymentCents(payAmount);
+    if (!Number.isSafeInteger(cents) || cents <= 0) {
+      pushToast('Enter a positive payment with up to two decimal places.', 'warn');
+      return;
+    }
     const recorded = await recordCreditPayment({
       customerId: payingCustomer.id,
       amountCents: cents,

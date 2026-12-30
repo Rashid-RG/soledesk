@@ -1,6 +1,8 @@
 import type {
   CartItem,
   CreditPayment,
+  ExchangeRecord,
+  POSDatabaseSnapshot,
   DiscountSpec,
   Sale,
   ShiftSession,
@@ -68,6 +70,15 @@ export function formatMoney(cents: number, symbol = 'Rs. '): string {
   const frac = String(abs % 100).padStart(2, '0');
   const formattedWhole = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   return `${sign}${symbol}${formattedWhole}.${frac}`;
+}
+
+// Payment and drawer counts must distinguish an explicit zero from a typo.
+export function parsePaymentCents(raw: string): number {
+  const value = raw.trim();
+  if (!/^(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?|\.\d{1,2})$/.test(value)) return NaN;
+  const [whole, fraction = ''] = value.replaceAll(',', '').split('.');
+  const cents = Number(whole + fraction.padEnd(2, '0'));
+  return Number.isSafeInteger(cents) ? cents : NaN;
 }
 
 export function parseMoneyToCents(raw: string): number {
@@ -264,10 +275,22 @@ export function aggregateStockFromMovements(
   return map;
 }
 
+export function expectedDrawer(shift: ShiftSession, db: POSDatabaseSnapshot) {
+  const belongs = (row: { shiftId?: string | null }) => row.shiftId === shift.id;
+  return computeExpectedShiftCash(shift, db.sales.filter(belongs),
+    (db.creditPayments ?? []).filter(belongs), db.exchanges.filter(belongs));
+}
+
+// Allocate leftover cents across units so partial returns can never exceed the paid line.
+export function refundForUnit(lineTotal: number, qty: number, returned: number) {
+  return Math.floor(lineTotal / qty) + (returned < lineTotal % qty ? 1 : 0);
+}
+
 export function computeExpectedShiftCash(
   shift: ShiftSession,
   salesInShift: Sale[],
   creditPaymentsInShift: CreditPayment[] = [],
+  exchangesInShift: ExchangeRecord[] = [],
 ): number {
   let expected = shift.openingFloatCents;
   for (const adj of shift.adjustments) {
@@ -284,6 +307,11 @@ export function computeExpectedShiftCash(
   for (const payment of creditPaymentsInShift) {
     if (payment.method === 'CASH') {
       expected += payment.amountCents;
+    }
+  }
+  for (const exchange of exchangesInShift) {
+    if (exchange.settlementMethod === 'CASH' && !exchange.issuedCreditNoteId) {
+      expected += exchange.netDeltaCents;
     }
   }
   return expected;

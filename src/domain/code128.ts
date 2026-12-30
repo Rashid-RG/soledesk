@@ -46,7 +46,7 @@ export function encodeCode128B(rawText: string): Code128Bars {
   codes.push(STOP);
 
   const bars: Array<{ x: number; width: number }> = [];
-  const quietZone = 8;
+  const quietZone = 10;
   let x = quietZone;
 
   for (const code of codes) {

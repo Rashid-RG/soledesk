@@ -441,6 +441,15 @@ export async function commitSnapshot(
   }
 }
 
+// A wake or back/forward-cache resume must not silently reopen an older register.
+export async function readRegisterRevision() {
+  const db = await getDB();
+  const tx = db.transaction('meta');
+  const [version, exists] = await Promise.all([tx.store.get('revision'), tx.store.count('settings'), tx.done]);
+  if (!exists) throw new RegisterChangedError();
+  return revisionOf(version);
+}
+
 export async function loadLocalSnapshot(): Promise<StoredRegister | null> {
   const db = await getDB();
   const tx = db.transaction(['meta', 'snapshots', ...COLLECTION_STORES], 'readonly');
