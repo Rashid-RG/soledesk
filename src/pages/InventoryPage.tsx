@@ -1,3 +1,5 @@
+import { BulkEdit, StockCount } from '../components/InventoryTools';
+import { StockPlanner } from '../components/StockPlanner';
 import React, { useMemo, useState } from 'react';
 import {
   Archive,
@@ -73,7 +75,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
     setPendingMgrAction({ title, description, action });
   };
 
-  const [tab, setTab] = useState<'catalog' | 'ledger' | 'transfers'>('catalog');
+  const [tab, setTab] = useState<'catalog' | 'ledger' | 'transfers' | 'plan' | 'count' | 'bulk'>('catalog');
   const [ledgerQuery, setLedgerQuery] = useState('');
   const [query, setQuery] = useState('');
   const [lowStockOnly, setLowStockOnly] = useState(false);
@@ -145,7 +147,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
   }, [db.styles, variantsByStyle, query, lowStockOnly]);
 
   const totalUnits = db.variants.reduce((s, v) => s + v.stockQty, 0);
-  const lowSkuCount = db.variants.filter((v) => v.stockQty <= v.reorderPoint).length;
+  const activeStyles = new Set(db.styles.filter(s=>s.active).map(s=>s.id));
+  const lowSkuCount = db.variants.filter(v=>activeStyles.has(v.styleId) && v.stockQty<=v.reorderPoint).length;
   const totalCostValue = db.variants.reduce((sum, v) => {
     const st = db.styles.find((s) => s.id === v.styleId);
     return sum + v.stockQty * (st?.costPriceCents ?? 0);
@@ -342,7 +345,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
   };
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-6">
+    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-6">
       {issues.length > 0 && (
         <details className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
           <summary className="font-semibold cursor-pointer">Stock review needed · {issues.length} flags</summary>
@@ -363,7 +366,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-1 bg-white border border-[#E2E6EC] rounded-lg">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-[#E2E6EC] rounded-lg">
             <button
               type="button"
               onClick={() => setTab('catalog')}
@@ -436,9 +439,9 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
       </div>
 
       {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-4">
         {[
-          { label: 'Active Products', value: String(db.styles.length) },
+          { label: 'Active Products', value: String(db.styles.filter(s=>s.active).length) },
           { label: `Units On Hand (${activeStore.code})`, value: String(totalUnits) },
           { label: 'Low / Out SKUs', value: String(lowSkuCount), warn: lowSkuCount > 0 },
           {
@@ -446,7 +449,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
             value: isManager ? formatMoney(totalCostValue, sym) : 'Manager Only',
           },
         ].map((k) => (
-          <div key={k.label} className="bg-white border border-[#E2E6EC] rounded-xl px-5 py-4">
+          <div key={k.label} className="bg-white border border-[#E2E6EC] rounded-xl px-3 py-3 break-words">
             <div className="text-xs text-[#6B7280]">{k.label}</div>
             <div
               className={`text-xl font-bold font-numeric mt-1 ${
@@ -459,7 +462,14 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
         ))}
       </div>
 
-      {tab === 'transfers' ? (
+      {isManager && <nav aria-label="Inventory tools" className="stock-row">
+        {([['plan','Stock planner'],['count','Stock count'],['bulk','Bulk edit']] as const).map(([key,label])=>
+          <button key={key} aria-pressed={tab===key} className={tab===key?'stock-primary':'stock-button'} onClick={()=>setTab(key)}>{label}</button>)}
+      </nav>}
+      {isManager && tab === 'plan' ? <StockPlanner/> :
+       isManager && tab === 'count' ? <StockCount key={db.auditLogs.find(a=>a.stockCount)?.id}/> :
+       isManager && tab === 'bulk' ? <BulkEdit key={db.auditLogs.find(a=>a.action==='BULK_EDIT')?.id}/> :
+       tab === 'transfers' ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>

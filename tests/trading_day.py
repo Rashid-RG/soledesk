@@ -224,7 +224,7 @@ def run(pw, directory, url):
         for mode, width, height in [('50×30mm',50,30),('60×40mm',60,40),('A4 Sheet',210,297)]:
             btn(re.compile('^' + mode + '$', re.I))
             btn('Print 1 Label')
-            verify_paper(p, width, height, code, [code])
+            verify_paper(p, width, height, code, [code, product['sku']])
         btn(re.compile('50×30mm', re.I))
         p.get_by_label('Copies for ' + product['sku']).fill('2')
         btn('Print 2 Labels')

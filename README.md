@@ -2,6 +2,65 @@
 
 SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for footwear and lifestyle retail counters (with Sri Lanka LKR, VAT/SSCL Tax Invoice, LankaQR, Koko/Mintpay, and WhatsApp receipt support).
 
+## Phase 7E · Stock and purchasing
+
+**0.7.4-test.1 · TEST only.** Manager tools use the local shop database.
+No re-import, migration of stock balances or relabelling is required.
+Keep a verified shop backup before live stock work.
+
+### Decide what to buy
+
+Open **Inventory → Stock planner**. Select 30, 60 or 90 calendar days in the
+shop time zone (default Asia/Colombo) and 7–60 days of extra stock cover.
+Choose a style or supplier before comparing **By size** and **By colour**.
+Labels such as UK 6½, UK 7/8 and EU 42⅔ stay separate. Quantities are pairs
+for footwear and units for other products.
+
+- Sales include replacement pairs. Returns reduce demand on the return date.
+  Voids are excluded. Fast moving means at least one net unit per week on
+  average. Dead stock has units on hand but no sales or recorded additions
+  during the period, excluding styles created in that period.
+- Daily demand is positive net units divided by days. The low-stock level
+  is the larger of the SKU reorder point and projected sales during supplier
+  lead time, rounded up. Unknown lead times use seven days.
+- When on-hand plus outstanding orders and inbound transfers is at or below
+  this level, the suggestion fills lead time plus extra cover, to at least
+  one unit above the low-stock level. Flagged and dead stock have no
+  automatic suggestion. Check seasonal needs, supply delays and stockouts.
+  Older records without a branch are excluded at multi-branch shops.
+- Filter to one supplier and choose **Review reorder**. Check every quantity
+  and LKR cost. Issuing an order records it locally. Export the order CSV
+  to share with the supplier. No order or payment is sent automatically.
+
+### Receive, label and count
+
+Use **Suppliers → New PO** to search the full active catalogue. Set agreed
+unit costs on the PO. Receiving uses these costs for supplier balances and
+leaves catalogue costs intact. Choose **Receive Shipment**, enter the
+supplier's delivery reference and accepted quantities, then review and
+post. Use a distinct reference for each partial delivery. Cancel only
+unreceived orders. Supplier payments remain in the owner dashboard.
+
+In **Labels**, load an individual receipt, scan a code, or choose one label
+per stocked SKU or unit on hand. Check box sizes and optional selling prices.
+Print each batch separately (50 roll labels or 54 A4 labels per batch).
+
+For a **Stock count**, pause stock movements and count at the active branch.
+A scan followed by Enter increments the counted quantity. A blank leaves
+the SKU unchanged. Zero explicitly records an empty shelf. Unposted work
+stays on this screen only. Export a preview before leaving. Review differences,
+give a reason and post once. Download the posted CSV for the original and
+counted quantities, signed differences and estimated value at catalogue cost.
+
+**Bulk edit** changes selected styles across branches. Preview brand, supplier,
+cost, fixed or percentage selling prices and per-SKU reorder points. Blank
+fields, stock, price overrides, held baskets and old invoices are preserved.
+Finish or hold any live basket before posting counts or bulk edits.
+
+Run `npm test` for planning, permissions, receipts and transaction failures.
+After `npm run pack:windows`, run `python tests/inventory.py` to exercise the
+embedded offline counter with disposable data.
+
 ## Phase 7D · Cashier and customer experience
 
 **0.7.3-test.1 · TEST only.** The English register uses the current branch,

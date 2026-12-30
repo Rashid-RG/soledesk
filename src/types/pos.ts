@@ -475,7 +475,18 @@ export interface BusinessPosting {
   reverses?: string;
 }
 
+export interface CountLine {
+  variantId: string;
+  sku: string;
+  description: string;
+  expected: number;
+  counted: number;
+  unitCostCents: number;
+}
+
 export interface AuditLogEntry {
+  stockCount?: { storeId: string; note: string; lines: CountLine[] };
+  delivery?: { storeId: string; supplierId: string; reference: string; items: { variantId: string; sku: string; qty: number }[] };
   business?: BusinessPosting;
   id: string;
   operatorId: string;

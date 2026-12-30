@@ -1,32 +1,31 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { PackageCheck, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
-import type { PurchaseOrder, PurchaseOrderLine, Supplier } from '../types/pos';
-import { formatMoney, formatVariantBadge } from '../domain/posMath';
+import type { PurchaseOrder, Supplier } from '../types/pos';
+import { formatMoney } from '../domain/posMath';
+import { atBranch, box, stockCsv } from '../domain/stockPlan';
+import { downloadCsv } from '../domain/csv';
+import { PurchaseEditor, ReceiveEditor } from '../components/PurchaseEditor';
+import { StockPlanner } from '../components/StockPlanner';
+import { useStockPost } from '../components/StockCommon';
 
 export const SuppliersPage: React.FC = () => {
-  const {
-    db,
-    lowStockVariants,
-    upsertSupplier,
-    deleteSupplier,
-    createPurchaseOrder,
-    updatePOStatus,
-    receivePOLines,
-  } = usePOS();
+  const {db,activeStore}=usePOS();
+  const {save,error,busy,setError}=useStockPost();
+  const [filter,setFilter]=useState('');
+  const [outstanding,setOutstanding]=useState(false);
+  const orders=db.purchaseOrders.filter(po=>(!outstanding || po.status==='ORDERED' || po.status==='PARTIAL') &&
+    [po.poNumber,po.supplierName,po.notes,...po.lines.map(l=>l.sku)].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
+  const exportOrder=(po:PurchaseOrder)=>downloadCsv(po.poNumber+'.csv',stockCsv([
+    ['Order','Supplier','Branch','Expected','Style','SKU','Colour','Box size','Width','Ordered','Received','Outstanding','Unit cost '+db.settings.currencyCode,'Notes'],
+    ...po.lines.map(l=>[po.poNumber,po.supplierName,db.settings.stores.find(s=>s.id===po.storeId)?.code ?? '',po.expectedDate,
+      l.styleName,l.sku,l.colorway,box(l),l.width,l.orderedQty,l.receivedQty,po.status==='CANCELLED'?0:l.orderedQty-l.receivedQty,(l.unitCostCents/100).toFixed(2),po.notes]),
+  ]));
   const sym = db.settings.currencySymbol;
 
   const [tab, setTab] = useState<'pos' | 'alerts' | 'suppliers'>('pos');
   const [receivingPO, setReceivingPO] = useState<PurchaseOrder | null>(null);
-  const [receiveCounts, setReceiveCounts] = useState<Record<string, number>>({});
-  const [showNewPO, setShowNewPO] = useState(false);
-  const [poSupplierId, setPoSupplierId] = useState(db.suppliers[0]?.id ?? '');
-  const [poExpected, setPoExpected] = useState(
-    new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
-  );
-  const [poNotes, setPoNotes] = useState('');
-  const [poDraftQty, setPoDraftQty] = useState<Record<string, number>>({});
-
+  const [showNewPO,setShowNewPO]=useState(false);
   const [showAddSupplier, setShowAddSupplier] = useState(false);
   const [editingSupId, setEditingSupId] = useState<string | null>(null);
   const [supName, setSupName] = useState('');
@@ -35,71 +34,6 @@ export const SuppliersPage: React.FC = () => {
   const [supEmail, setSupEmail] = useState('');
   const [supLead, setSupLead] = useState('7');
 
-  const lowByStyle = useMemo(() => {
-    const map = new Map<string, typeof lowStockVariants>();
-    lowStockVariants.forEach((v) => {
-      const arr = map.get(v.styleId) ?? [];
-      arr.push(v);
-      map.set(v.styleId, arr);
-    });
-    return map;
-  }, [lowStockVariants]);
-
-  const openReceive = (po: PurchaseOrder) => {
-    const defaults: Record<string, number> = {};
-    po.lines.forEach((l) => {
-      defaults[l.variantId] = Math.max(0, l.orderedQty - l.receivedQty);
-    });
-    setReceiveCounts(defaults);
-    setReceivingPO(po);
-  };
-
-  const handleConfirmReceive = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!receivingPO) return;
-    receivePOLines(receivingPO.id, receiveCounts);
-    setReceivingPO(null);
-  };
-
-  const handleCreatePO = (e: React.FormEvent) => {
-    e.preventDefault();
-    const supplier = db.suppliers.find((s) => s.id === poSupplierId);
-    if (!supplier) return;
-    const lines: PurchaseOrderLine[] = Object.entries(poDraftQty)
-      .filter(([, q]) => q > 0)
-      .map(([variantId, orderedQty]) => {
-        const v = db.variants.find((x) => x.id === variantId)!;
-        const s = db.styles.find((st) => st.id === v.styleId)!;
-        return {
-          variantId,
-          styleId: s.id,
-          styleName: s.name,
-          colorway: v.colorway,
-          euSize: v.euSize,
-          ...(v.sizeLabel ? { sizeLabel: v.sizeLabel } : {}),
-          width: v.width,
-          sku: v.sku,
-          orderedQty,
-          receivedQty: 0,
-          unitCostCents: s.costPriceCents,
-        };
-      });
-    if (lines.length === 0) return;
-
-    createPurchaseOrder({
-      supplierId: supplier.id,
-      supplierName: supplier.name,
-      status: 'ORDERED',
-      lines,
-      totalCostCents: lines.reduce((s, l) => s + l.orderedQty * l.unitCostCents, 0),
-      expectedDate: poExpected,
-      notes: poNotes,
-    });
-    setShowNewPO(false);
-    setPoDraftQty({});
-    setPoNotes('');
-  };
-
   const openNewSupplier = () => {
     setEditingSupId(null);
     setSupName('');
@@ -107,6 +41,7 @@ export const SuppliersPage: React.FC = () => {
     setSupPhone('');
     setSupEmail('');
     setSupLead('7');
+    setError('');
     setShowAddSupplier(true);
   };
 
@@ -117,10 +52,11 @@ export const SuppliersPage: React.FC = () => {
     setSupPhone(sup.phone);
     setSupEmail(sup.email);
     setSupLead(String(sup.leadTimeDays));
+    setError('');
     setShowAddSupplier(true);
   };
 
-  const handleAddSupplier = (e: React.FormEvent) => {
+  const handleAddSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supName.trim()) return;
     const existing = editingSupId ? db.suppliers.find((s) => s.id === editingSupId) : undefined;
@@ -130,17 +66,17 @@ export const SuppliersPage: React.FC = () => {
       contactName: supContact.trim() || 'Sales Desk',
       phone: supPhone.trim(),
       email: supEmail.trim(),
-      leadTimeDays: Number.parseInt(supLead, 10) || 7,
+      leadTimeDays: Number(supLead),
       notes: existing?.notes ?? '',
       createdAt: existing?.createdAt ?? new Date().toISOString(),
     };
-    upsertSupplier(sup);
+    if (!await save(db,{kind:'SUPPLIER_SAVED',supplier:sup,adding:!editingSupId},'Supplier saved')) return;
     setShowAddSupplier(false);
     setEditingSupId(null);
   };
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-6">
+    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
@@ -151,18 +87,18 @@ export const SuppliersPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 p-1 bg-white border border-[#E2E6EC] rounded-lg">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-[#E2E6EC] rounded-lg">
             {[
               { id: 'pos' as const, label: `Purchase Orders (${db.purchaseOrders.length})` },
-              { id: 'alerts' as const, label: `Reorder Alerts (${lowStockVariants.length})` },
+              { id: 'alerts' as const, label: 'Reorder alerts' },
               { id: 'suppliers' as const, label: `Suppliers (${db.suppliers.length})` },
             ].map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`min-h-[36px] px-3 text-xs font-medium rounded-md whitespace-nowrap ${
+                className={`min-h-[44px] px-3 text-xs font-medium rounded-md whitespace-nowrap ${
                   tab === t.id ? 'bg-[#0F766E] text-white' : 'text-[#4B5563] hover:bg-[#F6F7F9]'
                 }`}
               >
@@ -173,7 +109,7 @@ export const SuppliersPage: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setShowNewPO(true)}
+            disabled={!db.suppliers.length} onClick={() => setShowNewPO(true)}
             className="min-h-[42px] px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1F2937] whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
@@ -184,10 +120,18 @@ export const SuppliersPage: React.FC = () => {
 
       {tab === 'pos' && (
         <div className="space-y-4">
-          {db.purchaseOrders.map((po) => {
+          {!db.suppliers.length && <button className="stock-primary" onClick={openNewSupplier}>Add your first supplier</button>}
+          <div className="stock-row">
+            <input className="stock-input min-w-0 flex-1" aria-label="Find purchase orders" placeholder="PO number, supplier or SKU" value={filter} onChange={e=>setFilter(e.target.value)}/>
+            <label><input type="checkbox" checked={outstanding} onChange={e=>setOutstanding(e.target.checked)}/> Awaiting delivery</label>
+          </div>
+          {!orders.length && <p>No matching purchase orders.</p>}
+          {orders.map((po) => {
             const totalOrdered = po.lines.reduce((s, l) => s + l.orderedQty, 0);
             const totalReceived = po.lines.reduce((s, l) => s + l.receivedQty, 0);
-            const canReceive = po.status === 'ORDERED' || po.status === 'PARTIAL';
+            const local=atBranch(db,po.storeId);
+            const canReceive = local && (po.status === 'ORDERED' || po.status === 'PARTIAL');
+            const branch=db.settings.stores.find(s=>s.id===po.storeId)?.code ?? (local?activeStore.code:'Check original branch');
             return (
               <div key={po.id} className="bg-white border border-[#E2E6EC] rounded-xl overflow-hidden">
                 <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-4">
@@ -209,19 +153,22 @@ export const SuppliersPage: React.FC = () => {
                       </span>
                     </div>
                     <p className="text-xs text-[#6B7280] mt-0.5">
-                      {po.supplierName} · Expected {po.expectedDate} · {totalReceived}/{totalOrdered} units received
+                      {branch} · {po.supplierName} · Expected {po.expectedDate} · {totalReceived}/{totalOrdered} units received
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-3">
+                  <div className="stock-row">
                     <span className="text-base font-bold font-numeric text-[#111827]">
                       {formatMoney(po.totalCostCents, sym)}
                     </span>
-                    {po.status === 'DRAFT' && (
+                    <button className="stock-button" onClick={()=>exportOrder(po)}>Export order</button>
+                    {local && ['DRAFT','ORDERED'].includes(po.status) && !totalReceived && <button className="stock-button" disabled={busy}
+                      onClick={()=>{if (window.confirm('Cancel '+po.poNumber+'? The order will remain in the history.')) void save(db,{kind:'PO_CANCELLED',poId:po.id},'Order cancelled');}}>Cancel order</button>}
+                    {local && po.status === 'DRAFT' && (
                       <button
                         type="button"
-                        onClick={() => updatePOStatus(po.id, 'ORDERED')}
-                        className="min-h-[38px] px-3.5 rounded-lg border border-[#E2E6EC] text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
+                        onClick={() => save(db,{kind:'PO_ORDERED',poId:po.id},'Order issued')}
+                        className="min-h-[44px] px-3.5 rounded-lg border border-[#E2E6EC] text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
                       >
                         Mark Ordered
                       </button>
@@ -229,8 +176,8 @@ export const SuppliersPage: React.FC = () => {
                     {canReceive && (
                       <button
                         type="button"
-                        onClick={() => openReceive(po)}
-                        className="min-h-[38px] px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D645E]"
+                        onClick={() => setReceivingPO(po)}
+                        className="min-h-[44px] px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D645E]"
                       >
                         <PackageCheck className="w-4 h-4" />
                         Receive Shipment
@@ -239,12 +186,14 @@ export const SuppliersPage: React.FC = () => {
                   </div>
                 </div>
                 <div className="px-5 pb-4 border-t border-[#F1F3F5] pt-3 flex flex-wrap gap-2 text-[11px] font-numeric text-[#4B5563]">
+                  {po.notes && <p className="w-full">{po.notes}</p>}
+                  {db.auditLogs.filter(a=>a.delivery && a.referenceId===po.id).map(a=><p key={a.id} className="w-full text-teal-800">{a.detail} · {a.operatorName}</p>)}
                   {po.lines.map((l) => (
                     <span
                       key={l.variantId}
                       className="px-2 py-1 rounded bg-[#F6F7F9] border border-[#E2E6EC]"
                     >
-                      {l.sku}: {l.receivedQty}/{l.orderedQty}
+                      {l.sku} · {l.colorway} · {box(l)} · {l.width} · {l.receivedQty}/{l.orderedQty}
                     </span>
                   ))}
                 </div>
@@ -254,66 +203,8 @@ export const SuppliersPage: React.FC = () => {
         </div>
       )}
 
-      {tab === 'alerts' && (
-        <div className="space-y-4">
-          {Array.from(lowByStyle.entries()).map(([styleId, vars]) => {
-            const st = db.styles.find((s) => s.id === styleId);
-            if (!st) return null;
-            return (
-              <div key={styleId} className="bg-white border border-[#E2E6EC] rounded-xl p-5 space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-sm font-semibold text-[#111827]">{st.name}</h2>
-                    <p className="text-xs text-[#6B7280]">
-                      {st.brand} · {vars.length} SKU(s) at or below reorder threshold
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextDraft: Record<string, number> = {};
-                      vars.forEach((v) => {
-                        nextDraft[v.id] = Math.max(2, v.reorderPoint * 2 - v.stockQty);
-                      });
-                      setPoDraftQty(nextDraft);
-                      setPoSupplierId(st.supplierId || db.suppliers[0]?.id || '');
-                      setShowNewPO(true);
-                    }}
-                    className="min-h-[36px] px-3.5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold"
-                  >
-                    Draft Reorder PO
-                  </button>
-                </div>
-                <div className="flex flex-wrap gap-2 text-xs font-numeric">
-                  {vars.slice(0, 14).map((v) => (
-                    <span
-                      key={v.id}
-                      className={`px-2.5 py-1 rounded border ${
-                        v.stockQty === 0
-                          ? 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
-                          : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
-                      }`}
-                    >
-                      {v.colorway}{' '}
-                      {formatVariantBadge(
-                        v.euSize,
-                        v.width,
-                        db.settings.primarySizeScale,
-                        v.sizeLabel,
-                        st.productType,
-                      )}
-                      : {v.stockQty}/{v.reorderPoint}
-                    </span>
-                  ))}
-                  {vars.length > 14 && (
-                    <span className="px-2 py-1 text-[#6B7280]">+{vars.length - 14} more</span>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {error && !showAddSupplier && <p role="alert" className="stock-warning">{error}</p>}
+      {tab==='alerts' && <StockPlanner alerts/>}
 
       {tab === 'suppliers' && (
         <div className="space-y-4">
@@ -321,7 +212,7 @@ export const SuppliersPage: React.FC = () => {
             <button
               type="button"
               onClick={openNewSupplier}
-              className="min-h-[38px] px-4 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
+              className="min-h-[44px] px-4 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
             >
               + Add Supplier
             </button>
@@ -348,7 +239,7 @@ export const SuppliersPage: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => deleteSupplier(sup.id)}
+                      onClick={()=>{if(window.confirm('Remove '+sup.name+'?')) void save(db,{kind:'SUPPLIER_REMOVED',supplierId:sup.id},'Supplier removed');}}
                       aria-label={`Delete ${sup.name}`}
                       className="p-1.5 rounded-lg border border-[#E2E6EC] text-[#6B7280] hover:text-[#DC2626] hover:border-[#FECACA]"
                     >
@@ -366,192 +257,8 @@ export const SuppliersPage: React.FC = () => {
         </div>
       )}
 
-      {/* Receive Shipment Modal */}
-      {receivingPO && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Receive ${receivingPO.poNumber}`}
-        >
-          <form
-            onSubmit={handleConfirmReceive}
-            className="w-full max-w-xl bg-white border border-[#E2E6EC] rounded-xl shadow-xl overflow-hidden"
-          >
-            <div className="flex items-center justify-between px-6 py-4 border-b border-[#E2E6EC]">
-              <div>
-                <h2 className="text-base font-semibold text-[#111827]">
-                  Receive Shipment · {receivingPO.poNumber}
-                </h2>
-                <p className="text-xs text-[#6B7280]">{receivingPO.supplierName}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setReceivingPO(null)}
-                aria-label="Close receive modal"
-                className="p-1.5 text-[#6B7280] hover:bg-[#EEF1F5] rounded-lg"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-6 max-h-96 overflow-y-auto divide-y divide-[#F1F3F5]">
-              {receivingPO.lines.map((line) => {
-                const remaining = Math.max(0, line.orderedQty - line.receivedQty);
-                return (
-                  <div key={line.variantId} className="py-3 flex items-center justify-between gap-4">
-                    <div>
-                      <div className="text-sm font-semibold text-[#111827]">
-                        {line.styleName} · {line.colorway}
-                      </div>
-                      <div className="text-xs font-numeric text-[#6B7280]">
-                        {formatVariantBadge(
-                          line.euSize,
-                          line.width,
-                          db.settings.primarySizeScale,
-                          line.sizeLabel,
-                        )}{' '}
-                        · Remaining {remaining} of {line.orderedQty}
-                      </div>
-                    </div>
-                    <input
-                      type="number"
-                      min={0}
-                      max={remaining}
-                      value={receiveCounts[line.variantId] ?? 0}
-                      onChange={(e) =>
-                        setReceiveCounts((prev) => ({
-                          ...prev,
-                          [line.variantId]: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
-                        }))
-                      }
-                      aria-label={`Receive quantity for ${line.sku}`}
-                      className="w-20 min-h-[40px] px-2 text-center font-numeric font-bold rounded-lg border border-[#E2E6EC]"
-                    />
-                  </div>
-                );
-              })}
-            </div>
-            <div className="flex justify-end gap-2 px-6 py-4 border-t border-[#E2E6EC] bg-[#F6F7F9]">
-              <button
-                type="button"
-                onClick={() => setReceivingPO(null)}
-                className="min-h-[40px] px-4 rounded-lg border border-[#E2E6EC] bg-white text-xs font-medium"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="min-h-[40px] px-5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold"
-              >
-                Post to Stock Ledger
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* New PO Modal */}
-      {showNewPO && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Create purchase order"
-        >
-          <form
-            onSubmit={handleCreatePO}
-            className="w-full max-w-xl bg-white border border-[#E2E6EC] rounded-xl shadow-xl overflow-hidden flex flex-col max-h-[90vh]"
-          >
-            <div className="flex items-center justify-between px-6 py-4 border-b border-[#E2E6EC]">
-              <h2 className="text-base font-semibold text-[#111827]">Create Purchase Order</h2>
-              <button
-                type="button"
-                onClick={() => setShowNewPO(false)}
-                aria-label="Close new PO modal"
-                className="p-1.5 text-[#6B7280] hover:bg-[#EEF1F5] rounded-lg"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-6 overflow-y-auto space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-[#4B5563] mb-1">Supplier</label>
-                  <select
-                    value={poSupplierId}
-                    onChange={(e) => setPoSupplierId(e.target.value)}
-                    className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white"
-                  >
-                    {db.suppliers.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-[#4B5563] mb-1">Expected Delivery</label>
-                  <input
-                    type="date"
-                    value={poExpected}
-                    onChange={(e) => setPoExpected(e.target.value)}
-                    className="w-full min-h-[40px] px-2.5 font-numeric rounded-lg border border-[#E2E6EC]"
-                  />
-                </div>
-              </div>
-              <div className="border border-[#E2E6EC] rounded-lg max-h-60 overflow-y-auto divide-y divide-[#F1F3F5]">
-                {lowStockVariants.slice(0, 20).map((v) => {
-                  const st = db.styles.find((s) => s.id === v.styleId);
-                  return (
-                    <div key={v.id} className="px-3 py-2 flex items-center justify-between gap-2">
-                      <div>
-                        <div className="font-semibold text-[#111827]">{st?.name}</div>
-                        <div className="text-[#6B7280] font-numeric">
-                          {v.sku} · On hand {v.stockQty}
-                        </div>
-                      </div>
-                      <input
-                        type="number"
-                        min={0}
-                        value={poDraftQty[v.id] ?? 0}
-                        onChange={(e) =>
-                          setPoDraftQty((prev) => ({
-                            ...prev,
-                            [v.id]: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
-                          }))
-                        }
-                        className="w-16 h-8 px-2 text-center font-numeric rounded border border-[#E2E6EC]"
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-              <input
-                value={poNotes}
-                onChange={(e) => setPoNotes(e.target.value)}
-                placeholder="Order notes for supplier…"
-                className="w-full min-h-[38px] px-3 rounded-lg border border-[#E2E6EC]"
-              />
-            </div>
-            <div className="flex justify-end gap-2 px-6 py-4 border-t border-[#E2E6EC] bg-[#F6F7F9]">
-              <button
-                type="button"
-                onClick={() => setShowNewPO(false)}
-                className="min-h-[40px] px-4 rounded-lg border border-[#E2E6EC] bg-white font-medium"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="min-h-[40px] px-5 rounded-lg bg-[#0F766E] text-white font-semibold"
-              >
-                Issue Purchase Order
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
+      {showNewPO && <PurchaseEditor close={()=>setShowNewPO(false)}/>}
+      {receivingPO && <ReceiveEditor po={receivingPO} close={()=>setReceivingPO(null)}/>}
       {/* Add Supplier Modal */}
       {showAddSupplier && (
         <div
@@ -562,7 +269,7 @@ export const SuppliersPage: React.FC = () => {
         >
           <form
             onSubmit={handleAddSupplier}
-            className="w-full max-w-md bg-white border border-[#E2E6EC] rounded-xl shadow-xl p-6 space-y-3 text-xs"
+            className="w-full max-h-[94dvh] overflow-y-auto max-w-md bg-white border border-[#E2E6EC] rounded-xl shadow-xl p-6 space-y-3 text-xs"
           >
             <div className="flex items-center justify-between pb-2">
               <h2 className="text-base font-semibold text-[#111827]">
@@ -576,10 +283,11 @@ export const SuppliersPage: React.FC = () => {
             <input value={supContact} onChange={(e) => setSupContact(e.target.value)} placeholder="Contact person" className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]" />
             <input value={supPhone} onChange={(e) => setSupPhone(e.target.value)} placeholder="Phone" className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]" />
             <input value={supEmail} onChange={(e) => setSupEmail(e.target.value)} placeholder="Email" className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]" />
-            <input type="number" value={supLead} onChange={(e) => setSupLead(e.target.value)} placeholder="Lead time (days)" className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]" />
+             {error && <p className="stock-warning" role="alert">{error}</p>}
+            <label className="stock-label">Lead time in days<input type="number" required min={0} max={365} step={1} value={supLead} onChange={(e) => setSupLead(e.target.value)} placeholder="Lead time (days)" className="stock-input" /></label>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setShowAddSupplier(false)} className="min-h-[38px] px-4 rounded-lg border border-[#E2E6EC]">Cancel</button>
-              <button type="submit" className="min-h-[38px] px-4 rounded-lg bg-[#0F766E] text-white font-semibold">Save Supplier</button>
+              <button type="button" onClick={() => setShowAddSupplier(false)} className="min-h-[44px] px-4 rounded-lg border border-[#E2E6EC]">Cancel</button>
+              <button type="submit" className="min-h-[44px] px-4 rounded-lg bg-[#0F766E] text-white font-semibold">Save Supplier</button>
             </div>
           </form>
         </div>

@@ -21,7 +21,7 @@ def check(page):
             r.onerror = () => reject(r.error)
           })
           const db = await read(indexedDB.open('soledesk-pos-db'))
-          const names = ['styles','variants','movements','sales']
+          const names = ['styles','variants','movements','sales','purchaseOrders']
           const tx = db.transaction(names)
           const rows = await Promise.all(names.map(n => read(tx.objectStore(n).getAll())))
           db.close()
@@ -101,6 +101,8 @@ def check(page):
         qty = next(i['stockQty'] for i in saved['variants'] if i['id'] == v['id'])
         assert v['stockQty'] == qty - int(any(i['variantId'] == v['id'] for i in items))
     print('PASS conflicts, editing, offline reopen, UK and EU box sizes, LKR checkout and stock')
+    from purchasing import drill
+    drill(page, click, visible, state)
 
 
 with tempfile.TemporaryDirectory() as folder, subprocess.Popen(

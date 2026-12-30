@@ -418,16 +418,16 @@ const POSShell: React.FC = () => {
             {activePage === 'sales' && <SalesHistoryPage />}
             {activePage === 'exchanges' && <ExchangesPage />}
             {activePage === 'inventory' && (
-              <InventoryPage
+              <InventoryPage key={activeStore.id}
                 onOpenLabelsForStyle={(styleId) => {
                   setLabelStyleId(styleId);
                   setActivePage('labels');
                 }}
               />
             )}
-            {activePage === 'labels' && <LabelsPage initialStyleId={labelStyleId} />}
+            {activePage === 'labels' && <LabelsPage key={activeStore.id} initialStyleId={labelStyleId} />}
             {activePage === 'customers' && <CustomersPage />}
-            {activeOperator.role === 'manager' && activePage === 'suppliers' && <SuppliersPage />}
+            {activeOperator.role === 'manager' && activePage === 'suppliers' && <SuppliersPage key={activeStore.id} />}
             {owner && activePage === 'business' && <BusinessPage navigate={navigate} />}
             {activePage === 'reports' && <ReportsPage />}
             {owner && activePage === 'settings' && <SettingsPage openBackups={openBackups} openLicense={openLicense} />}

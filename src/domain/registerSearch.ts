@@ -8,6 +8,19 @@ const normalize = (value: string) => value.toLowerCase().replace(/½/g, '.5')
 const isSize = (t: string) => /^(?:uk|eu|us|\d{1,2}(?:\.\d+|\+[12]\/3)?)$/.test(t);
 const isWidth = (t: string) => /^(?:narrow|standard|wide|extra-wide)$/.test(t);
 
+export function matchesBox(v:ShoeVariant, style:ShoeStyle, query:string) {
+  if (!query.trim()) return true;
+  const size = normalize(v.sizeLabel || (v.euSize ? 'EU ' + v.euSize : 'One Size'));
+  const text = normalize([style.name,style.brand,style.styleCode,style.category,style.group,
+    v.sku,v.barcode,v.colorway,v.width,size].join(' '));
+  return normalize(query).split(' ').every(t => matchesTerm(v,size,text,t));
+}
+
+function matchesTerm(v:ShoeVariant, size:string, text:string, term:string) {
+  return isSize(term) ? size.split(' ').includes(term) :
+    isWidth(term) ? v.width.toLowerCase() === term : text.includes(term);
+}
+
 export function indexRegister(styles: ShoeStyle[], variants: ShoeVariant[]) {
   const codes = new Map<string, ShoeVariant[]>();
   const catalog = new Map(styles.map(style => [style.id, {
@@ -39,8 +52,7 @@ export function findProducts(index: ReturnType<typeof indexRegister>, query: str
     const remaining = terms.filter(t => isSize(t) || isWidth(t) || !description.includes(t));
     // All requested attributes must belong to one real variant.
     const matches = rows.filter(({item, size, text}) => (!available || item.stockQty > 0) &&
-      remaining.every(t => isSize(t) ? size.split(' ').includes(t) :
-        isWidth(t) ? item.width.toLowerCase() === t : text.includes(t)));
+      remaining.every(t => matchesTerm(item,size,text,t)));
     if (!matches.length && (available || remaining.length)) continue;
     const total = matches.reduce((n, row) => n + row.item.stockQty, 0);
     const first = (matches.find(row => row.item.stockQty > 0) ?? matches[0])?.item;

@@ -1,3 +1,4 @@
+import { applyStock, StockError, type StockAction } from '../domain/stockOperations';
 import { postBusiness, type PostRequest } from '../domain/journal';
 import { snapshotReceipt } from '../domain/receipt';
 import { paymentMethod, prepareAdjustment, traceInvoice } from '../domain/finance';
@@ -16,9 +17,6 @@ import type {
   MovementReason,
   OperatorAccount,
   POSDatabaseSnapshot,
-  POStatus,
-  PurchaseOrder,
-  PurchaseOrderLine,
   Sale,
   ShiftSession,
   ShoeStyle,
@@ -29,7 +27,6 @@ import type {
   StoreBranch,
   StoreCreditNote,
   StoreSettings,
-  Supplier,
   SyncOutboxItem,
   TenderEntry,
   TenderMethod,
@@ -130,11 +127,7 @@ interface POSContextValue {
   // Customers & Suppliers & POs
   upsertCustomer: (customer: Customer) => void;
   deleteCustomer: (customerId: string) => void;
-  upsertSupplier: (supplier: Supplier) => void;
-  deleteSupplier: (supplierId: string) => void;
-  createPurchaseOrder: (po: Omit<PurchaseOrder, 'id' | 'poNumber' | 'createdAt' | 'updatedAt'>) => PurchaseOrder;
-  updatePOStatus: (poId: string, status: POStatus) => void;
-  receivePOLines: (poId: string, receivedMap: Record<string, number>, note?: string) => void;
+  postStock: (base: POSDatabaseSnapshot, action: StockAction, token:string) => Promise<void>;
 
   // Shift & Settings
   isLocked: boolean;
@@ -1287,176 +1280,29 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     [activeOperator, selectedCustomerId, updateDb, pushToast],
   );
 
-  // Suppliers & POs
-  const upsertSupplier = useCallback(
-    (supplier: Supplier) => {
-      updateDb((prev) => {
-        const exists = prev.suppliers.some((s) => s.id === supplier.id);
-        return {
-          ...prev,
-          suppliers: exists
-            ? prev.suppliers.map((s) => (s.id === supplier.id ? supplier : s))
-            : [supplier, ...prev.suppliers],
-          syncOutbox: appendOutbox(prev.syncOutbox, 'suppliers', 'SET', supplier.id, {
-            summary: `${exists ? 'Updated' : 'Added'} supplier ${supplier.name}`,
-          }),
-        };
+  const postStock = async (base:POSDatabaseSnapshot, action:StockAction, token:string) => {
+    const start=session.current;
+    try {
+      await writer.transact(prev=>{
+        if (isLocked || start!==session.current || activeOperator.id!==prev.settings.activeOperatorId)
+          throw new StockError('Sign in again and review this change.');
+        if (cart.length && (action.kind==='COUNT' || action.kind==='BULK_EDIT'))
+          throw new StockError('Finish or hold the current basket before posting inventory changes.');
+        const next=applyStock(prev,base,action,token);
+        const log=next.auditLogs[0];
+        const collection=action.kind.startsWith('SUPPLIER')?'suppliers':
+          action.kind.startsWith('PO_')?'purchaseOrders':action.kind==='COUNT'?'stockAdjustments':'auditLogs';
+        const operation=action.kind==='SUPPLIER_REMOVED'?'DELETE':
+          ['PO_ORDERED','PO_CANCELLED','PO_RECEIVED'].includes(action.kind)?'UPDATE':'SET';
+        return {...next,syncOutbox:appendOutbox(prev.syncOutbox,collection,operation,log.referenceId!,{
+          summary:log.detail.slice(0,240),
+        })};
       });
-      pushToast(`Saved supplier "${supplier.name}"`, 'ok');
-    },
-    [updateDb, pushToast],
-  );
-
-  const deleteSupplier = useCallback(
-    (supplierId: string) => {
-      if (dbRef.current.purchaseOrders.some(p => p.supplierId === supplierId)) {
-        pushToast('Keep this supplier for linked purchase orders and balances.', 'warn');
-        return;
-      }
-      const target = dbRef.current.suppliers.find((s) => s.id === supplierId);
-      if (!target) return;
-      updateDb((prev) => ({
-        ...prev,
-        suppliers: prev.suppliers.filter((s) => s.id !== supplierId),
-        syncOutbox: appendOutbox(prev.syncOutbox, 'suppliers', 'DELETE', supplierId, {
-          summary: `Deleted supplier ${target.name}`,
-        }),
-      }));
-      pushToast(`Removed supplier "${target.name}"`, 'info');
-    },
-    [updateDb, pushToast],
-  );
-
-  const createPurchaseOrder = useCallback(
-    (poInput: Omit<PurchaseOrder, 'id' | 'poNumber' | 'createdAt' | 'updatedAt'>): PurchaseOrder => {
-      const now = new Date().toISOString();
-      const snapshot = dbRef.current;
-      const nextPoSeq = Math.max(snapshot.counters?.poSeq ?? 100, 105 + snapshot.purchaseOrders.length) + 1;
-      const po: PurchaseOrder = {
-        ...poInput,
-        tracksPayments: true,
-        storeId: poInput.storeId ?? activeStore.id,
-        id: makeId('po'),
-        poNumber: `PO-${new Date().getFullYear()}-${String(nextPoSeq).padStart(3, '0')}`,
-        createdAt: now,
-        updatedAt: now,
-      };
-      updateDb((prev) => ({
-        ...prev,
-        counters: {
-          receiptSeqByStore: prev.counters?.receiptSeqByStore ?? {},
-          exchangeSeq: prev.counters?.exchangeSeq ?? prev.exchanges.length,
-          poSeq: Math.max(prev.counters?.poSeq ?? 100, nextPoSeq),
-          transferSeq: prev.counters?.transferSeq ?? (prev.stockTransfers ?? []).length,
-        },
-        purchaseOrders: [po, ...prev.purchaseOrders],
-        syncOutbox: appendOutbox(prev.syncOutbox, 'purchaseOrders', 'SET', po.id, {
-          summary: `Created ${po.poNumber} for ${po.supplierName}`,
-          amountCents: po.totalCostCents,
-        }),
-        auditLogs: appendAudit(
-          prev.auditLogs,
-          activeOperator,
-          'PO_CREATED',
-          `${po.poNumber} · ${po.lines.reduce((s, l) => s + l.orderedQty, 0)} units`,
-          po.id,
-        ),
-      }));
-      pushToast(`Created ${po.poNumber}`, 'ok');
-      return po;
-    },
-    [activeOperator, activeStore.id, updateDb, pushToast],
-  );
-
-  const updatePOStatus = useCallback(
-    (poId: string, status: POStatus) => {
-      updateDb((prev) => ({
-        ...prev,
-        purchaseOrders: prev.purchaseOrders.map((p) =>
-          p.id === poId ? { ...p, status, updatedAt: new Date().toISOString() } : p,
-        ),
-      }));
-      pushToast(`Purchase order updated to ${status}`, 'info');
-    },
-    [updateDb, pushToast],
-  );
-
-  const receivePOLines = useCallback(
-    (poId: string, receivedMap: Record<string, number>, note = '') => {
-      const current = dbRef.current;
-      const order = current.purchaseOrders.find(p => p.id === poId);
-      if (!order || order.lines.some(l => receivedMap[l.variantId] > 0 &&
-          !matchesStock(current.variants.find(v => v.id === l.variantId), l))) {
-        pushToast('Check purchase order items against Inventory before receiving.', 'error');
-        return;
-      }
-      const now = new Date().toISOString();
-      updateDb((prev) => {
-        const po = prev.purchaseOrders.find((p) => p.id === poId);
-        if (!po) return prev;
-        let totalReceivedNow = 0;
-        const deltaByVariant = new Map<string, number>();
-        const movementsToAdd: StockMovement[] = [];
-
-        const targetStoreId = po.storeId || prev.settings.activeStoreId;
-        const updatedLines: PurchaseOrderLine[] = po.lines.map((line) => {
-          const add = Math.max(0, Math.round(receivedMap[line.variantId] ?? 0));
-          const maxCanReceive = Math.max(0, line.orderedQty - line.receivedQty);
-          const actual = Math.min(add, maxCanReceive);
-          if (actual > 0) {
-            totalReceivedNow += actual;
-            deltaByVariant.set(line.variantId, (deltaByVariant.get(line.variantId) ?? 0) + actual);
-            movementsToAdd.push({
-              id: makeId('mov'),
-              variantId: line.variantId,
-              styleId: line.styleId,
-              storeId: targetStoreId,
-              delta: actual,
-              reason: 'PO_RECEIVE',
-              referenceId: po.poNumber,
-              operatorId: activeOperator.id,
-              note: note || `Received on ${po.poNumber}`,
-              createdAt: now,
-            });
-          }
-          return { ...line, receivedQty: line.receivedQty + actual };
-        });
-
-        if (totalReceivedNow === 0) return prev;
-
-        const allDone = updatedLines.every((l) => l.receivedQty >= l.orderedQty);
-        const nextStatus: POStatus = allDone ? 'RECEIVED' : 'PARTIAL';
-
-        const variants = prev.variants.map((v) => {
-          const add = deltaByVariant.get(v.id);
-          return add
-            ? adjustVariantBranchStock(v, targetStoreId, add, prev.settings.activeStoreId, now)
-            : v;
-        });
-
-        return {
-          ...prev,
-          variants,
-          movements: [...movementsToAdd, ...prev.movements],
-          purchaseOrders: prev.purchaseOrders.map((p) =>
-            p.id === poId ? { ...p, lines: updatedLines, status: nextStatus, updatedAt: now } : p,
-          ),
-          syncOutbox: appendOutbox(prev.syncOutbox, 'purchaseOrders', 'UPDATE', poId, {
-            summary: `Received ${totalReceivedNow} unit(s) on ${po.poNumber}`,
-          }),
-          auditLogs: appendAudit(
-            prev.auditLogs,
-            activeOperator,
-            'PO_RECEIVED',
-            `${po.poNumber}: +${totalReceivedNow} units (${nextStatus})`,
-            poId,
-          ),
-        };
-      });
-      pushToast('Shipment received into stock ledger', 'ok');
-    },
-    [activeOperator, updateDb, pushToast],
-  );
+    } catch (error) {
+      if (error instanceof StockError) throw error;
+      throw new Error('Could not save. Check storage and the latest records before retrying.');
+    }
+  };
 
   // Shifts
   const openShift = useCallback(
@@ -1988,7 +1834,8 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         ...prev,
         variants: prev.variants.map((v) => ({
           ...v,
-          stockQty: v.branchStock?.[target.id] ?? v.stockQty,
+          branchStock: { [prev.settings.activeStoreId]: v.stockQty, ...v.branchStock, [target.id]: v.branchStock?.[target.id] ?? 0 },
+          stockQty: v.branchStock?.[target.id] ?? 0,
         })),
         settings: {
           ...prev.settings,
@@ -2263,11 +2110,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     savePosting,
     upsertCustomer,
     deleteCustomer,
-    upsertSupplier,
-    deleteSupplier,
-    createPurchaseOrder,
-    updatePOStatus,
-    receivePOLines,
+    postStock,
     isLocked,
     lockCounter,
     unlockWithOperator,
