@@ -3,26 +3,69 @@ import { Banknote, Calculator, Download, Lock, Printer, ShieldCheck } from 'luci
 import { usePOS } from '../context/POSContext';
 import {
   LKR_DENOMINATIONS,
-  computeEffectiveSsclCents,
   expectedDrawer,
   formatMoney,
   getTenderLabel,
   parsePaymentCents,
 } from '../domain/posMath';
 import { buildSalesCsv, downloadCsv } from '../domain/csv';
-import type { TenderMethod } from '../types/pos';
+import { financialReport, methods } from '../domain/finance';
 import { ManagerPinModal } from '../components/ManagerPinModal';
 
-const ALL_TENDERS: TenderMethod[] = [
-  'CASH',
-  'CARD',
-  'QR',
-  'KOKO',
-  'MINTPAY',
-  'BANK_TRANSFER',
-  'CREDIT',
-  'STORE_CREDIT',
-];
+type Report = ReturnType<typeof financialReport>;
+
+function Reconciliation({ report, sym, title }: { report: Report; sym: string; title: string }) {
+  const [statements, setStatements] = useState<Record<string,string>>({});
+  const money = (n: number) => formatMoney(n, sym);
+  const { tender, changes, byMethod, repayments, difference } = report;
+  return (
+    <section className="bg-white border border-[#E2E6EC] rounded-xl p-5 space-y-3 md:col-span-2">
+      <h2 className="text-base font-semibold">{title}</h2>
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs text-right font-numeric whitespace-nowrap">
+          <thead className="text-gray-600"><tr>
+            <th className="text-left">Method</th><th>Invoices</th><th>Adjustments</th>
+            <th>Net sales</th><th>Repayments</th><th>Money in / out</th>
+          </tr></thead>
+          <tbody>{methods.map(m => {
+            const internal = m === 'STORE_CREDIT' || m === 'CREDIT';
+            return <tr key={m} className="border-b border-gray-100">
+              <td className="py-2 text-left">{getTenderLabel(m)}</td>
+              <td className="pl-3">{money(tender[m])}</td><td className="pl-3">{money(changes[m])}</td>
+              <td className="pl-3 font-semibold">{money(byMethod[m])}</td>
+              <td className="pl-3">{internal ? '—' : money(repayments[m])}</td>
+              <td className="pl-3">{internal ? '—' : money(byMethod[m] + repayments[m])}</td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div>
+      <p className={difference ? 'text-red-700' : 'text-teal-700'}>Sales less recorded settlements · {money(difference)}</p>
+      <p className="text-xs text-gray-600">Compare recorded payments with your drawer and provider statements. Money in / out excludes float, drawer adjustments and provider fees.</p>
+      <details className="text-sm">
+        <summary className="cursor-pointer font-medium text-teal-800">Compare provider statements</summary>
+        <p className="my-2 text-xs text-gray-600">Enter totals before fees, including repayments and deducting refunds. Use a minus sign for net refunds. This comparison clears when you leave this view.</p>
+        {methods.filter(m => !['CREDIT','STORE_CREDIT','CASH'].includes(m)).map(m => {
+          const raw = (statements[m] ?? '').trim();
+          const statement = raw.startsWith('-') ? -parsePaymentCents(raw.slice(1)) : parsePaymentCents(raw);
+          const variance = statement - byMethod[m] - repayments[m];
+          return <label key={m} className="grid grid-cols-3 gap-2 items-center my-2 text-xs">
+            {getTenderLabel(m)}
+            <input aria-label={getTenderLabel(m) + ' statement total'} value={statements[m] ?? ''}
+              onChange={e => setStatements({...statements,[m]:e.target.value})}
+              className="rounded border border-gray-300 px-2 py-2 min-w-0" placeholder="Statement total" />
+            <span className={variance === 0 ? 'text-teal-700' : 'text-amber-800'}>
+              {!raw ? 'Unchecked' : !Number.isSafeInteger(variance) ? 'Check amount' : variance === 0 ? 'Matched' : 'Difference ' + money(variance)}
+            </span>
+          </label>;
+        })}
+      </details>
+      {report.issues.length > 0 && <div role="alert" className="text-amber-800 text-sm">
+        Review {report.issues.length} issue(s) before using these totals.
+        {report.issues.map(issue => <p key={issue}>{issue}</p>)}
+      </div>}
+    </section>
+  );
+}
 
 export const ReportsPage: React.FC = () => {
   const {
@@ -38,7 +81,6 @@ export const ReportsPage: React.FC = () => {
     pushToast,
   } = usePOS();
   const sym = db.settings.currencySymbol;
-  const taxLabel = db.settings.taxLabel || 'VAT';
 
   const [tab, setTab] = useState<'shift' | 'analytics' | 'audit'>('shift');
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
@@ -55,60 +97,13 @@ export const ReportsPage: React.FC = () => {
   const [showDenomCounter, setShowDenomCounter] = useState(false);
   const [denomCounts, setDenomCounts] = useState<Record<string, number>>({});
 
-  const validSales = useMemo(
-    () =>
-      db.sales.filter(
-        (s) =>
-          s.status !== 'VOIDED' &&
-          (branchFilter === 'ALL' || !s.storeId || s.storeId === branchFilter),
-      ),
-    [db.sales, branchFilter],
-  );
-  const totalRevenue = validSales.reduce((s, x) => s + x.grandTotalCents, 0);
-  const totalTax = validSales.reduce((s, x) => s + x.taxCents, 0);
-  const totalNetExclTax = Math.max(0, totalRevenue - totalTax);
-  const estSscl = computeEffectiveSsclCents(
-    totalNetExclTax,
-    db.settings.ssclEnabled,
-    db.settings.ssclRateBps,
-  );
-  const totalUnitsSold = validSales.reduce(
-    (s, x) => s + x.items.reduce((p, i) => p + i.qty, 0),
-    0,
-  );
-
-  const byMethod = useMemo(() => {
-    const map: Record<TenderMethod, number> = {
-      CASH: 0,
-      CARD: 0,
-      QR: 0,
-      KOKO: 0,
-      MINTPAY: 0,
-      BANK_TRANSFER: 0,
-      CREDIT: 0,
-      STORE_CREDIT: 0,
-    };
-    validSales.forEach((s) =>
-      s.tenders.forEach((t) => {
-        map[t.method] = (map[t.method] ?? 0) + t.amountCents;
-      }),
-    );
-    return map;
-  }, [validSales]);
-
-  const topSizes = useMemo(() => {
-    const counts = new Map<string, number>();
-    validSales.forEach((s) =>
-      s.items.forEach((it) => {
-        const key = it.sizeLabel || (it.euSize > 0 ? 'EU ' + it.euSize : 'One Size');
-        counts.set(key, (counts.get(key) ?? 0) + it.qty);
-      }),
-    );
-    return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6);
-  }, [validSales]);
-
+  const report = useMemo(() => financialReport(db, { branch: branchFilter }), [db, branchFilter]);
+  const { net: totalRevenue, units: totalUnitsSold, topSizes } = report;
+  const validSales = report.sales.filter(s => s.status !== 'VOIDED');
+  const closed = db.shifts.filter(s => s.status === 'CLOSED' && (branchFilter === 'ALL' || s.storeId === branchFilter));
+  const [reviewId, setReviewId] = useState('');
+  const review = closed.find(s => s.id === reviewId) ?? activeShift ?? closed[0];
+  const shiftReport = useMemo(() => review ? financialReport(db, { shift: review.id }) : undefined, [review, db]);
   const expectedCash = useMemo(() => activeShift ? expectedDrawer(activeShift, db) : 0, [activeShift, db]);
 
   const handleCashAdj = async (e: React.FormEvent) => {
@@ -149,9 +144,9 @@ export const ReportsPage: React.FC = () => {
   const handleExportSalesCsv = () => {
     downloadCsv(
       `soledesk-sales-${branchFilter.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.csv`,
-      buildSalesCsv(validSales, db.settings),
+      buildSalesCsv(report.sales, db.settings, report),
     );
-    pushToast('Exported IRD-friendly sales & VAT schedule CSV', 'ok');
+    pushToast('Exported sales, returns and repayments', 'ok');
   };
 
   return (
@@ -224,17 +219,8 @@ export const ReportsPage: React.FC = () => {
         {[
           { label: 'Net Sales', value: isManagerView ? formatMoney(totalRevenue, sym) : 'Manager Only' },
           { label: 'Invoices Completed', value: String(validSales.length) },
-          { label: 'Units Sold', value: String(totalUnitsSold) },
-          {
-            label: db.settings.ssclEnabled
-              ? `${taxLabel} + Est. SSCL`
-              : `${taxLabel} Collected`,
-            value: isManagerView
-              ? db.settings.ssclEnabled
-                ? `${formatMoney(totalTax, sym)} / ${formatMoney(estSscl, sym)}`
-                : formatMoney(totalTax, sym)
-              : 'Manager Only',
-          },
+          { label: 'Net Units Sold', value: String(totalUnitsSold) },
+          { label: 'Net VAT', value: !isManagerView ? 'Manager Only' : report.tax === null ? 'Review' : formatMoney(report.tax, sym) },
         ].map((k) => (
           <div key={k.label} className="bg-white border border-[#E2E6EC] rounded-xl px-5 py-4">
             <div className="text-xs text-[#6B7280]">{k.label}</div>
@@ -428,26 +414,29 @@ export const ReportsPage: React.FC = () => {
 
           {/* Payment Tender Breakdown & Closed Shifts */}
           <div className="space-y-5">
-            <div className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-3">
-              <h2 className="text-base font-semibold text-[#111827]">Tender Breakdown</h2>
-              <div className="divide-y divide-[#F1F3F5] text-sm">
-                {ALL_TENDERS.map((m) => (
-                  <div key={m} className="py-2 flex items-center justify-between">
-                    <span className="text-[#4B5563]">{getTenderLabel(m)}</span>
-                    <span className="font-numeric font-bold text-[#111827]">
-                      {formatMoney(byMethod[m] ?? 0, sym)}
-                    </span>
-                  </div>
-                ))}
+            {isManagerView && shiftReport && review && <>
+              <div className="flex flex-wrap gap-2 items-center">
+                <select className="text-sm border rounded p-2 bg-white" aria-label="Review shift payments"
+                  value={review.id} onChange={e => setReviewId(e.target.value)}>
+                  {activeShift && <option value={activeShift.id}>Open shift · {activeShift.storeName}</option>}
+                  {closed.map(s => <option key={s.id} value={s.id}>
+                    {s.storeName} · {s.operatorName} · {new Date(s.openedAt).toLocaleString()}
+                  </option>)}
+                </select>
+                <button type="button" className="text-sm text-teal-800 font-semibold"
+                  onClick={() => downloadCsv('soledesk-shift-' + review.id + '.csv',buildSalesCsv(shiftReport.sales,db.settings,shiftReport))}>
+                  Export shift CSV
+                </button>
               </div>
-            </div>
+              <Reconciliation key={review.id} report={shiftReport} sym={sym}
+                title={review.status === 'OPEN' ? 'Open shift payments' : 'Closed shift payments'} />
+            </>}
 
-            {db.shifts.some((s) => s.status === 'CLOSED') && (
+            {closed.length > 0 && (
               <div className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-3">
                 <h2 className="text-sm font-semibold text-[#111827]">Recent Closed Z-Reports</h2>
                 <div className="divide-y divide-[#F1F3F5] text-xs">
-                  {db.shifts
-                    .filter((s) => s.status === 'CLOSED')
+                  {closed
                     .slice(0, 5)
                     .map((s) => (
                       <div key={s.id} className="py-2.5 flex items-center justify-between gap-2">
@@ -469,6 +458,9 @@ export const ReportsPage: React.FC = () => {
                             }
                           >
                             Var: {formatMoney(s.varianceCents ?? 0, sym)}
+                            {s.expectedCashCents !== expectedDrawer(s, db) && (
+                              <p className="text-amber-700">Review drawer · rebuilt {formatMoney(expectedDrawer(s, db), sym)}</p>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -529,28 +521,25 @@ export const ReportsPage: React.FC = () => {
             )}
           </div>
 
-          <div className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-4">
-            <h2 className="text-base font-semibold text-[#111827]">Sales by Tender Method</h2>
-            <div className="space-y-3">
-              {ALL_TENDERS.map((m) => {
-                const val = byMethod[m] ?? 0;
-                const pct = totalRevenue > 0 ? Math.round((val / totalRevenue) * 100) : 0;
-                return (
-                  <div key={m} className="space-y-1">
-                    <div className="flex justify-between text-xs">
-                      <span className="font-medium text-[#111827]">{getTenderLabel(m)}</span>
-                      <span className="font-numeric text-[#4B5563]">
-                        {formatMoney(val, sym)} ({pct}%)
-                      </span>
-                    </div>
-                    <div className="h-2.5 bg-[#EEF1F5] rounded overflow-hidden">
-                      <div className="h-full bg-[#111827] rounded" style={{ width: `${pct}%` }} />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <section className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-3">
+            <h2 className="font-semibold">Sales after returns</h2>
+            {([
+              ['Original sales after discounts', report.gross],
+              ['Returns', -report.returned],
+              ['Replacements', report.replaced],
+              ['Net sales including VAT', report.net],
+              ['Net VAT', report.tax],
+              ['Net sales excluding VAT', report.tax === null ? null : report.net - report.tax],
+              ['Estimated SSCL', report.levy],
+              ['Gross profit excluding VAT', report.profit],
+            ] as const).map(([label,amount]) => (
+              <div key={label} className="flex justify-between gap-2 text-sm">
+                <span>{label}</span><strong>{amount === null ? 'Unavailable' : formatMoney(amount, sym)}</strong>
+              </div>
+            ))}
+            {report.profit === null && <p className="text-xs text-gray-600">Profit needs complete historical costs and tax details.</p>}
+          </section>
+          <Reconciliation key={branchFilter} report={report} sym={sym} title="Payment reconciliation" />
         </div>
       )}
 

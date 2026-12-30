@@ -1,3 +1,4 @@
+import { rateText } from '../domain/receipt';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Footprints,
@@ -19,8 +20,9 @@ import type { DiscountSpec, Sale, ShoeCategory, ShoeStyle, SizeScale } from '../
 import {
   calculateCartTotals,
   formatMoney,
+  installmentEstimate,
   formatVariantBadge,
-  parseMoneyToCents,
+  parsePaymentCents,
 } from '../domain/posMath';
 import { SCALE_LABELS, sizeRange } from '../domain/sizes';
 import { SizeMatrixModal } from '../components/SizeMatrixModal';
@@ -247,16 +249,17 @@ export const RegisterPage: React.FC = () => {
 
   const applyCartDiscount = (e: React.FormEvent) => {
     e.preventDefault();
-    const num = Number.parseFloat(discRaw);
-    if (!Number.isFinite(num) || num <= 0) {
+    const value = discRaw.trim() ? parsePaymentCents(discRaw) : 0;
+    if (!Number.isSafeInteger(value) || (discType === 'PERCENT' ? value > 10000 : value > totals.subtotalCents - totals.itemDiscountCents)) {
+      pushToast('Check the discount amount and use at most two decimal places.', 'warn');
+      return;
+    }
+    if (!value) {
       setCartDiscount(null);
       setShowDiscountForm(false);
       return;
     }
-    const spec: DiscountSpec =
-      discType === 'PERCENT'
-        ? { type: 'PERCENT', value: Math.min(10000, Math.round(num * 100)) }
-        : { type: 'FIXED', value: parseMoneyToCents(discRaw) };
+    const spec: DiscountSpec = { type: discType, value };
 
     const impliedPct =
       spec.type === 'PERCENT'
@@ -758,7 +761,7 @@ export const RegisterPage: React.FC = () => {
             )}
             <div className="flex justify-between text-[#4B5563]">
               <span>
-                {taxLabel} ({(db.settings.defaultTaxRateBps / 100).toFixed(2)}%{' '}
+                {taxLabel} ({cart.length ? rateText(cart) : db.settings.defaultTaxRateBps / 100 + '%'}{' '}
                 {db.settings.taxMode === 'inclusive' ? 'incl.' : 'excl.'})
               </span>
               <span className="font-numeric">{formatMoney(totals.taxCents, sym)}</span>
@@ -771,7 +774,7 @@ export const RegisterPage: React.FC = () => {
             </div>
             {totals.grandTotalCents > 0 && (
               <div className="text-right text-[11px] text-[#6B7280] font-numeric">
-                or 3 × {formatMoney(Math.round(totals.grandTotalCents / 3), sym)} with Koko / Mintpay
+                Koko / Mintpay estimate · {installmentEstimate(totals.grandTotalCents, sym)}
               </div>
             )}
           </div>

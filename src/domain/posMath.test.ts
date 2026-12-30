@@ -287,7 +287,7 @@ test('buildSalesCsv escapes commas/quotes and outputs IRD VAT & SSCL columns', (
     invoiceType: 'TAX_INVOICE',
     storeName: 'Colombo "Flagship", Galle Rd',
     status: 'COMPLETED',
-    items: [{ ...sampleItem, unitPriceCents: 1180000, lineTotalCents: 1180000, taxCents: 180000, discountCents: 0, qty: 1, returnedQty: 0 }],
+    items: [{ ...sampleItem, taxRateBps: 1800, unitPriceCents: 1180000, lineTotalCents: 1180000, taxCents: 180000, discountCents: 0, qty: 1, returnedQty: 0 }],
     subtotalCents: 1180000,
     itemDiscountCents: 0,
     cartDiscountCents: 0,
@@ -309,11 +309,12 @@ test('buildSalesCsv escapes commas/quotes and outputs IRD VAT & SSCL columns', (
     createdAt: '2026-12-27T08:00:00.000Z',
   };
 
-  const csv = buildSalesCsv([sampleSale], DEFAULT_SETTINGS);
+  const csv = buildSalesCsv([sampleSale], { ...DEFAULT_SETTINGS, defaultTaxRateBps: 1200 });
   const [header, row] = csv.split('\r\n');
   assert.ok(header.includes('Invoice No'));
   assert.ok(header.includes('Buyer TIN'));
-  assert.ok(header.includes('VAT (18.00%)'));
+  assert.ok(header.includes('VAT amount'));
+  assert.ok(row.includes('18%') && !csv.includes('12%'));
   assert.ok(header.includes('Est. SSCL'));
   assert.ok(row.includes('CMB-261227-0009'));
   assert.ok(row.includes('"Colombo ""Flagship"", Galle Rd"'));

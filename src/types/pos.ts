@@ -212,7 +212,22 @@ export interface TenderEntry {
   creditNoteId?: string;
 }
 
+export interface ReceiptSnapshot {
+  shopName?: string;
+  branch: Pick<StoreBranch, 'name' | 'code' | 'address' | 'phone' | 'registerId' | 'tinNumber' | 'vatNumber' | 'brn'>;
+  footer: string;
+  currencyCode: string;
+  currencySymbol: string;
+  taxLabel: string;
+  taxMode: TaxMode;
+  primarySizeScale: SizeScale;
+  issuedLocal: string;
+  logoTag?: string;
+}
+
 export interface SaleLineSnapshot {
+  unitCostCents?: number;
+  orderDiscountCents?: number;
   variantId: string;
   styleId: string;
   productType?: ProductType;
@@ -233,6 +248,7 @@ export interface SaleLineSnapshot {
 }
 
 export interface Sale {
+  receipt?: ReceiptSnapshot;
   id: string;
   storeId?: string;
   storeName?: string;
@@ -276,6 +292,8 @@ export interface HeldSale {
 }
 
 export interface ExchangeReturnLine {
+  unitIndex?: number;
+  taxCents?: number;
   variantId: string;
   styleName: string;
   colorway: string;
@@ -290,6 +308,10 @@ export interface ExchangeReturnLine {
 }
 
 export interface ExchangeReplacementLine {
+  unitCostCents?: number;
+  taxRateBps?: number;
+  taxCents?: number;
+  lineTotalCents?: number;
   variantId: string;
   styleName: string;
   colorway: string;
@@ -302,6 +324,11 @@ export interface ExchangeReplacementLine {
 }
 
 export interface ExchangeRecord {
+  // Added in 7B. Legacy adjustments have no replacement tax or cost snapshot.
+  creditOffsetCents?: number;
+  taxMode?: TaxMode;
+  ssclDeltaCents?: number;
+  pointsDelta?: number;
   shiftId?: string | null;
   id: string;
   storeId?: string;
@@ -315,6 +342,7 @@ export interface ExchangeRecord {
   replacementTotalCents: number;
   netDeltaCents: number; // positive = customer pays, negative = refund/credit owed
   settlementMethod?: TenderMethod;
+  settlementReference?: string;
   issuedCreditNoteId?: string;
   issuedCreditCode?: string;
   operatorId: string;

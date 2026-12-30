@@ -1,3 +1,4 @@
+import { receiptStatus, receiptTax, receiptTime } from './receipt';
 import type {
   CartItem,
   CreditPayment,
@@ -88,13 +89,24 @@ export function parseMoneyToCents(raw: string): number {
   return Math.round(parsed * 100);
 }
 
+// Round a nonnegative ratio once, keeping the intermediate product exact.
+export function portion(amount: number, part: number, total: number) {
+  if (![amount, part, total].every(n => Number.isSafeInteger(n) && n >= 0) || !total) return NaN;
+  return Number((BigInt(amount) * BigInt(part) + BigInt(Math.floor(total / 2))) / BigInt(total));
+}
+
+export function taxedPrice(base: number, rate: number, mode: StoreSettings['taxMode']) {
+  const taxCents = portion(base, rate, mode === 'inclusive' ? 10000 + rate : 10000);
+  return { taxCents, lineTotalCents: mode === 'exclusive' ? base + taxCents : base };
+}
+
 export function computeDiscountCents(baseCents: number, discount: DiscountSpec | null): number {
   if (!discount || baseCents <= 0 || discount.value <= 0) return 0;
   if (discount.type === 'FIXED') {
     return Math.min(baseCents, Math.round(discount.value));
   }
   // basis points: 1000 = 10%
-  const raw = Math.round((baseCents * discount.value) / 10000);
+  const raw = portion(baseCents, discount.value, 10000);
   return Math.min(baseCents, raw);
 }
 
@@ -147,35 +159,21 @@ export function calculateCartTotals(
   const loyaltyDiscountCents = Math.min(afterCartDiscountTotal, rawLoyaltyCents);
   const totalOrderLevelDiscount = cartDiscountCents + loyaltyDiscountCents;
 
-  let remainingOrderDiscount = totalOrderLevelDiscount;
+  let baseSoFar = 0;
+  let assigned = 0;
   let taxTotalCents = 0;
   let grandTotalCents = 0;
 
-  const lines = lineBases.map((lb, idx) => {
-    const isLast = idx === lineBases.length - 1;
-    let allocated = 0;
-    if (afterItemDiscountsTotal > 0 && remainingOrderDiscount > 0) {
-      allocated = isLast
-        ? remainingOrderDiscount
-        : Math.min(
-            remainingOrderDiscount,
-            Math.round((lb.afterItemDisc * totalOrderLevelDiscount) / afterItemDiscountsTotal),
-          );
-      remainingOrderDiscount -= allocated;
-    }
-    const netAmount = Math.max(0, lb.afterItemDisc - allocated);
+  const lines = lineBases.map(lb => {
+    // Cumulative shares conserve every cent even if the last item is free.
+    baseSoFar += lb.afterItemDisc;
+    const cumulative = afterItemDiscountsTotal > 0
+      ? portion(totalOrderLevelDiscount, baseSoFar, afterItemDiscountsTotal) : 0;
+    const allocated = cumulative - assigned;
+    assigned = cumulative;
+    const netAmount = lb.afterItemDisc - allocated;
     const rateBps = lb.item.taxRateBps ?? settings.defaultTaxRateBps;
-
-    let taxCents = 0;
-    let lineTotalCents = netAmount;
-    if (settings.taxMode === 'exclusive') {
-      taxCents = Math.round((netAmount * rateBps) / 10000);
-      lineTotalCents = netAmount + taxCents;
-    } else {
-      // Tax inclusive: extract tax portion from net amount
-      taxCents = Math.round((netAmount * rateBps) / (10000 + rateBps));
-      lineTotalCents = netAmount;
-    }
+    const { taxCents, lineTotalCents } = taxedPrice(netAmount, rateBps, settings.taxMode);
 
     taxTotalCents += taxCents;
     grandTotalCents += lineTotalCents;
@@ -286,6 +284,12 @@ export function refundForUnit(lineTotal: number, qty: number, returned: number) 
   return Math.floor(lineTotal / qty) + (returned < lineTotal % qty ? 1 : 0);
 }
 
+export function installmentEstimate(cents: number, symbol: string) {
+  if (!Number.isSafeInteger(cents) || cents < 0) return '—';
+  if (cents % 3 === 0) return '3 × ' + formatMoney(cents / 3, symbol);
+  return [0,1,2].map(index => formatMoney(refundForUnit(cents,3,index),symbol)).join(' + ');
+}
+
 export function computeExpectedShiftCash(
   shift: ShiftSession,
   salesInShift: Sale[],
@@ -310,8 +314,8 @@ export function computeExpectedShiftCash(
     }
   }
   for (const exchange of exchangesInShift) {
-    if (exchange.settlementMethod === 'CASH' && !exchange.issuedCreditNoteId) {
-      expected += exchange.netDeltaCents;
+    if (exchange.settlementMethod === 'CASH' && !exchange.issuedCreditNoteId && exchange.type !== 'RETURN_CREDIT') {
+      expected += exchange.netDeltaCents + (exchange.creditOffsetCents ?? 0);
     }
   }
   return expected;
@@ -422,7 +426,7 @@ export function computeEffectiveSsclCents(
   ssclRateBps = 125,
 ): number {
   if (!ssclEnabled || netExclVatCents <= 0 || ssclRateBps <= 0) return 0;
-  return Math.round((netExclVatCents * ssclRateBps) / 10000);
+  return portion(netExclVatCents, ssclRateBps, 10000);
 }
 
 const ONES_WORDS = [
@@ -500,15 +504,15 @@ export function amountInWordsLkr(cents: number): string {
 }
 
 export function formatWhatsAppReceipt(sale: Sale, settings: StoreSettings): string {
-  const sym = settings.currencySymbol;
-  const activeBranch = settings.stores?.find((b) => b.id === (sale.storeId ?? settings.activeStoreId));
-  const isTaxInvoice = (sale.invoiceType ?? settings.invoiceMode) === 'TAX_INVOICE';
+  const sym = sale.receipt?.currencySymbol ?? settings.currencySymbol;
+  const activeBranch = sale.receipt?.branch;
+  const isTaxInvoice = sale.invoiceType === 'TAX_INVOICE';
   const lines = sale.items.map(
     (it) =>
       `• ${it.styleName} (${it.colorway}, ${formatVariantBadge(
         it.euSize,
         it.width,
-        settings.primarySizeScale,
+        sale.receipt?.primarySizeScale ?? 'EU',
         it.sizeLabel,
         it.productType,
       )}) ×${it.qty} — ${formatMoney(it.lineTotalCents, sym)}`,
@@ -516,9 +520,9 @@ export function formatWhatsAppReceipt(sale: Sale, settings: StoreSettings): stri
   const tenders = sale.tenders
     .map((t) => `${getTenderLabel(t.method)}: ${formatMoney(t.amountCents, sym)}`)
     .join(' · ');
-  const isLkr = settings.currencyCode === 'LKR' || sym.trim().startsWith('Rs');
-  const branchTitle = sale.storeName ?? activeBranch?.name ?? settings.storeName;
-  const shopHeader = settings.shopName?.trim();
+  const isLkr = (sale.receipt?.currencyCode ?? settings.currencyCode) === 'LKR' || sym.trim().startsWith('Rs');
+  const branchTitle = sale.storeName ?? activeBranch?.name ?? 'Original invoice';
+  const shopHeader = sale.receipt?.shopName?.trim();
   const showDistinctShop = Boolean(shopHeader && shopHeader.toLowerCase() !== branchTitle.toLowerCase());
   return [
     isTaxInvoice ? `*TAX INVOICE*` : null,
@@ -528,7 +532,7 @@ export function formatWhatsAppReceipt(sale: Sale, settings: StoreSettings): stri
     activeBranch?.tinNumber ? `TIN: ${activeBranch.tinNumber}` : null,
     activeBranch?.vatNumber ? `VAT Reg: ${activeBranch.vatNumber}` : null,
     `Invoice: ${sale.receiptNo}`,
-    `Date: ${new Date(sale.createdAt).toLocaleString('en-LK')}`,
+    `Date: ${receiptTime(sale)}`,
     sale.buyerTin ? `Buyer TIN: ${sale.buyerTin}` : null,
     `────────────────`,
     ...lines,
@@ -540,13 +544,14 @@ export function formatWhatsAppReceipt(sale: Sale, settings: StoreSettings): stri
     sale.loyaltyDiscountCents > 0
       ? `Loyalty Redeemed: -${formatMoney(sale.loyaltyDiscountCents, sym)}`
       : null,
-    `${settings.taxLabel || 'VAT'}: ${formatMoney(sale.taxCents, sym)}`,
+    `${receiptTax(sale)}: ${formatMoney(sale.taxCents, sym)}`,
     `*Total: ${formatMoney(sale.grandTotalCents, sym)}*`,
     isTaxInvoice && isLkr ? amountInWordsLkr(sale.grandTotalCents) : null,
     `Paid: ${tenders}`,
     sale.loyaltyPointsEarned > 0 ? `Points Earned: +${sale.loyaltyPointsEarned} pts` : null,
     ``,
-    activeBranch?.receiptFooter || settings.receiptFooter,
+    sale.status !== 'COMPLETED' ? receiptStatus(sale) : null,
+    sale.receipt?.footer ?? 'Legacy invoice · original shop settings unavailable',
   ]
     .filter((l): l is string => l !== null)
     .join('\n');

@@ -1,3 +1,5 @@
+import { receiptTime, receiptStatus } from '../domain/receipt';
+import { creditOffset, paidBy, replacementPrice, settlementAmount } from '../domain/finance';
 import { hasMerchant } from '../domain/lankaQr';
 import React, { useMemo, useState } from 'react';
 import { ArrowLeftRight, Receipt, Search, Ticket } from 'lucide-react';
@@ -49,6 +51,7 @@ export const ExchangesPage: React.FC = () => {
   const [matrixStyle, setMatrixStyle] = useState<ShoeStyle | null>(null);
   const [issueCredit, setIssueCredit] = useState(true);
   const [settlementMethod, setSettlementMethod] = useState<TenderMethod>('CARD');
+  const [reference, setReference] = useState('');
   const [note, setNote] = useState('');
   const [viewingReceipt, setViewingReceipt] = useState<Sale | null>(null);
   const [voidPin, setVoidPin] = useState('');
@@ -57,7 +60,7 @@ export const ExchangesPage: React.FC = () => {
   const matchingSales = useMemo(() => {
     const q = receiptQuery.trim().toLowerCase();
     return db.sales.filter((s) => {
-      if (branchFilter !== 'ALL' && s.storeId && s.storeId !== branchFilter) return false;
+      if (branchFilter !== 'ALL' && s.storeId !== branchFilter) return false;
       if (!q) return true;
       return (
         s.receiptNo.toLowerCase().includes(q) ||
@@ -70,10 +73,10 @@ export const ExchangesPage: React.FC = () => {
   const returnedLines: ExchangeReturnLine[] = useMemo(() => {
     if (!selectedSale) return [];
     return selectedSale.items
-      .filter((it) => returnSelection[it.variantId]?.selected && it.qty - it.returnedQty > 0)
+      .filter((it) => returnSelection[it.variantId]?.selected && it.qty - (it.returnedQty ?? 0) > 0)
       .map((it) => {
         const cfg = returnSelection[it.variantId];
-        const perUnitNet = refundForUnit(it.lineTotalCents, it.qty, it.returnedQty);
+        const perUnitNet = refundForUnit(it.lineTotalCents, it.qty, it.returnedQty ?? 0);
         return {
           variantId: it.variantId,
           styleName: it.styleName,
@@ -83,6 +86,7 @@ export const ExchangesPage: React.FC = () => {
           width: it.width,
           sku: it.sku,
           qty: 1,
+          unitIndex: it.returnedQty ?? 0,
           refundUnitCents: perUnitNet,
           reason: cfg.reason,
           restock: cfg.restock,
@@ -91,22 +95,26 @@ export const ExchangesPage: React.FC = () => {
   }, [selectedSale, returnSelection]);
 
   const returnTotal = returnedLines.reduce((s, l) => s + l.refundUnitCents * l.qty, 0);
-  const replacementTotal = replacements.reduce((s, l) => s + l.unitPriceCents * l.qty, 0);
-  const settlement = calculateExchangeSettlement(returnTotal, replacementTotal);
+  const replacementTotal = replacements.reduce((s, l) => s + (l.lineTotalCents ?? 0), 0);
+  const creditOffsetCents = selectedSale ? creditOffset(db, selectedSale, replacementTotal - returnTotal) : 0;
+  const settlement = calculateExchangeSettlement(returnTotal - creditOffsetCents, replacementTotal);
 
   const handleCompleteExchange = async () => {
     if (!selectedSale || returnedLines.length === 0) return;
     const saved = await processExchange({
       originalSaleId: selectedSale.id,
+      creditOffsetCents,
       returnedLines,
       replacementLines: replacements,
       settlementMethod: settlement.direction === 'EVEN' ? undefined : settlementMethod,
+      settlementReference: reference,
       issueStoreCredit: issueCredit && settlement.direction === 'CREDIT_OR_REFUND',
       note,
     });
     if (!saved) return;
     setReturnSelection({});
     setReplacements([]);
+    setReference('');
     setNote('');
   };
 
@@ -201,6 +209,8 @@ export const ExchangesPage: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setSelectedSale(s);
+                      setReference('');
+                      setNote('');
                       setReturnSelection({});
                       setReplacements([]);
                     }}
@@ -227,7 +237,7 @@ export const ExchangesPage: React.FC = () => {
                               : 'text-[#B45309]'
                         }`}
                       >
-                        {s.status.replace('_', ' ')}
+                        {receiptStatus(s)}
                       </span>
                     </div>
                   </button>
@@ -251,7 +261,7 @@ export const ExchangesPage: React.FC = () => {
                   </h2>
                   <p className="text-xs text-[#6B7280] mt-0.5">
                     {selectedSale.customerName ?? 'Walk-in'} ·{' '}
-                    {new Date(selectedSale.createdAt).toLocaleString()} · Cashier:{' '}
+                    {receiptTime(selectedSale)} · Cashier:{' '}
                     {selectedSale.cashierName}
                   </p>
                 </div>
@@ -312,7 +322,7 @@ export const ExchangesPage: React.FC = () => {
                   </h3>
                   <div className="divide-y divide-[#F1F3F5] border border-[#E2E6EC] rounded-lg">
                     {selectedSale.items.map((item) => {
-                      const eligible = item.qty - item.returnedQty > 0 && selectedSale.status !== 'VOIDED';
+                      const eligible = item.qty - (item.returnedQty ?? 0) > 0 && selectedSale.status !== 'VOIDED';
                       const sel = returnSelection[item.variantId] ?? {
                         selected: false,
                         reason: 'Wrong Size' as ReturnReason,
@@ -348,7 +358,7 @@ export const ExchangesPage: React.FC = () => {
                                     item.sizeLabel,
                                     item.productType,
                                   )}{' '}
-                                  · {item.sku}
+                                  · {item.sku} · {item.qty - (item.returnedQty ?? 0)} remaining
                                 </div>
                               </div>
                             </label>
@@ -365,7 +375,7 @@ export const ExchangesPage: React.FC = () => {
                                 </button>
                               )}
                               <span className="text-sm font-bold font-numeric text-[#111827]">
-                                {formatMoney(Math.round(item.lineTotalCents / Math.max(1, item.qty)), sym)}
+                                {eligible ? formatMoney(refundForUnit(item.lineTotalCents, item.qty, item.returnedQty ?? 0), sym) : '—'}
                               </span>
                             </div>
                           </div>
@@ -459,7 +469,7 @@ export const ExchangesPage: React.FC = () => {
                           </div>
                           <div className="flex items-center gap-3">
                             <span className="text-sm font-bold font-numeric text-[#111827]">
-                              {formatMoney(rep.unitPriceCents, sym)}
+                              {formatMoney(rep.lineTotalCents ?? 0, sym)}
                             </span>
                             <button
                               type="button"
@@ -493,7 +503,7 @@ export const ExchangesPage: React.FC = () => {
                     <div>
                       <div className="text-[#6B7280]">
                         {settlement.direction === 'EVEN'
-                          ? 'Even Swap'
+                          ? creditOffsetCents ? 'Balance due' : 'Even Swap'
                           : settlement.direction === 'COLLECT'
                             ? 'Customer Pays'
                             : 'Owed to Customer'}
@@ -512,6 +522,10 @@ export const ExchangesPage: React.FC = () => {
                     </div>
                   </div>
 
+                  {creditOffsetCents > 0 && <p role="status" className="rounded-lg bg-teal-50 p-3 text-sm text-teal-900">
+                    Reduce the customer's outstanding account by {formatMoney(creditOffsetCents, sym)} first.
+                    Only the remaining difference is payable.
+                  </p>}
                   {settlement.direction === 'CREDIT_OR_REFUND' && (
                     <label className="inline-flex items-center gap-2 text-xs font-medium text-[#111827] cursor-pointer">
                       <input
@@ -533,7 +547,7 @@ export const ExchangesPage: React.FC = () => {
                         <button
                           key={m}
                           type="button"
-                          onClick={() => setSettlementMethod(m)}
+                          onClick={() => { setSettlementMethod(m); setReference(''); }}
                           className={`min-h-[34px] px-3 rounded-md text-xs font-medium border ${
                             settlementMethod === m
                               ? 'bg-[#111827] text-white border-[#111827]'
@@ -543,6 +557,12 @@ export const ExchangesPage: React.FC = () => {
                           {getTenderLabel(m)}
                         </button>
                       ))}
+                      {settlementMethod !== 'CASH' && <label className="w-full text-xs text-gray-700">
+                        Provider reference (optional)
+                        <input className="my-1 block w-full border rounded p-2" value={reference} maxLength={80}
+                          onChange={e => setReference(e.target.value)} placeholder="Transaction ID only" />
+                        Complete the payment or refund with the provider first. SoleDesk records the result.
+                      </label>}
                     </div>
                   )}
 
@@ -555,7 +575,7 @@ export const ExchangesPage: React.FC = () => {
                     >
                       {replacements.length > 0
                         ? 'Complete Size Swap'
-                        : issueCredit
+                        : settlement.direction === 'EVEN' ? 'Confirm return' : issueCredit
                           ? 'Process Return & Issue Credit'
                           : 'Process Refund'}
                     </button>
@@ -627,7 +647,7 @@ export const ExchangesPage: React.FC = () => {
                   <th className="px-5 py-3">Original Receipt</th>
                   <th className="px-5 py-3">Type</th>
                   <th className="px-5 py-3 text-right">Net Delta</th>
-                  <th className="px-5 py-3">Credit Issued</th>
+                  <th className="px-5 py-3">Settlement</th>
                   <th className="px-5 py-3">Date</th>
                 </tr>
               </thead>
@@ -647,7 +667,10 @@ export const ExchangesPage: React.FC = () => {
                       {formatMoney(ex.netDeltaCents, sym)}
                     </td>
                     <td className="px-5 py-3.5 font-numeric text-[#0F766E]">
-                      {ex.issuedCreditCode ?? '—'}
+                      {ex.issuedCreditCode ?? (paidBy(ex) ? getTenderLabel(paidBy(ex)!) : '—')}
+                      {ex.settlementReference && <div>{ex.settlementReference}</div>}
+                      {settlementAmount(ex) !== 0 && <div>{formatMoney(settlementAmount(ex), sym)}</div>}
+                      {!!ex.creditOffsetCents && <div>Account reduced by {formatMoney(ex.creditOffsetCents, sym)}</div>}
                     </td>
                     <td className="px-5 py-3.5 text-xs font-numeric text-[#6B7280]">
                       {new Date(ex.createdAt).toLocaleString()}
@@ -681,7 +704,7 @@ export const ExchangesPage: React.FC = () => {
                 width: variant.width,
                 sku: variant.sku,
                 qty: 1,
-                unitPriceCents: variant.priceOverrideCents ?? st.retailPriceCents,
+                ...replacementPrice(db, st, variant),
               },
             ]);
             setMatrixStyle(null);

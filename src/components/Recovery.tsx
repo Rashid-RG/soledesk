@@ -13,7 +13,7 @@ export function BackupSummary({ value }: { value: Backup }) {
     <div className="font-semibold">Verified · {data.settings.shopName || data.settings.storeName}</div>
     <p>{new Date(savedAt).toLocaleString()} · Revision {value.revision}</p>
     <p>{data.sales.length} invoices · {data.customers.length} customers · {totals.stock} units</p>
-    <p>Sales excluding voids · {data.settings.currencyCode} {(totals.salesCents / 100).toFixed(2)}</p>
+    <p>Original invoices before returns, excluding voids · {data.settings.currencyCode} {(totals.salesCents / 100).toFixed(2)}</p>
   </div>;
 }
 

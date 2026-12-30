@@ -9,7 +9,7 @@ import {
   formatWhatsAppReceipt,
   getTenderLabel,
 } from '../domain/posMath';
-import { resolveReceiptLogoUrl } from '../domain/logoUtils';
+import { receiptLogo, receiptStatus, receiptTax, receiptTime } from '../domain/receipt';
 import { printDocument } from '../domain/print';
 import { BarcodeSvg } from './BarcodeSvg';
 
@@ -29,11 +29,13 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const [copied, setCopied] = useState(false);
   const [whatsappPhone, setWhatsappPhone] = useState(sale.customerPhone ?? '');
   const [paperMode, setPaperMode] = useState<'80mm' | '58mm' | 'a4'>(settings.receiptWidth || '80mm');
-  const sym = settings.currencySymbol;
-  const branch = settings.stores?.find((b) => b.id === (sale.storeId ?? settings.activeStoreId));
+  const info = sale.receipt;
+  const sym = info?.currencySymbol ?? settings.currencySymbol;
+  const currency = info?.currencyCode ?? settings.currencyCode;
+  const branch = info?.branch;
   const waText = formatWhatsAppReceipt(sale, settings);
-  const isTaxInvoice = (sale.invoiceType ?? settings.invoiceMode) === 'TAX_INVOICE';
-  const isLkr = settings.currencyCode === 'LKR' || sym.trim().startsWith('Rs');
+  const isTaxInvoice = sale.invoiceType === 'TAX_INVOICE';
+  const isLkr = currency === 'LKR' || sym.trim().startsWith('Rs');
   const netExclVatCents = Math.max(0, sale.grandTotalCents - sale.taxCents);
 
   const handleCopy = async () => {
@@ -46,19 +48,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     }
   };
 
-  const logoUrl = resolveReceiptLogoUrl(
-    settings.companyLogoDataUrl,
-    branch?.logoDataUrl,
-    settings.showLogoOnReceipt !== false,
-  );
-
+  const logoUrl = receiptLogo(sale, settings);
   const paper = React.useRef<HTMLDivElement>(null);
   const handlePrint = () => {
     if (paper.current) printDocument(paper.current, paperMode);
   };
 
   const waHref = buildWhatsAppUrl(whatsappPhone, waText, settings.whatsappCountryCode || '94');
-  const taxLabel = settings.taxLabel || 'VAT';
+  const taxLabel = info?.taxLabel || 'VAT';
 
   return (
     <div
@@ -121,7 +118,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               {logoUrl && (
                 <img
                   src={logoUrl}
-                  alt={sale.storeName ?? branch?.name ?? settings.storeName}
+                  alt={sale.storeName ?? branch?.name ?? 'Original invoice'}
                   className={`mx-auto mb-2 object-contain ${
                     paperMode === '58mm'
                       ? 'max-h-10 max-w-[140px] receipt-logo-thermal'
@@ -137,8 +134,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 </div>
               )}
               {(() => {
-                const branchTitle = sale.storeName ?? branch?.name ?? settings.storeName;
-                const shopTitle = settings.shopName?.trim();
+                const branchTitle = sale.storeName ?? branch?.name ?? 'Original invoice';
+                const shopTitle = info?.shopName?.trim();
                 const showDistinct = Boolean(
                   shopTitle && shopTitle.toLowerCase() !== branchTitle.toLowerCase(),
                 );
@@ -152,10 +149,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 );
               })()}
               <div className="text-[11px] text-[#4B5563] mt-0.5">
-                {branch?.address ?? settings.storeAddress}
+                {branch?.address}
               </div>
               <div className="text-[11px] text-[#4B5563]">
-                {branch?.phone ?? settings.storePhone}
+                {branch?.phone}
               </div>
               {(branch?.brn || branch?.tinNumber || branch?.vatNumber) && (
                 <div className="text-[10px] text-[#6B7280] mt-1.5 flex flex-wrap justify-center gap-x-2.5 gap-y-0.5">
@@ -167,14 +164,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </div>
 
             <div className="py-2.5 border-b border-dashed border-[#CBD5E1] space-y-1 text-[11px]">
-              {sale.status !== 'COMPLETED' && <div className="font-bold text-center">{sale.status.replaceAll('_', ' ')}</div>}
+              {sale.status !== 'COMPLETED' && <div className="font-bold text-center">{receiptStatus(sale)}</div>}
               <div className="flex justify-between">
                 <span className="text-[#6B7280]">Invoice No</span>
                 <span>{sale.receiptNo}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-[#6B7280]">Date of Supply</span>
-                <span>{new Date(sale.createdAt).toLocaleString('en-LK')}</span>
+                <span>{receiptTime(sale)}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-[#6B7280]">Cashier</span>
@@ -219,7 +216,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                       {formatVariantBadge(
                         item.euSize,
                         item.width,
-                        settings.primarySizeScale,
+                        info?.primarySizeScale ?? 'EU',
                         item.sizeLabel,
                         item.productType,
                       )}{' '}
@@ -256,13 +253,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               )}
               <div className="flex justify-between">
                 <span className="text-[#6B7280]">
-                  {taxLabel} ({(settings.defaultTaxRateBps / 100).toFixed(0)}%{' '}
-                  {settings.taxMode === 'inclusive' ? 'incl.' : 'excl.'})
+                  {receiptTax(sale)}
                 </span>
                 <span>{formatMoney(sale.taxCents, sym)}</span>
               </div>
               <div className="flex justify-between text-sm font-bold pt-1 border-t border-[#E2E6EC]">
-                <span>Total ({settings.currencyCode})</span>
+                <span>Total ({currency})</span>
                 <span>{formatMoney(sale.grandTotalCents, sym)}</span>
               </div>
               {isTaxInvoice && isLkr && (
@@ -284,7 +280,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   </div>
                   {(t.method === 'KOKO' || t.method === 'MINTPAY') && (
                     <div className="text-[10px] text-[#6B7280]">
-                      3 × {formatMoney(Math.round(t.amountCents / 3), sym)} interest-free
+                      See provider for installment dates and amounts
                     </div>
                   )}
                   {t.method === 'CASH' && t.receivedCents != null && (
@@ -309,7 +305,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             <div className="receipt-end pt-3 text-center">
               <BarcodeSvg value={sale.receiptNo} height={36} className="w-48 mx-auto" />
               <p className="text-[10px] text-[#6B7280] mt-2 font-sans">
-                {branch?.receiptFooter || settings.receiptFooter}
+                {info?.footer ?? 'Legacy invoice · original shop settings unavailable'}
               </p>
             </div>
           </div>

@@ -23,6 +23,7 @@ import {
   buildCashTender,
   calculateTenderSummary,
   formatMoney,
+  installmentEstimate,
   getTenderLabel,
   parsePaymentCents,
 } from '../domain/posMath';
@@ -347,10 +348,10 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
             {(activeMethod === 'KOKO' || activeMethod === 'MINTPAY') && (
               <div className="rounded-lg border border-[#E2E6EC] bg-[#F6F7F9] px-3.5 py-2.5 flex items-center justify-between text-xs">
                 <span className="text-[#4B5563]">
-                  {activeMethod === 'KOKO' ? 'Koko' : 'Mintpay'} 3 interest-free installments
+                  {activeMethod === 'KOKO' ? 'Koko' : 'Mintpay'} estimated installments
                 </span>
                 <span className="font-semibold font-numeric text-[#0F766E]">
-                  3 × {formatMoney(Math.round(Math.max(0, enteredCents || 0) / 3), sym)}
+                  {installmentEstimate(enteredCents || 0, sym)}
                 </span>
               </div>
             )}
@@ -377,7 +378,7 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
                         Owed: {formatMoney(customer.creditBalanceCents ?? 0, sym)}
                       </span>
                     </div>
-                    {customer.creditLimitCents ? (
+                    {customer.creditLimitCents != null ? (
                       <div className="text-[11px] text-[#6B7280] font-numeric">
                         Credit limit: {formatMoney(customer.creditLimitCents, sym)}
                       </div>

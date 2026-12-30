@@ -1,3 +1,5 @@
+import { receiptTime, receiptStatus } from '../domain/receipt';
+import { financialReport } from '../domain/finance';
 import { hasMerchant } from '../domain/lankaQr';
 import React, { useMemo, useState } from 'react';
 import { Banknote, Download, MessageCircle, Pencil, Plus, Search, Trash2, User, X } from 'lucide-react';
@@ -9,7 +11,6 @@ import {
   formatMoney,
   formatWhatsAppReceipt,
   getTenderLabel,
-  parseMoneyToCents,
   parsePaymentCents,
 } from '../domain/posMath';
 import { buildCustomersCsv, downloadCsv } from '../domain/csv';
@@ -98,10 +99,12 @@ export const CustomersPage: React.FC = () => {
     setTinNumber(c.tinNumber ?? '');
     setEuSize(c.preferredEuSize ? String(c.preferredEuSize) : '');
     setWidth(c.preferredWidth);
-    setCreditLimitInput(c.creditLimitCents ? (c.creditLimitCents / 100).toFixed(2) : '');
+    setCreditLimitInput(c.creditLimitCents != null ? (c.creditLimitCents / 100).toFixed(2) : '');
     setNotes(c.notes);
     setShowModal(true);
   };
+
+  const history = useMemo(() => financialReport(db, { invoices: customerSales }), [db, customerSales]);
 
   const openRecordPayment = (c: Customer) => {
     setPayingCustomer(c);
@@ -137,7 +140,11 @@ export const CustomersPage: React.FC = () => {
     if (!name.trim() || !phone.trim()) return;
     const now = new Date().toISOString();
     const existing = editingId ? db.customers.find((c) => c.id === editingId) : undefined;
-    const limitCents = creditLimitInput.trim() ? parseMoneyToCents(creditLimitInput) : undefined;
+    const limitCents = creditLimitInput.trim() ? parsePaymentCents(creditLimitInput) : undefined;
+    if (limitCents !== undefined && !Number.isSafeInteger(limitCents)) {
+      pushToast('Enter a valid credit limit with up to two decimal places.', 'warn');
+      return;
+    }
     const cust: Customer = {
       id: existing?.id ?? `cust-${Date.now().toString(36)}`,
       name: name.trim(),
@@ -151,7 +158,7 @@ export const CustomersPage: React.FC = () => {
       visitCount: existing?.visitCount ?? 0,
       lifetimeSpendCents: existing?.lifetimeSpendCents ?? 0,
       creditBalanceCents: existing?.creditBalanceCents ?? 0,
-      ...(limitCents && limitCents > 0 ? { creditLimitCents: limitCents } : {}),
+      ...(limitCents !== undefined ? { creditLimitCents: limitCents } : {}),
       notes: notes.trim(),
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -344,7 +351,7 @@ export const CustomersPage: React.FC = () => {
                   >
                     {formatMoney(selected.creditBalanceCents ?? 0, sym)}
                   </div>
-                  {selected.creditLimitCents ? (
+                  {selected.creditLimitCents != null ? (
                     <div className="text-[10px] text-[#6B7280] font-numeric">
                       Limit: {formatMoney(selected.creditLimitCents, sym)}
                     </div>
@@ -443,10 +450,13 @@ export const CustomersPage: React.FC = () => {
                           {s.receiptNo}
                         </td>
                         <td className="px-5 py-3 text-xs text-[#6B7280]">
-                          {new Date(s.createdAt).toLocaleString()}
+                          {receiptTime(s)}
                         </td>
                         <td className="px-5 py-3 text-right font-numeric font-bold text-[#111827]">
-                          {formatMoney(s.grandTotalCents, sym)}
+                          {formatMoney(s.grandTotalCents, s.receipt?.currencySymbol ?? sym)}
+                          {s.status !== 'COMPLETED' && <div className="text-xs text-gray-600">
+                            {receiptStatus(s)} · Net {formatMoney(history.byInvoice.get(s.id) ?? 0, sym)}
+                          </div>}
                         </td>
                         <td className="px-5 py-3 text-right">
                           <a

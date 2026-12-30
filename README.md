@@ -2,6 +2,46 @@
 
 SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for footwear and lifestyle retail counters (with Sri Lanka LKR, VAT/SSCL Tax Invoice, LankaQR, Koko/Mintpay, and WhatsApp receipt support).
 
+## Phase 7B · Financial review and returns
+
+**TEST only.** Use a disposable shop for trials. Keep a verified protected
+backup before any upgrade. This change adds optional fields to future invoices
+and exchanges. It runs no historical repricing, tax backfill or balance repair.
+Backup verification still compares the original nonvoid invoice total before
+returns, so older backup summaries keep their meaning.
+
+- **Returns and swaps.** Select one remaining unit per invoice line. The refund
+  uses the original discounted amount and its VAT. Remainder cents go to the
+  first units. New replacements use the current selling price including any SKU
+  override, with VAT added only in exclusive mode. Damaged units kept out of
+  stock retain their original cost in the profit calculation.
+- **Customer accounts.** Before paying out or issuing a voucher, a net refund
+  reduces outstanding customer debt up to the original invoice credit less
+  earlier offsets. Repayments are customer-wide and have no invoice allocation.
+  Verify the displayed split with the customer. Only the residual goes to the
+  selected payment method. Returns, stock, account, points and vouchers save
+  together. Complete external refunds with the provider and record its reference.
+  SoleDesk does not initiate provider transfers or fetch settlement statements.
+- **Reports → Sales Analytics.** Net sales equal nonvoid original invoice totals
+  after discounts, minus returns, plus replacements, including recorded VAT.
+  Repayments affect collections separately. Compare provider totals before fees
+  under **Compare provider statements**. The comparison is temporary. Select a
+  shift in **Cash Shift & Z-Report** for payment details and a shift CSV. Count
+  physical cash against float plus drawer adjustments and net cash activity.
+  Review a flagged difference against source records before using the totals.
+- **History and export.** Branch and shift reports use each event’s location and
+  shift. Invoice searches follow the original sale and all linked adjustments.
+  Unassigned events appear under All Branches. Sum the CSV **Grand Total**
+  column for signed sales and **Account repayment** separately for collections.
+  Voids retain the original invoice amount for reference and contribute zero.
+- **Legacy records.** Reprints use saved seller, currency, rate and invoice
+  details where available. An old replacement without VAT details leaves net
+  VAT unavailable. Missing historical costs or SSCL estimates stay unknown.
+  Check receipts flagged for review against the original paperwork. Conflicting
+  totals or return quantities block further returns on that invoice. Get local
+  accounting approval for configured rates, invoice requirements, credit notes
+  and reporting before commercial use.
+
 ## Phase 7A · Inventory integrity for Sri Lankan footwear shops
 
 **TEST only.** Keep a verified external backup before upgrading. Close other
@@ -46,7 +86,7 @@ activate licenses. A licensed package requires the TEST publisher’s public key
 - **Counter Checkout**: Fast search, USB HID keyboard-wedge barcode scanning, size/width matrix picker, held/parked sales, split tenders (`CASH`, `CARD`, `LankaQR`, `Koko`, `Mintpay`, `BANK_TRANSFER`, `CREDIT`, `STORE_CREDIT`), manager-gated discounts, and keyboard shortcuts (`F2` search, `F8` hold, `F9` charge).
 - **Inventory & Multi-Branch**: Footwear size/width matrix + non-footwear variants (`BAG`, `ACCESSORY`, `APPAREL`, `OTHER`), per-branch stock tracking (`branchStock`), inter-branch stock transfers, reorder alerts, and Code-128B barcode box labels (`50×30`, `60×40`, `A4`).
 - **Exchanges, Store Credit & Loyalty**: Size swaps, damaged-return quarantine, store credit notes, loyalty earning/redemption, and customer credit accounts with repayment ledger.
-- **Shifts, Reports & Exports**: Opening float, cash in/out adjustments, denomination counting, Z-report expected cash reconciliation (including cash credit repayments), and UTF-8 BOM CSV exports for Excel/IRD filing.
+- **Shifts, Reports & Exports**: Opening float, cash in/out adjustments, denomination counting, Z-report expected cash reconciliation (including cash credit repayments), and UTF-8 BOM CSV exports for spreadsheet review.
 - **Offline Storage & Security**:
   - Per-collection IndexedDB (`DB_VERSION = 3`) with atomic dirty-diff writes and automatic migration from legacy v2 snapshots.
   - Local PBKDF2-SHA256 staff PINs with independent random salts and 600,000 iterations. Five failed attempts trigger a 30-second pause that survives reloading. Sign-in limits apply per account. Manager and owner approval prompts share one limit.

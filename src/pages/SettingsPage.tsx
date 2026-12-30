@@ -11,7 +11,8 @@ import {
   X,
 } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
-import { CURRENCY_PRESETS } from '../domain/posMath';
+import { snapshotReceipt } from '../domain/receipt';
+import { CURRENCY_PRESETS, taxedPrice, parsePaymentCents } from '../domain/posMath';
 import { processLogoFileToDataUrl } from '../domain/logoUtils';
 import type {
   InvoiceMode,
@@ -103,6 +104,12 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
 
   const handleSaveTaxAndReceipts = (e: React.FormEvent) => {
     e.preventDefault();
+    const rate = parsePaymentCents(taxPct);
+    const sscl = parsePaymentCents(ssclPct);
+    if (![rate, sscl].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 10000)) {
+      pushToast('Enter tax rates from 0 to 100 with up to two decimal places.', 'error');
+      return;
+    }
     const preset = CURRENCY_PRESETS.find((c) => c.code === currencyCode) ?? CURRENCY_PRESETS[0];
     const ptsPer100 = Math.max(0, Number.parseFloat(loyaltyPtsPer100) || 1);
     const valCents = Math.max(1, Math.round((Number.parseFloat(loyaltyValUnits) || 1) * 100));
@@ -113,9 +120,9 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
       taxLabel: taxLabel.trim() || 'VAT',
       taxMode,
       invoiceMode,
-      defaultTaxRateBps: Math.max(0, Math.round((Number.parseFloat(taxPct) || 0) * 100)),
+      defaultTaxRateBps: rate,
       ssclEnabled,
-      ssclRateBps: Math.max(0, Math.round((Number.parseFloat(ssclPct) || 0) * 100)),
+      ssclRateBps: sscl,
       timezone: timezone.trim() || 'Asia/Colombo',
       whatsappCountryCode: whatsappCode.replace(/[^\d]/g, '') || '94',
       loyaltyPointsPerUnit: ptsPer100 / 100,
@@ -131,7 +138,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
   };
 
   const handleApplySriLanka = () => {
-    applySriLankaPreset();
+    if (!applySriLankaPreset()) return;
     setCurrencyCode('LKR');
     setTaxLabel('VAT');
     setTaxMode('inclusive');
@@ -224,13 +231,11 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
   };
 
   const handleOpenSampleReceipt = () => {
-    const latest = db.sales.find((s) => s.status !== 'VOIDED');
-    if (latest) {
-      setPreviewReceipt(latest);
-      return;
-    }
+    const now = new Date().toISOString();
+    const { taxCents, lineTotalCents } = taxedPrice(1890000, db.settings.defaultTaxRateBps, db.settings.taxMode);
     const sampleSale: Sale = {
       id: 'sample-preview',
+      receipt: snapshotReceipt(db.settings, activeStore, now),
       storeId: activeStore.id,
       storeName: activeStore.name,
       receiptNo: `${activeStore.receiptPrefix || 'CMB-'}PREVIEW-0001`,
@@ -251,8 +256,8 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
           returnedQty: 0,
           unitPriceCents: 1890000,
           discountCents: 0,
-          taxCents: 288305,
-          lineTotalCents: 1890000,
+          taxCents,
+          lineTotalCents,
           taxRateBps: db.settings.defaultTaxRateBps,
         },
       ],
@@ -260,9 +265,9 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
       itemDiscountCents: 0,
       cartDiscountCents: 0,
       loyaltyDiscountCents: 0,
-      taxCents: 288305,
-      grandTotalCents: 1890000,
-      tenders: [{ id: 't-sample', method: 'CARD', amountCents: 1890000 }],
+      taxCents,
+      grandTotalCents: lineTotalCents,
+      tenders: [{ id: 't-sample', method: 'CARD', amountCents: lineTotalCents }],
       customerId: null,
       loyaltyPointsEarned: 189,
       loyaltyPointsRedeemed: 0,
@@ -270,7 +275,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
       cashierName: activeOperator.name,
       shiftId: null,
       syncStatus: 'SYNCED',
-      createdAt: new Date().toISOString(),
+      createdAt: now,
     };
     setPreviewReceipt(sampleSale);
   };

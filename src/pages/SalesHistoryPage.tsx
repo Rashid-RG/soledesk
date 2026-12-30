@@ -9,6 +9,8 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { financialReport } from '../domain/finance';
+import { receiptTime } from '../domain/receipt';
 import { usePOS } from '../context/POSContext';
 import {
   buildWhatsAppUrl,
@@ -24,7 +26,6 @@ import { ManagerPinModal } from '../components/ManagerPinModal';
 export const SalesHistoryPage: React.FC = () => {
   const { db, activeOperator, voidSale, verifyManagerPin, pushToast } = usePOS();
   const sym = db.settings.currencySymbol;
-  const taxLabel = db.settings.taxLabel || 'VAT';
 
   const [query, setQuery] = useState('');
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
@@ -38,7 +39,7 @@ export const SalesHistoryPage: React.FC = () => {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return db.sales.filter((s) => {
-      if (branchFilter !== 'ALL' && s.storeId && s.storeId !== branchFilter) return false;
+      if (branchFilter !== 'ALL' && s.storeId !== branchFilter) return false;
       if (statusFilter === 'CREDIT') {
         if (!s.tenders.some((t) => t.method === 'CREDIT')) return false;
       } else if (statusFilter !== 'ALL' && s.status !== statusFilter) {
@@ -58,9 +59,7 @@ export const SalesHistoryPage: React.FC = () => {
     });
   }, [db.sales, query, branchFilter, statusFilter, methodFilter]);
 
-  const activeSales = filtered.filter((s) => s.status !== 'VOIDED');
-  const grossSalesCents = activeSales.reduce((sum, s) => sum + s.grandTotalCents, 0);
-  const totalTaxCents = activeSales.reduce((sum, s) => sum + s.taxCents, 0);
+  const report = useMemo(() => financialReport(db, { invoices: filtered }), [db, filtered]);
   const voidedCount = filtered.filter((s) => s.status === 'VOIDED').length;
 
   const handleConfirmVoid = async (e: React.FormEvent) => {
@@ -79,7 +78,7 @@ export const SalesHistoryPage: React.FC = () => {
   const handleExportCsv = () => {
     downloadCsv(
       `soledesk-invoices-${new Date().toISOString().slice(0, 10)}.csv`,
-      buildSalesCsv(filtered, db.settings),
+      buildSalesCsv(filtered, db.settings, report),
     );
     pushToast(`Exported ${filtered.length} invoice(s) to CSV`, 'ok');
   };
@@ -116,13 +115,13 @@ export const SalesHistoryPage: React.FC = () => {
         <div className="bg-white border border-[#E2E6EC] rounded-xl p-4">
           <div className="text-xs text-[#6B7280]">Net Sales Value</div>
           <div className="text-2xl font-bold font-numeric text-[#111827] mt-1">
-            {activeOperator.role === 'manager' ? formatMoney(grossSalesCents, sym) : 'Manager Only'}
+            {activeOperator.role === 'manager' ? formatMoney(report.net, sym) : 'Manager Only'}
           </div>
         </div>
         <div className="bg-white border border-[#E2E6EC] rounded-xl p-4">
-          <div className="text-xs text-[#6B7280]">{taxLabel} Collected</div>
+          <div className="text-xs text-[#6B7280]">Net VAT</div>
           <div className="text-2xl font-bold font-numeric text-[#0F766E] mt-1">
-            {activeOperator.role === 'manager' ? formatMoney(totalTaxCents, sym) : 'Manager Only'}
+            {activeOperator.role === 'manager' ? report.tax === null ? 'Review' : formatMoney(report.tax, sym) : 'Manager Only'}
           </div>
         </div>
         <div className="bg-white border border-[#E2E6EC] rounded-xl p-4">
@@ -130,6 +129,9 @@ export const SalesHistoryPage: React.FC = () => {
           <div className="text-2xl font-bold font-numeric text-[#DC2626] mt-1">{voidedCount}</div>
         </div>
       </div>
+
+      <p className="text-xs text-gray-600">Net totals include all returns and replacements linked to matching invoices, even at another branch.</p>
+      {activeOperator.role === 'manager' && report.issues.length > 0 && <p role="alert" className="text-amber-700">{report.issues.join(' · ')}</p>}
 
       {/* Search & Filters */}
       <div className="bg-white border border-[#E2E6EC] rounded-xl p-4 flex flex-wrap items-center gap-3">
@@ -211,7 +213,6 @@ export const SalesHistoryPage: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-[#F1F3F5]">
                 {filtered.map((s) => {
-                  const branch = db.settings.stores.find((b) => b.id === s.storeId);
                   const hasCredit = s.tenders.some((t) => t.method === 'CREDIT');
                   const waHref = buildWhatsAppUrl(
                     s.customerPhone ?? '',
@@ -227,8 +228,8 @@ export const SalesHistoryPage: React.FC = () => {
                         </div>
                       </td>
                       <td className="px-4 py-3 text-xs text-[#4B5563]">
-                        <div className="font-numeric">{new Date(s.createdAt).toLocaleString('en-LK')}</div>
-                        <div className="text-[11px] text-[#6B7280]">{branch?.code ?? 'CMB'}</div>
+                        <div className="font-numeric">{receiptTime(s)}</div>
+                        <div className="text-[11px] text-[#6B7280]">{s.receipt?.branch.code ?? s.storeName ?? s.storeId ?? 'Unassigned'}</div>
                       </td>
                       <td className="px-4 py-3 text-xs">
                         <div className="font-medium text-[#111827]">{s.customerName || 'Walk-in'}</div>
@@ -241,18 +242,20 @@ export const SalesHistoryPage: React.FC = () => {
                       </td>
                       <td className="px-4 py-3 text-right font-numeric font-bold text-[#111827] whitespace-nowrap">
                         <span className={s.status === 'VOIDED' ? 'line-through text-[#9CA3AF]' : ''}>
-                          {formatMoney(s.grandTotalCents, sym)}
+                          {formatMoney(s.grandTotalCents, s.receipt?.currencySymbol ?? sym)}
                         </span>
+                        {s.status !== 'VOIDED' && s.items.some(i => i.returnedQty > 0) &&
+                          <div className="text-xs text-teal-700">Net {formatMoney(report.byInvoice.get(s.id) ?? 0, sym)}</div>}
                       </td>
                       <td className="px-4 py-3 text-xs font-semibold whitespace-nowrap">
                         {s.status === 'VOIDED' ? (
                           <span className="text-[#DC2626]">Voided</span>
-                        ) : hasCredit ? (
-                          <span className="text-[#B45309]">Credit</span>
                         ) : s.status === 'EXCHANGED' ? (
                           <span className="text-[#0F766E]">Exchanged</span>
                         ) : s.status === 'PARTIALLY_RETURNED' ? (
-                          <span className="text-[#B45309]">Returned</span>
+                          <span className="text-[#B45309]">{s.items.every(i => i.qty === i.returnedQty) ? 'Fully returned' : 'Partly returned'}</span>
+                        ) : hasCredit ? (
+                          <span className="text-[#B45309]">Credit</span>
                         ) : (
                           <span className="text-[#15803D]">Completed</span>
                         )}

@@ -15,8 +15,10 @@ export function validateCheckout(
   for (const line of cart) {
     const variant = db.variants.find(v => v.id === line.variantId);
     const style = db.styles.find(s => s.id === line.styleId);
+    const rate = line.taxRateBps ?? db.settings.defaultTaxRateBps;
     const available = variant?.branchStock?.[db.settings.activeStoreId] ?? variant?.stockQty;
     if (!variant || !style?.active || !matchesStock(variant, line) || variant.barcode !== line.barcode || seen.has(line.variantId) ||
+        !Number.isSafeInteger(rate) || rate < 0 || rate > 10000 || !Number.isSafeInteger(line.qty * line.unitPriceCents) ||
         !Number.isSafeInteger(line.qty) || line.qty <= 0 || available === undefined ||
         !Number.isSafeInteger(available) || line.qty > available ||
         !Number.isSafeInteger(line.unitPriceCents) || line.unitPriceCents < 0) {

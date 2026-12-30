@@ -104,7 +104,7 @@ const fill = (el, value) => fireEvent.change(el, { target: { value } });
 async function readLedger() {
   const db = await openDB('soledesk-pos-db');
   try {
-    const names = ['meta', 'heldSales', 'sales', 'variants', 'customers', 'storeCredits', 'movements', 'auditLogs', 'syncOutbox'];
+    const names = ['meta', 'heldSales', 'sales', 'variants', 'customers', 'storeCredits', 'exchanges', 'creditPayments', 'movements', 'auditLogs', 'syncOutbox'];
     const tx = db.transaction(names);
     const records = await Promise.all(names.map(async name => [name, await tx.objectStore(name).getAll()]));
     await tx.done;
@@ -376,6 +376,49 @@ test('late checkout abort preserves split payment, retry and double-click save e
   await screen.findByText('Sign in to open register');
   assert.deepEqual(await readLedger(), after);
   reopen();
+});
+
+test('failed account return rolls back stock, credit and voucher, retry commits once', async t => {
+  const close = mount(container);
+  try {
+    await screen.findByText('Sign in to open register');
+    await enterPin('4851');
+    await screen.findByText('Attach customer by phone');
+    const before = await readLedger();
+    const sale = before.sales.find(s => s.receipt && s.tenders.some(t => t.method === 'CREDIT'));
+    const buyer = before.customers.find(c => c.id === sale.customerId);
+    const debt = sale.tenders.find(t => t.method === 'CREDIT').amountCents;
+    await click('Exchanges');
+    fireEvent.click(await screen.findByRole('button', { name: new RegExp(sale.receiptNo) }));
+    fireEvent.click(screen.getAllByRole('checkbox')[0]);
+    await screen.findByText(/Reduce the customer's outstanding account/);
+    const submit = await screen.findByText('Process Return & Issue Credit');
+    const put = IDBObjectStore.prototype.put;
+    const fault = t.mock.method(IDBObjectStore.prototype, 'put', function (...args) {
+      if (this.name === 'syncOutbox') throw new DOMException('Simulated quota error', 'QuotaExceededError');
+      return put.apply(this, args);
+    });
+    fireEvent.click(submit);
+    await screen.findByText(/Change not saved/);
+    assert.deepEqual(await readLedger(), before);
+    fault.mock.restore();
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    await screen.findByText(/^Processed EX-/);
+    const after = await readLedger();
+    const posted = after.exchanges.filter(e => e.originalSaleId === sale.id);
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].creditOffsetCents, debt);
+    assert.equal(after.customers.find(c => c.id === buyer.id).creditBalanceCents, buyer.creditBalanceCents - debt);
+    const voucher = after.storeCredits.filter(v => v.sourceExchangeId === posted[0].id);
+    assert.equal(voucher.length, 1);
+    assert.equal(voucher[0].remainingCents, 10000);
+    const invoice = after.sales.find(s => s.id === sale.id);
+    assert.deepEqual(invoice.receipt, sale.receipt);
+    assert.deepEqual(invoice.tenders, sale.tenders);
+    assert.equal(invoice.items[0].returnedQty, 1);
+    assert.deepEqual(after.sales.filter(s => s.id !== sale.id), before.sales.filter(s => s.id !== sale.id));
+  } finally { close(); }
 });
 
 test('a scanner sale interrupted before commit reopens for review without posting a payment', async () => {

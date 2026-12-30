@@ -1,3 +1,5 @@
+import { snapshotReceipt } from '../domain/receipt';
+import { paymentMethod, prepareAdjustment, traceInvoice } from '../domain/finance';
 import { matchesStock, saveProduct, type ProductInput } from '../domain/catalog';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -36,7 +38,6 @@ import {
   calculateLoyaltyPointsEarned,
   computeEffectiveSsclCents,
   expectedDrawer,
-  refundForUnit,
   formatMoney,
   generateCreditCode,
   generateReceiptNumber,
@@ -73,9 +74,11 @@ interface CompleteSaleInput {
 
 interface ProcessExchangeInput {
   originalSaleId: string;
+  creditOffsetCents: number;
   returnedLines: ExchangeReturnLine[];
   replacementLines: ExchangeReplacementLine[];
   settlementMethod?: TenderMethod;
+  settlementReference?: string;
   issueStoreCredit: boolean;
   note?: string;
 }
@@ -141,11 +144,11 @@ interface POSContextValue {
   upsertOperator: (operator: OperatorAccount, pin: string, ownerPin: string) => Promise<void>;
   deleteOperator: (operatorId: string, ownerPin: string) => Promise<void>;
   verifyManagerPin: (pin: string) => Promise<void>;
-  updateSettings: (patch: Partial<StoreSettings>) => void;
+  updateSettings: (patch: Partial<StoreSettings>) => boolean;
   switchStore: (storeId: string) => void;
   upsertStore: (branch: StoreBranch) => void;
   deleteStore: (storeId: string) => void;
-  applySriLankaPreset: () => void;
+  applySriLankaPreset: () => boolean;
 
   // Inter-Branch Transfers & Customer Credit
   createStockTransfer: (input: {
@@ -618,6 +621,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       );
 
       const sale: Sale = {
+        receipt: snapshotReceipt(snapshot.settings, activeStore, now),
         id: pending.id,
         storeId: activeStore.id,
         storeName: activeStore.name,
@@ -641,7 +645,9 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           discountCents: totals.lines[idx].discountCents,
           taxCents: totals.lines[idx].taxCents,
           lineTotalCents: totals.lines[idx].lineTotalCents,
-          taxRateBps: it.taxRateBps,
+          taxRateBps: it.taxRateBps ?? snapshot.settings.defaultTaxRateBps,
+          orderDiscountCents: totals.lines[idx].allocatedCartDiscountCents,
+          unitCostCents: snapshot.styles.find(s => s.id === it.styleId)?.costPriceCents,
         })),
         subtotalCents: totals.subtotalCents,
         itemDiscountCents: totals.itemDiscountCents,
@@ -665,6 +671,8 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         syncStatus: 'PENDING',
         createdAt: now,
       };
+
+      if (!traceInvoice(sale, []).valid) throw new Error('Check basket prices, taxes and payments before saving.');
 
       const saved = await commitDb((prev) => {
         // Deduct variant stock for active branch + write ledger entries
@@ -801,8 +809,27 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     async (saleId: string, reason: string) => {
       const target = dbRef.current.sales.find((s) => s.id === saleId);
       if (!target || target.status === 'VOIDED') return false;
-      if (!activeShift || target.shiftId !== activeShift.id || target.status !== 'COMPLETED') {
+      const db = dbRef.current;
+      if (isLocked || !reason.trim() || !activeShift || !db.shifts.some(s => s.id === activeShift.id && s.status === 'OPEN') ||
+          db.exchanges.some(e => e.originalSaleId === target.id) || !traceInvoice(target, []).valid ||
+          target.shiftId !== activeShift.id || target.status !== 'COMPLETED') {
         pushToast('Only untouched invoices in the open shift can be voided. Use a return instead.', 'warn');
+        return false;
+      }
+      const account = target.tenders.reduce((n,t) => t.method === 'CREDIT' ? n + t.amountCents : n,0);
+      const customer = db.customers.find(c => c.id === target.customerId);
+      const unmatchedVoucher = db.storeCredits.some(v => {
+        const redeemed = v.redemptions.filter(r => r.saleId === target.id).reduce((n,r) => n + r.amountCents,0);
+        return redeemed && (v.remainingCents + redeemed > v.originalAmountCents ||
+          !target.tenders.some(t => t.method === 'STORE_CREDIT' && t.creditNoteId === v.id));
+      });
+      if (unmatchedVoucher || (account && ((customer?.creditBalanceCents ?? 0) < account ||
+          db.creditPayments?.some(p => p.customerId === target.customerId && p.createdAt >= target.createdAt))) ||
+          target.tenders.some(t => t.method === 'STORE_CREDIT' && !db.storeCredits.some(c =>
+            c.id === t.creditNoteId && c.status !== 'VOID' && c.redemptions.filter(r => r.saleId === target.id)
+            .reduce((sum,r) => sum + r.amountCents,0) === target.tenders.reduce((sum,x) =>
+              x.creditNoteId === c.id ? sum + x.amountCents : sum,0)))) {
+        pushToast('Check account payments and vouchers. Use a return for a paid account.', 'error');
         return false;
       }
       if (target.items.some(line => !matchesStock(dbRef.current.variants.find(v => v.id === line.variantId), line))) {
@@ -817,7 +844,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         );
         const qtyMap = new Map<string, number>();
         target.items.forEach((it) => {
-          const restorable = it.qty - it.returnedQty;
+          const restorable = it.qty - (it.returnedQty ?? 0);
           if (restorable > 0) qtyMap.set(it.variantId, (qtyMap.get(it.variantId) ?? 0) + restorable);
         });
         const restoreStoreId = target.storeId || prev.settings.activeStoreId;
@@ -862,13 +889,13 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           };
         });
         const newMovements: StockMovement[] = target.items
-          .filter((it) => it.qty - it.returnedQty > 0)
+          .filter((it) => it.qty - (it.returnedQty ?? 0) > 0)
           .map((it) => ({
             id: makeId('mov'),
             variantId: it.variantId,
             styleId: it.styleId,
             storeId: restoreStoreId,
-            delta: it.qty - it.returnedQty,
+            delta: it.qty - (it.returnedQty ?? 0),
             reason: 'RETURN_RESTOCK',
             referenceId: target.receiptNo,
             operatorId: activeOperator.id,
@@ -899,14 +926,15 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       pushToast(`Voided ${target.receiptNo}`, 'warn');
       return true;
     },
-    [activeShift, activeOperator, commitDb, pushToast],
+    [activeShift, activeOperator, commitDb, pushToast, isLocked],
   );
 
   // Process Exchange / Size Swap / Return & Store Credit
   const processExchange = useCallback(
     async (input: ProcessExchangeInput): Promise<ExchangeRecord | null> => {
       const snapshot = dbRef.current;
-      if (!activeShift) {
+      if (isLocked || !activeShift || !snapshot.shifts.some(s => s.id === activeShift.id && s.status === 'OPEN') ||
+          snapshot.settings.activeStoreId !== activeStore.id || snapshot.settings.activeOperatorId !== activeOperator.id) {
         pushToast('Open a shift in Reports before processing returns.', 'warn');
         return null;
       }
@@ -917,57 +945,32 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       }
 
       const now = new Date().toISOString();
-      const returns = new Map<string, number>();
-      for (const line of input.returnedLines) {
-        const original = sale.items.find(item => item.variantId === line.variantId);
-        const count = (returns.get(line.variantId) ?? 0) + line.qty;
-        if (original && !matchesStock(snapshot.variants.find(v => v.id === original.variantId), original)) {
-          pushToast('Receipt and stock records disagree. Check Inventory before returning.', 'error');
-          return null;
-        }
-        if (!original || !Number.isSafeInteger(line.qty) || line.qty <= 0 ||
-            count > original.qty - original.returnedQty || line.qty !== 1 ||
-            line.refundUnitCents !== refundForUnit(original.lineTotalCents, original.qty, original.returnedQty + count - 1)) {
-          pushToast('Check the remaining return quantity on this receipt.', 'error');
-          return null;
-        }
-        returns.set(line.variantId, count);
+      let prepared;
+      try {
+        prepared = prepareAdjustment(snapshot, sale, input.returnedLines, input.replacementLines);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Check the original invoice.', 'error');
+        return null;
       }
-      const replacements = new Map<string, number>();
-      for (const line of input.replacementLines) {
-        const item = snapshot.variants.find(v => v.id === line.variantId);
-        const count = (replacements.get(line.variantId) ?? 0) + line.qty;
-        if (!item || !snapshot.styles.some(s => s.id === item.styleId && s.active) ||
-            !matchesStock(item, { ...line, styleId: item.styleId }) ||
-            !Number.isSafeInteger(line.qty) || line.qty <= 0 ||
-            count > (item.branchStock?.[activeStore.id] ?? item.stockQty)) {
-          pushToast('Check available stock for the replacement items.', 'error');
-          return null;
-        }
-        replacements.set(line.variantId, count);
-      }
-
-      const returnTotalCents = input.returnedLines.reduce(
-        (sum, l) => sum + l.refundUnitCents * l.qty,
-        0,
-      );
-      const replacementTotalCents = input.replacementLines.reduce(
-        (sum, l) => sum + l.unitPriceCents * l.qty,
-        0,
-      );
-      const netDeltaCents = replacementTotalCents - returnTotalCents;
-
-      const isSwap = input.replacementLines.length > 0;
-      const shouldIssueCredit = input.issueStoreCredit && netDeltaCents < 0;
-
-      if (netDeltaCents && !shouldIssueCredit && !input.settlementMethod) {
-        pushToast('Select the payment or refund method.', 'warn');
+      const { used: replacements, ...amounts } = prepared;
+      const { returnedLines, replacementLines, netDeltaCents, creditOffsetCents, pointsDelta } = amounts;
+      const returns = new Map(returnedLines.map(line => [line.variantId, line.qty]));
+      const settlement = netDeltaCents + creditOffsetCents;
+      const isSwap = replacementLines.length > 0;
+      const shouldIssueCredit = input.issueStoreCredit && settlement < 0;
+      if (input.creditOffsetCents !== creditOffsetCents || (input.issueStoreCredit && !shouldIssueCredit) ||
+          (settlement && !shouldIssueCredit && !paymentMethod(input.settlementMethod, snapshot))) {
+        pushToast('Check the account balance and select a valid settlement method.', 'warn');
         return null;
       }
       const exchangeId = makeId('ex');
       const nextExchangeSeq = Math.max(snapshot.counters?.exchangeSeq ?? 0, snapshot.exchanges.length) + 1;
       const exchangeNo = `EX-${String(nextExchangeSeq).padStart(4, '0')}`;
 
+      if (!Number.isSafeInteger(nextExchangeSeq) || snapshot.exchanges.some(e => e.exchangeNo === exchangeNo)) {
+        pushToast('Check the return number sequence before continuing.', 'error');
+        return null;
+      }
       let creditNote: StoreCreditNote | undefined;
       if (shouldIssueCredit) {
         creditNote = {
@@ -976,8 +979,8 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           customerId: sale.customerId,
           customerName: sale.customerName,
           sourceExchangeId: exchangeId,
-          originalAmountCents: Math.abs(netDeltaCents),
-          remainingCents: Math.abs(netDeltaCents),
+          originalAmountCents: Math.abs(settlement),
+          remainingCents: Math.abs(settlement),
           status: 'ACTIVE',
           redemptions: [],
           createdAt: now,
@@ -985,6 +988,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         };
       }
 
+      if (creditNote && snapshot.storeCredits.some(c => c.code === creditNote!.code)) {
+        pushToast('Credit code already in use. Retry this return.', 'error');
+        return null;
+      }
       const exchangeStoreId = activeStore.id;
       const record: ExchangeRecord = {
         id: exchangeId,
@@ -993,13 +1000,11 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         originalSaleId: sale.id,
         originalReceiptNo: sale.receiptNo,
         type: isSwap ? 'SIZE_SWAP' : shouldIssueCredit ? 'RETURN_CREDIT' : 'RETURN_REFUND',
-        returnedLines: input.returnedLines,
-        replacementLines: input.replacementLines,
-        returnTotalCents,
-        replacementTotalCents,
-        netDeltaCents,
+        ...amounts,
         shiftId: activeShift.id,
-        settlementMethod: shouldIssueCredit ? undefined : input.settlementMethod,
+        settlementMethod: shouldIssueCredit || !settlement ? undefined : input.settlementMethod,
+        settlementReference: shouldIssueCredit || !settlement || input.settlementMethod === 'CASH'
+          ? undefined : input.settlementReference?.trim() || undefined,
         issuedCreditNoteId: creditNote?.id,
         issuedCreditCode: creditNote?.code,
         operatorId: activeOperator.id,
@@ -1009,10 +1014,12 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       };
 
       const saved = await commitDb((prev) => {
+        if (prev.sales.find(s => s.id === sale.id) !== sale || prev.exchanges !== snapshot.exchanges ||
+            prev.customers !== snapshot.customers || prev.variants !== snapshot.variants) throw Error('Register changed');
         const retMap = new Map<string, number>();
         const newMovements: StockMovement[] = [];
 
-        input.returnedLines.forEach((l) => {
+        returnedLines.forEach((l) => {
           const variant = prev.variants.find((v) => v.id === l.variantId);
           if (l.restock) {
             retMap.set(l.variantId, (retMap.get(l.variantId) ?? 0) + l.qty);
@@ -1031,7 +1038,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           });
         });
 
-        input.replacementLines.forEach((l) => {
+        replacementLines.forEach((l) => {
           const variant = prev.variants.find((v) => v.id === l.variantId);
           newMovements.push({
             id: makeId('mov'),
@@ -1059,7 +1066,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           const items = s.items.map((it) => {
             const addedRet = returns.get(it.variantId) ?? 0;
             return addedRet
-              ? { ...it, returnedQty: Math.min(it.qty, it.returnedQty + addedRet) }
+              ? { ...it, returnedQty: (it.returnedQty ?? 0) + addedRet }
               : it;
           });
           return {
@@ -1081,6 +1088,11 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           variants,
           movements: [...newMovements, ...prev.movements],
           sales,
+          customers: !sale.customerId ? prev.customers : prev.customers.map(c => c.id !== sale.customerId ? c : {
+            ...c, creditBalanceCents: (c.creditBalanceCents ?? 0) - creditOffsetCents,
+            lifetimeSpendCents: Math.max(0, c.lifetimeSpendCents + netDeltaCents),
+            loyaltyPoints: Math.max(0, c.loyaltyPoints + pointsDelta), updatedAt: now,
+          }),
           exchanges: [record, ...prev.exchanges],
           storeCredits: creditNote ? [creditNote, ...prev.storeCredits] : prev.storeCredits,
           syncOutbox: appendOutbox(prev.syncOutbox, 'exchanges', 'SET', record.id, {
@@ -1106,7 +1118,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       );
       return record;
     },
-    [activeShift, activeOperator, activeStore.id, commitDb, pushToast],
+    [activeShift, activeOperator, activeStore.id, commitDb, pushToast, isLocked],
   );
 
   // Inventory & Style CRUD
@@ -1644,14 +1656,29 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
 
   const updateSettings = useCallback(
     (patch: Partial<StoreSettings>) => {
-      requireOwner();
+      const settings = requireOwner();
+      const current = dbRef.current;
+      if ((patch.currencyCode && patch.currencyCode !== settings.currencyCode ||
+           patch.currencySymbol && patch.currencySymbol !== settings.currencySymbol) &&
+          (current.sales.length || current.shifts.length || current.purchaseOrders.length || current.storeCredits.length ||
+           current.creditPayments?.length || current.heldSales.length || current.styles.length || current.customers.length)) {
+        pushToast('Currency cannot change after shop records exist. This would relabel existing amounts.', 'warn');
+        return false;
+      }
+      if ((cart.length || current.heldSales.length) &&
+          (['taxMode','defaultTaxRateBps','loyaltyPointValueCents','ssclEnabled','ssclRateBps'] as const)
+            .some(k => patch[k] !== undefined && patch[k] !== settings[k])) {
+        pushToast('Finish or clear open and held baskets before changing pricing or tax settings.', 'warn');
+        return false;
+      }
       updateDb(prev => ({
         ...prev,
         settings: withLocalStaff({ ...prev.settings, ...patch, updatedAt: new Date().toISOString() }, prev.settings),
       }));
       pushToast('Store settings saved', 'ok');
+      return true;
     },
-    [requireOwner, updateDb, pushToast],
+    [requireOwner, updateDb, pushToast, cart.length],
   );
 
   const createStockTransfer = useCallback(
@@ -1874,7 +1901,9 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         return null;
       }
       const cust = dbRef.current.customers.find((c) => c.id === input.customerId);
-      if (!cust || !Number.isSafeInteger(input.amountCents) || input.amountCents <= 0 ||
+      if (isLocked || !paymentMethod(input.method,dbRef.current) ||
+          !dbRef.current.shifts.some(s => s.id === activeShift.id && s.status === 'OPEN') ||
+          !cust || !Number.isSafeInteger(input.amountCents) || input.amountCents <= 0 ||
           input.amountCents > (cust.creditBalanceCents ?? 0)) {
         pushToast('Check the payment against the outstanding balance.', 'error');
         return null;
@@ -1921,7 +1950,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       pushToast(`Recorded ${formatMoney(input.amountCents, dbRef.current.settings.currencySymbol)} from ${cust.name}`, 'ok');
       return payment;
     },
-    [activeOperator, activeStore.id, activeShift, commitDb, pushToast],
+    [activeOperator, activeStore.id, activeShift, commitDb, pushToast, isLocked],
   );
 
   const switchStore = useCallback(
@@ -2029,29 +2058,11 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     [activeStore, requireOwner, updateDb, pushToast],
   );
 
-  const applySriLankaPreset = useCallback(() => {
-    requireOwner();
-    updateDb((prev) => ({
-      ...prev,
-      settings: {
-        ...prev.settings,
-        countryCode: 'LK',
-        timezone: 'Asia/Colombo',
-        currencyCode: 'LKR',
-        currencySymbol: 'Rs. ',
-        taxLabel: 'VAT',
-        taxMode: 'inclusive',
-        invoiceMode: 'TAX_INVOICE',
-        defaultTaxRateBps: 1800,
-        ssclRateBps: 125,
-        whatsappCountryCode: '94',
-        loyaltyPointsPerUnit: 0.01,
-        loyaltyPointValueCents: 100,
-        updatedAt: new Date().toISOString(),
-      },
-    }));
-    pushToast('Applied Sri Lanka preset (LKR Rs. · 18% VAT Tax Invoice · +94)', 'ok');
-  }, [requireOwner, updateDb, pushToast]);
+  const applySriLankaPreset = useCallback(() => updateSettings({
+    countryCode: 'LK', timezone: 'Asia/Colombo', currencyCode: 'LKR', currencySymbol: 'Rs. ',
+    taxLabel: 'VAT', taxMode: 'inclusive', invoiceMode: 'TAX_INVOICE', defaultTaxRateBps: 1800,
+    ssclRateBps: 125, whatsappCountryCode: '94', loyaltyPointsPerUnit: 0.01, loyaltyPointValueCents: 100,
+  }), [updateSettings]);
 
   // Single-counter pilot. Only verified whole-shop restores may replace the ledger.
   const backup: POSContextValue['backup'] = {
