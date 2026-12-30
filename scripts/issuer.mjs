@@ -89,6 +89,7 @@ export async function prepare({ action, text, plan, transfer, retired, expectedS
     const expected = readFileSync(state.transfer);
     const received = Buffer.from(transfer);
     check(expected.length === received.length && timingSafeEqual(expected, received), 'Invalid or superseded transfer file.');
+    check(request.installed === 0, 'A replacement needs a new device request.');
   } else {
     check(!prior || prior.device === device, 'This request is from a different counter. Use replace.');
     check(request.installed === (prior?.serial ?? 0), 'Stale request. Install the latest license and export a new request.');

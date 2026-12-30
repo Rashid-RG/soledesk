@@ -54,17 +54,18 @@ an existing executable if necessary. It runs the embedded Linux test host
 from an empty directory and uses a disposable browser profile. The Windows
 job separately exercises the installer on a fresh hosted runner.
 
-For a licensed test build supply **only the existing publisher's public PEM**
-from the backed-up TEST vault. Keep the vault, customer directory and private
+For a licensed test build, run `npm run build:licensed` on the trusted TEST publisher machine.
+Copy the resulting signed `dist/` and the existing publisher's public PEM to a packaging checkout of the same revision.
+Use the same SOLEDESK_VERSION on both machines. Keep the vault, customer directory and private
 keys off the build machine. Never create a replacement key for an existing
 publisher. Use a fresh increasing TEST version for each distribution.
 
 ~~~sh
-SOLEDESK_LICENSE_PUBLIC_KEY=/secure/public.pem npm run pack:windows
+SOLEDESK_LICENSE_PUBLIC_KEY=/secure/public.pem node --import tsx windows/package.mjs
 python tests/packaged.py Licensed
 ~~~
 
-The packaging command rebuilds the app, checks the issuer, version, file
+The packaging command checks the existing manifest signature, issuer, version, file
 list and asset digests, and embeds the app in the launcher. It generates
 the Windows icon from the existing SoleDesk shoe artwork. A temporary
 signing key signs the launcher, uninstaller and installer with Authenticode.

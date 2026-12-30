@@ -21,10 +21,9 @@ import {
 import { buildSalesCsv, downloadCsv } from '../domain/csv';
 import type { Sale, SaleStatus, TenderMethod } from '../types/pos';
 import { ReceiptModal } from '../components/ReceiptModal';
-import { ManagerPinModal } from '../components/ManagerPinModal';
 
 export const SalesHistoryPage: React.FC = () => {
-  const { db, activeOperator, voidSale, verifyManagerPin, pushToast } = usePOS();
+  const { db, activeOperator, voidSale, pushToast } = usePOS();
   const sym = db.settings.currencySymbol;
 
   const [query, setQuery] = useState('');
@@ -34,8 +33,6 @@ export const SalesHistoryPage: React.FC = () => {
   const [viewingSale, setViewingSale] = useState<Sale | null>(null);
   const [voidingSale, setVoidingSale] = useState<Sale | null>(null);
   const [voidReason, setVoidReason] = useState('');
-  const [pendingPinVoid, setPendingPinVoid] = useState<{ sale: Sale; reason: string } | null>(null);
-
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return db.sales.filter((s) => {
@@ -65,14 +62,9 @@ export const SalesHistoryPage: React.FC = () => {
   const handleConfirmVoid = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!voidingSale || !voidReason.trim()) return;
-    if (activeOperator.role === 'manager') {
-      if (!await voidSale(voidingSale.id, voidReason.trim())) return;
-      setVoidingSale(null);
-      setVoidReason('');
-    } else {
-      setPendingPinVoid({ sale: voidingSale, reason: voidReason.trim() });
-      setVoidingSale(null);
-    }
+    if (!await voidSale(voidingSale.id, voidReason.trim())) return;
+    setVoidingSale(null);
+    setVoidReason('');
   };
 
   const handleExportCsv = () => {
@@ -382,20 +374,6 @@ export const SalesHistoryPage: React.FC = () => {
         </div>
       )}
 
-      {/* Manager PIN Approval for Cashier Void */}
-      {pendingPinVoid && (
-        <ManagerPinModal
-          title="Approve Invoice Void"
-          description={`Enter a manager PIN to void ${pendingPinVoid.sale.receiptNo} (${formatMoney(pendingPinVoid.sale.grandTotalCents, sym)}).`}
-          verifyPin={verifyManagerPin}
-          onApproved={async () => {
-            if (!await voidSale(pendingPinVoid.sale.id, pendingPinVoid.reason)) return;
-            setPendingPinVoid(null);
-            setVoidReason('');
-          }}
-          onClose={() => setPendingPinVoid(null)}
-        />
-      )}
     </div>
   );
 };

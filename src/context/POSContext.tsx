@@ -1,3 +1,7 @@
+import { useAutomaticUpdate } from '../hooks/useAutomaticUpdate';
+import { pauseAutoUpdates } from '../storage/idbStore';
+import { testRecoveryKey } from '../storage/backup';
+import { useApprovals } from '../hooks/useApprovals';
 import { rotateCapsule } from '../storage/cloud';
 import { check, checkBranches, postTransfer, type Dispatch, type TransferAction } from '../domain/transfers';
 import { satellite, pointsAfter } from '../domain/branches';
@@ -171,11 +175,16 @@ interface POSContextValue {
     apply: (document: string, pin: string) => Promise<void>;
   };
   release: {
+    automatic: boolean;
+    notice: string;
+    configure: (value:boolean,pin:string)=>Promise<void>;
     blocked: string;
-    apply: (target: Release, rollback: boolean, pin: string) => Promise<void>;
+    apply: (target: Release, rollback: boolean, pin: string, publisher?:string) => Promise<void>;
   };
   backup: {
     status: BackupStatus;
+    checkedAt?: string;
+    testKey:(code:string)=>Promise<void>;
     configured: boolean;
     canReset: boolean;
     canUndo: boolean;
@@ -314,15 +323,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   }, [writer]);
 
   const updateDb = useCallback((change: Change) => writer.update(change), [writer]);
-  const commitDb = useCallback(async (change: Change) => {
-    try {
-      await writer.transact(change);
-      return true;
-    } catch {
-      pushToast('Change not saved. Check local storage and try again.', 'error');
-      return false;
-    }
-  }, [writer, pushToast]);
+  const {commit:commitDb,dialog:approvalDialog}=useApprovals(writer,dbRef,session,isLocked,pushToast);
 
   const activeOperator = useMemo(
     () =>
@@ -1147,6 +1148,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   const saveCatalogProduct = useCallback(async (input: ProductInput) => {
     let id = '';
     await writer.transact(prev => {
+      check(!isLocked && activeOperator.role==='manager' && prev.settings.activeOperatorId===activeOperator.id,'Manager sign-in required.');
       check(!satellite(prev.settings),'Manage the catalogue at the main branch.');
       const { style, snapshot } = saveProduct(prev, input, activeStore.id, activeOperator.id);
       id = style.id;
@@ -1161,12 +1163,12 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     });
     pushToast('Saved ' + input.name.trim(), 'ok');
     return id;
-  }, [activeOperator, activeStore.id, writer, pushToast]);
+  }, [isLocked,activeOperator, activeStore.id, writer, pushToast]);
 
   const toggleStyleActive = useCallback(
     async (styleId: string) => {
       const target = dbRef.current.styles.find((s) => s.id === styleId);
-      if (!target) return;
+      if (!target || activeOperator.role!=='manager' || dbRef.current.settings.activeOperatorId!==activeOperator.id) return;
       if (satellite(dbRef.current.settings)) return pushToast('Manage the catalogue at the main branch.', 'warn');
       const nextActive = target.active === false;
       const saved = await commitDb((prev) => ({
@@ -1189,7 +1191,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
 
   const adjustVariantStock = useCallback(
     async (expected: ShoeVariant, delta: number, reason: MovementReason, note: string) => {
-      if (!Number.isSafeInteger(delta) || delta === 0) return false;
+      if (!Number.isSafeInteger(delta) || delta === 0 || reason!=='MANUAL_ADJUST') return false;
       const variantId = expected.id;
       const now = new Date().toISOString();
       const saved = await commitDb((prev) => {
@@ -1238,6 +1240,8 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
 
   const updateVariantReorder = useCallback(
     (variantId: string, reorderPoint: number) => {
+      if (isLocked || activeOperator.role!=='manager' || dbRef.current.settings.activeOperatorId!==activeOperator.id ||
+          satellite(dbRef.current.settings) || !Number.isSafeInteger(reorderPoint) || reorderPoint<0) return;
       updateDb((prev) => ({
         ...prev,
         variants: prev.variants.map((v) =>
@@ -1247,7 +1251,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         ),
       }));
     },
-    [updateDb],
+    [updateDb,isLocked,activeOperator],
   );
 
   // Customers
@@ -1273,7 +1277,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
 
   const deleteCustomer = useCallback(
     (customerId: string) => {
-      if (activeOperator.role !== 'manager') return;
+      if (isLocked || activeOperator.role !== 'manager' || dbRef.current.settings.activeOperatorId!==activeOperator.id) return;
       const target = dbRef.current.customers.find((c) => c.id === customerId);
       if (!target) return;
       const current = dbRef.current;
@@ -1300,7 +1304,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       if (selectedCustomerId === customerId) setSelectedCustomerId(null);
       pushToast(`Removed customer "${target.name}"`, 'info');
     },
-    [activeOperator, selectedCustomerId, updateDb, pushToast],
+    [isLocked, activeOperator, selectedCustomerId, updateDb, pushToast],
   );
 
   const postStock = async (base:POSDatabaseSnapshot, action:StockAction, token:string) => {
@@ -1374,7 +1378,12 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
 
   const addCashAdjustment = useCallback(
     async (type: 'CASH_IN' | 'CASH_OUT', amountCents: number, reason: string) => {
-      if (!activeShift || !Number.isSafeInteger(amountCents) || amountCents <= 0) return false;
+      if (!activeShift || !reason.trim() || !Number.isSafeInteger(amountCents) || amountCents <= 0) return false;
+      if (activeShift.status!=='OPEN' || !dbRef.current.shifts.includes(activeShift)) return false;
+      if (type==='CASH_OUT' && amountCents>expectedDrawer(activeShift,dbRef.current)) {
+        pushToast('Safe drop exceeds expected drawer cash.', 'warn');
+        return false;
+      }
       const now = new Date().toISOString();
       const saved = await commitDb((prev) => ({
         ...prev,
@@ -1418,6 +1427,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         pushToast('Enter a valid cash count.', 'error');
         return null;
       }
+      if (activeShift.status!=='OPEN' || !dbRef.current.shifts.includes(activeShift)) return null;
       const expectedCashCents = expectedDrawer(activeShift, dbRef.current);
       const varianceCents = closingCountedCents - expectedCashCents;
       const now = new Date().toISOString();
@@ -1457,11 +1467,11 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   const unlockWithOperator = useCallback(async (id: string, pin: string) => {
     const settings = dbRef.current.settings;
     const op = settings.operators.find(o => o.id === id);
-    if (onTrial() || !isLocked || !op || !canSignIn(op, settings)) throw new Error('Select an available staff account.');
+    if (switching.current || onTrial() || !isLocked || !op || !canSignIn(op, settings)) throw new Error('Select an available staff account.');
     await checkStaffPin('login-' + id, [op.pin], pin);
     const upgraded = needsPinUpgrade(op.pin) ? await protectPin(pin) : op.pin;
     const ok = await commitDb(prev => {
-      if (prev.settings.operators !== settings.operators) throw new Error('Staff changed.');
+      if (switching.current || prev.settings.operators !== settings.operators) throw new Error('Staff changed.');
       return {
         ...prev,
         settings: {
@@ -1512,7 +1522,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     return settings;
   }, [requireOwner, activeOperator]);
 
-  const branchSync=useBranchSync(writer,isLocked || !!cart.length || maintenance || checkingBoot ||
+  const branchSync=useBranchSync(writer,isLocked || !!approvalDialog || !!cart.length || maintenance || checkingBoot ||
     !!entitlement.replacement || entitlement.grant?.status==='retired',authorizeOwner);
 
   const upsertOperator = useCallback(async (input: OperatorAccount, pin: string, ownerPin: string) => {
@@ -1681,7 +1691,8 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         const s=prev.settings;
         const target=s.stores.find(b=>b.id===storeId && b.active);
         check(target && !s.network && !cart.length && !prev.heldSales.some(h=>h.checkout || !h.storeId) &&
-          !isLocked && s.activeOperatorId===activeOperator.id && activeOperator.role==='manager',
+          !isLocked && s.activeOperatorId===activeOperator.id && activeOperator.role==='manager' &&
+          canSignIn(activeOperator,{...s,activeStoreId:storeId}),
           'Use a manager account and finish open baskets. Linked registers stay at their own branch.');
         return {...prev, variants:prev.variants.map(v=>({...v,
           branchStock:{...v.branchStock,[s.activeStoreId]:v.stockQty,[storeId]:v.branchStock?.[storeId] ?? 0},
@@ -1772,6 +1783,18 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   // Single-counter pilot. Only verified whole-shop restores may replace the ledger.
   const backup: POSContextValue['backup'] = {
     status: backupStatus,
+    checkedAt: writer.current.protection?.checkedAt,
+    async testKey(code) {
+      requireOwner();
+      const store=writer.current, start=session.current;
+      if (writer.unsaved || !store.protection) throw Error('Wait for the register to finish saving.');
+      await testRecoveryKey(store,code);
+      const protection={...store.protection,checkedAt:new Date().toISOString()};
+      await writer.transact(prev=>{
+        if (session.current!==start || writer.current!==store) throw Error('Shop changed. Check again.');
+        return auditRecovery(prev,'RECOVERY_CHECKED','Owner verified the current key on an encrypted shop copy');
+      },{protection});
+    },
     configured: !!writer.current.protection,
     canReset: !!writer.current.protection?.resetVerifier,
     canUndo: !!writer.current.hasRollback,
@@ -1871,11 +1894,28 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     },
   };
 
+  const updates=useAutomaticUpdate(writer,automatic,
+    isLocked && !writing && !!backupStatus.folder && !backupStatus.busy && !writer.current.links &&
+    entitlement.allowShift && !entitlement.replacement && !updateBlock(writer.current,!!cart.length,writing),
+    switching,setMaintenance);
   const release: POSContextValue['release'] = {
+    automatic:updates.enabled,
+    notice:updates.notice,
+    async configure(value,pin) {
+      const start=session.current;
+      const settings=await authorizeOwner(pin);
+      await writer.transact(prev=>{
+        if (!issuer || switching.current || session.current!==start || settings!==prev.settings ||
+            (value && (writer.current.links || !backupStatus.folder || !writer.current.protection?.resetVerifier)))
+          throw Error('Check the owner session, branch links and backup folder.');
+        return auditRecovery(prev,'AUTO_UPDATE',value?'Enabled signed automatic updates':'Paused automatic updates');
+      },{autoUpdate:value});
+      updates.changed(value);
+    },
     blocked: updateBlock(writer.current, !!cart.length, writing) ||
       (backupStatus.busy ? 'Wait for backup verification.' :
         !backupStatus.folder ? 'Choose a backup folder first.' : ''),
-    async apply(target, rollback, pin) {
+    async apply(target, rollback, pin, publisher) {
       if (rollback && writer.current.links) throw Error('An older build cannot manage these branch links.');
       if (release.blocked || switching.current) throw new Error(release.blocked || 'Update in progress.');
       const store = writer.current;
@@ -1892,7 +1932,11 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         };
         await ready();
         checkUpdateBackup(store, await automatic.run());
-        await switchRelease(target, rollback, store.revision, store.protection!.shopId, ready);
+        if (rollback) {
+          await pauseAutoUpdates();
+          updates.changed(false);
+        }
+        await switchRelease(target, rollback, store.revision, store.protection!.shopId, ready, publisher);
       } catch (error) {
         switching.current = false;
         setMaintenance(false);
@@ -1904,7 +1948,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   const value: POSContextValue = {
     licensing,
     release,
-    writing,
+    writing: writing || !!approvalDialog,
     db,
     isOnline,
     activeOperator,
@@ -1978,7 +2022,8 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     retry={()=>window.location.reload()}/>;
   return (
     <POSContext.Provider value={value}>
-      <div inert={writing} className="contents">{children}</div>
+      <div inert={writing || !!approvalDialog} className="contents">{children}</div>
+      {approvalDialog}
       {(maintenance || checkingBoot) && <div role="status" className="fixed inset-0 z-[101] grid place-items-center bg-white/95">
         <p className="p-6 font-medium">Verifying shop and app files. Keep this window open…</p>
       </div>}

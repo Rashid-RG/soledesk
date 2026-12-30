@@ -516,6 +516,7 @@ export interface CountLine {
 }
 
 export interface AuditLogEntry {
+  approval?:import('../domain/approvals').Approval;
   promotion?: Promotion;
   stoppedPromotionId?: string;
   warranty?: WarrantyEvent;

@@ -1,3 +1,4 @@
+import { OperationalReview } from '../components/OperationalReview';
 import { BranchHealth } from '../components/BranchHealth';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Download, Plus, Undo2, X } from 'lucide-react';
@@ -174,6 +175,7 @@ export default function BusinessPage({ navigate }: { navigate: (page: NavPage) =
         <button className={primary} disabled={!r?.verified} onClick={()=>setForm({kind:'EXPENSE'})}><Plus size={17}/>Add expense</button>
       </div>
     </header>
+    <OperationalReview/>
     <div className="flex items-center gap-3 flex-wrap">
       <div className="inline-flex p-1 bg-white border border-gray-200 rounded-lg">
         {(['Day','Month','Year','Custom'] as Period[]).map(p=><button key={p} aria-pressed={period===p}

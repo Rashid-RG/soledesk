@@ -1,3 +1,4 @@
+import { verifyRelease } from '../src/updates/signed.ts';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -25,6 +26,7 @@ try {
   const manifest = readFileSync('dist/release.json');
   const release = validateRelease(JSON.parse(manifest));
   if (release.issuer !== issuer || release.version !== version) throw Error('Check issuer and build version.');
+  await verifyRelease(release,issuer);
   const allowed = /^\/(assets\/[\w-]+\.(js|css)|src\/assets\/images\/shoe_[\w]+\.jpg|index\.html|manifest\.webmanifest|icon\.svg|apple-touch-icon\.png|pwa-(192x192|512x512|maskable-512x512)\.png)$/;
   for (const [name,hash] of Object.entries(release.files)) {
     if (!allowed.test(name) || sha(readFileSync('dist'+name)) !== hash) throw Error('Unexpected or changed asset '+name);

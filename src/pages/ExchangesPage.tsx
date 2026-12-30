@@ -33,7 +33,7 @@ const RETURN_REASONS: ReturnReason[] = [
 ];
 
 export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) => {
-  const { db, processExchange, voidSale, verifyManagerPin, activeOperator, pushToast } = usePOS();
+  const { db, processExchange, voidSale, pushToast } = usePOS();
   const sym = db.settings.currencySymbol;
   const scale = db.settings.primarySizeScale;
 
@@ -57,7 +57,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
   const [reference, setReference] = useState('');
   const [note, setNote] = useState('');
   const [viewingReceipt, setViewingReceipt] = useState<Sale | null>(null);
-  const [voidPin, setVoidPin] = useState('');
+
   const [showVoidBox, setShowVoidBox] = useState(false);
 
   const [claimsOnly, setClaimsOnly] = useState(false);
@@ -126,19 +126,9 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
 
   const handleVoidSale = async () => {
     if (!selectedSale) return;
-    if (activeOperator.role !== 'manager') {
-      try {
-        await verifyManagerPin(voidPin);
-      } catch (err) {
-        pushToast(err instanceof Error ? err.message : 'Check the manager PIN.', 'error');
-        return;
-      } finally {
-        setVoidPin('');
-      }
-    }
     if (!await voidSale(selectedSale.id, note || 'Customer cancelled')) return;
     setShowVoidBox(false);
-    setVoidPin('');
+
   };
 
   return (
@@ -287,7 +277,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
                   {!elsewhere && selectedSale.status !== 'VOIDED' && (
                     <button
                       type="button"
-                      onClick={() => { setVoidPin(''); setShowVoidBox(v => !v); }}
+                      onClick={() => { setShowVoidBox(v => !v); }}
                       className="min-h-[38px] px-3 rounded-lg border border-[#FECACA] text-xs font-medium text-[#DC2626] hover:bg-[#FEF2F2]"
                     >
                       Void Sale
@@ -298,16 +288,6 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
 
               {!elsewhere && showVoidBox && (
                 <div className="px-6 py-3 bg-[#FEF2F2] border-b border-[#FECACA] flex flex-wrap items-center gap-2">
-                  {activeOperator.role !== 'manager' && (
-                    <input
-                      type="password"
-                      inputMode="numeric" maxLength={8} autoComplete="off"
-                      value={voidPin}
-                      onChange={(e) => setVoidPin(e.target.value)}
-                      placeholder="Manager PIN"
-                      className="min-h-[36px] w-32 px-2.5 text-xs rounded border border-[#FECACA] bg-white"
-                    />
-                  )}
                   <input
                     type="text"
                     value={note}

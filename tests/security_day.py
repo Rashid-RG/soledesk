@@ -1,0 +1,85 @@
+"""Disposable owner and cashier approvals. Run trading_day.py --security."""
+import re
+
+
+def check(page, btn, visible, db, data, scan, tender, complete):
+    def fill(label, value):
+        page.get_by_label(label, exact=True).fill(value)
+
+    def approve(pin='492713'):
+        fill('Manager PIN', pin)
+        btn('Approve')
+
+    def switch(name, pin):
+        btn('Lock counter')
+        visible('Sign in to open register')
+        page.get_by_text(name, exact=True).first.click()
+        page.keyboard.type(pin, delay=20)
+        page.keyboard.press('Enter')
+        visible('Attach customer by phone')
+
+    btn('Settings')
+    btn('Staff')
+    btn('Add Staff')
+    fill('Staff name', 'Test cashier')
+    fill('Staff PIN', '731089')
+    fill('Confirm staff PIN', '731089')
+    btn('Save Operator')
+    fill('Owner PIN', '492713')
+    btn('Approve')
+    page.get_by_label('Edit Test cashier').wait_for()
+    switch('Test cashier', '731089')
+    btn('Reports')
+    fill('Opening float', '5000')
+    btn('Open Shift')
+    visible('Expected Drawer Cash')
+    page.get_by_placeholder('Amount', exact=True).fill('200')
+    page.get_by_placeholder(re.compile('Reason')).fill('Safe drop')
+    before = db()
+    btn('Log')
+    approve('731089')
+    page.get_by_text(re.compile('Incorrect PIN')).first.wait_for()
+    btn('Cancel')
+    assert db() == before
+    btn('Log')
+    approve()
+    visible('Rs. 4,800.00')
+    assert len(db()['shifts'][0]['adjustments']) == 1
+    print('PASS cashier PIN denied, cancelled cash drop preserved all records, manager posted once')
+    btn('Register')
+    visible('Attach customer by phone')
+    scan(data['variants'][0]['barcode'])
+    btn('Discount')
+    fill('Discount value', '25')
+    btn('Apply')
+    btn(re.compile('^Charge Rs. 750'))
+    btn('Cancel')
+    assert not db()['heldSales']
+    btn(re.compile('^Charge Rs. 750'))
+    approve()
+    visible('Payment & Split Tender')
+    tender()
+    receipt = complete()
+    btn('New Sale')
+    btn('Exchanges')
+    btn(re.compile(re.escape(receipt)))
+    page.get_by_role('checkbox').first.check()
+    page.get_by_role('checkbox', name=re.compile('Issue Store Credit')).uncheck()
+    btn('Cash')
+    btn('Process Refund')
+    approve()
+    visible('History (1)')
+    assert len(db()['exchanges']) == 1
+    btn('Reports')
+    page.get_by_placeholder(re.compile('Counted cash')).fill('4799')
+    btn(re.compile('^Close Register'))
+    approve()
+    visible('No Open Register Shift')
+    print('PASS high discount, refund and drawer variance reviewed at posting')
+    switch('Test Owner', '492713')
+    btn('Owner dashboard')
+    page.get_by_text('Transaction approvals · 4').click()
+    page.set_viewport_size({'width':390,'height':844})
+    assert page.get_by_text('Test cashier · Approved by Test Owner').count() == 4
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    print('PASS mobile owner review of four approved transactions')

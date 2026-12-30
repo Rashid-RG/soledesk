@@ -13,8 +13,9 @@ export function resolveOwner(settings: StoreSettings) {
 }
 
 export function canSignIn(op: OperatorAccount, settings: StoreSettings) {
-  return !isStarter(op) && (op.role === 'manager' || (op.role === 'cashier' &&
-    (!op.assignedStoreId || op.assignedStoreId === settings.activeStoreId)));
+  return !isStarter(op) && (op.role === 'manager' || op.role === 'cashier') &&
+    (!op.assignedStoreId || op.assignedStoreId === settings.activeStoreId ||
+      (op.role === 'manager' && op.id === settings.ownerOperatorId));
 }
 
 export async function prepareOperator(settings: StoreSettings, input: OperatorAccount, pin: string) {

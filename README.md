@@ -2,6 +2,10 @@
 
 SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for footwear and lifestyle retail counters (with Sri Lanka LKR, VAT/SSCL Tax Invoice, LankaQR, Koko/Mintpay, and WhatsApp receipt support).
 
+## Phase 7J · Commercial security and operational readiness
+
+**0.7.9-test.1 · TEST only.** See the [security review and release gates](PHASE-7J.md) before a pilot. Cashier approvals now follow the saved transaction. The owner dashboard shows local integrity checks, transaction approvals and recovery reminders. Owners can test a key without replacing records. Signed automatic app updates are optional for standalone managed counters. Standard evaluation builds stay manual.
+
 ## Phase 7I · Private relay deployment and recovery
 
 **0.7.8-test.1 · TEST only.** Follow the [relay deployment and recovery guide](deploy/README.md) to prepare a private Node 24 host. Run `python scripts/package-relay.py` to create the standalone ZIP under build. It includes the server, HTTPS configuration example, service unit and file checksums. No host or credentials are provisioned automatically.
@@ -784,12 +788,12 @@ publisher account, use encrypted storage and back up the whole vault after
 every issue. Use a single authoritative copy. A lost key or stale history can
 prevent renewals. Never send the vault to a shop or put it in source control.
 
-Distribute only the licensed `dist/` through the trusted TEST origin. A separate
-builder can use `npm run build` with `SOLEDESK_LICENSE_PUBLIC_KEY` pointing to a
-copy of `public.pem`. Without a public key the standard build and CI produce an
+Distribute only the signed `dist/` from `npm run build:licensed` through the trusted TEST origin.
+Keep the manifest and all assets together. A public-key-only rebuild lacks the publisher signature.
+Without a public key the standard build and CI produce an
 unrestricted TEST evaluation for new profiles. That build cannot activate a shop.
 Use a distinct increasing release number for each distribution. A licensed app
-accepts updates and rollbacks with the same publisher key. When switching from
+accepts signed updates and rollbacks with the same publisher key. Select an independently delivered public.pem for first enrollment. When switching from
 evaluation to managed licensing the old evaluation version is dropped from rollback.
 
 ### Activate and manage a shop

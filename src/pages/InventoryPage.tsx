@@ -432,7 +432,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
               Export CSV
             </button>
           )}
-          <button disabled={remote}
+          <button disabled={remote || !isManager}
             type="button"
             onClick={() =>
               runManagerAction(
@@ -771,7 +771,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <button disabled={remote}
+                    <button disabled={remote || !isManager}
                       type="button"
                       onClick={() =>
                         runManagerAction(
@@ -794,7 +794,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                       <Printer className="w-3.5 h-3.5" />
                       Labels
                     </button>
-                    <button disabled={remote}
+                    <button disabled={remote || !isManager}
                       type="button"
                       onClick={() =>
                         runManagerAction(
@@ -925,13 +925,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
               }
               const target = adjusting;
               const note = adjNote;
-              runManagerAction(
-                'Manager Approval Required',
-                `Enter manager PIN to adjust stock for ${target.sku}.`,
-                async () => {
-                  if (await adjustVariantStock(target, delta, 'MANUAL_ADJUST', note)) setAdjusting(null);
-                },
-              );
+              void adjustVariantStock(target,delta,'MANUAL_ADJUST',note).then(ok=>{if(ok)setAdjusting(null);});
             }}
             className="w-full max-w-sm bg-white border border-[#E2E6EC] rounded-xl shadow-xl p-6 space-y-4"
           >

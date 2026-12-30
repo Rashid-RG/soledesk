@@ -292,6 +292,7 @@ export function normalizeSnapshot(raw: POSDatabaseSnapshot): POSDatabaseSnapshot
 
 // None of this device-specific metadata is part of a portable shop snapshot.
 export interface Protection {
+  checkedAt?: string;
   shopId: string;
   generation: string;
   ownerId: string;
@@ -313,7 +314,16 @@ export async function branchIdentity() {
   return identity;
 }
 
+export async function readAutoUpdate() {
+  return (await (await getDB()).get('meta','auto-update')) === true;
+}
+
+export async function pauseAutoUpdates() {
+  await (await getDB()).put('meta',false,'auto-update');
+}
+
 export interface RecoveryWrite {
+  autoUpdate?: boolean;
   restoredRevision?:number;
   links?: Links;
   license?: { publicKey: string; previous: number; serial: number; document: string; seen: number };
@@ -374,7 +384,7 @@ export async function commitSnapshot(
   // commits may append corrections but cannot edit or drop prior entries.
   if (before && dirty.includes('auditLogs') && !recovery?.rollback) {
     const posted = new Map(before.auditLogs.filter(a =>
-      a.promotion || a.stoppedPromotionId || a.warranty || a.action === 'CUSTOMER_PROFILE' ||
+      a.approval || a.promotion || a.stoppedPromotionId || a.warranty || a.action === 'CUSTOMER_PROFILE' ||
       a.business || a.stockCount || a.delivery || a.action === 'BULK_EDIT'
     ).map(a => [a.id,a]));
     if (posted.size) {
@@ -417,6 +427,10 @@ export async function commitSnapshot(
           saved.peers.some((p,i)=>p.key.extractable || p.branch!==recovery.links!.peers[i].branch ||
             p.seen!==recovery.links!.peers[i].seen)) throw Error('Branch link verification failed.');
     }
+    if (recovery?.autoUpdate !== undefined) {
+      await meta.put(recovery.autoUpdate,'auto-update');
+      if (await meta.get('auto-update')!==recovery.autoUpdate) throw Error('Update preference was not saved.');
+    }
     if (recovery?.protection) await meta.put(recovery.protection, 'protection');
     if (!previous && recovery?.protection) await meta.put(true, 'replacement-profile');
     if (recovery?.license) {
@@ -425,7 +439,7 @@ export async function commitSnapshot(
       if (!device || device.publicKey !== change.publicKey || device.serial !== change.previous ||
           change.serial <= device.serial) throw new Error('License changed. Review the latest file.');
       await meta.put({ ...device, document: change.document, serial: change.serial,
-        seen: change.seen }, 'license-device');
+        seen: Math.max(device.seen,change.seen) }, 'license-device');
       const installed = await meta.get('license-device') as Device;
       if (installed.document !== change.document || installed.serial !== change.serial) {
         throw new Error('License verification failed.');
@@ -473,7 +487,7 @@ export async function commitSnapshot(
         const saved = await meta.get('protection') as Protection;
         const expected = recovery.protection;
         if (saved.generation !== expected.generation || saved.shopId !== expected.shopId ||
-          saved.ownerId !== expected.ownerId || saved.resetVerifier !== expected.resetVerifier ||
+          saved.checkedAt !== expected.checkedAt || saved.ownerId !== expected.ownerId || saved.resetVerifier !== expected.resetVerifier ||
           saved.key.algorithm.name !== 'AES-GCM' || saved.key.extractable) {
           throw new Error('Recovery key was not saved.');
         }

@@ -101,7 +101,16 @@ export async function verifyGrant(document: string, issuer: string, shop: string
 export async function reviewGrant(document: string, issuer: string, shop: string, device: Device, now = Date.now()) {
   const grant = await verifyGrant(document, issuer, shop, device.publicKey);
   if (grant.serial <= device.serial) throw new Error('This license is already installed or has been superseded.');
-  if (grant.issued > now + CLOCK_SKEW) throw new Error('Check this counter’s date and time before activation.');
+  if (device.document) {
+    const previous = await verifyGrant(device.document, issuer, shop, device.publicKey);
+    if (previous.serial !== device.serial || previous.status === 'retired' ||
+        grant.subscription !== previous.subscription || grant.issued < previous.issued ||
+        grant.until < previous.until || (grant.status === 'retired'
+          ? grant.transferSerial !== grant.serial : grant.transferSerial !== previous.transferSerial)) {
+      throw new Error('License history mismatch. Check the original subscription and device.');
+    }
+  }
+  if (now + CLOCK_SKEW < device.seen || grant.issued > now + CLOCK_SKEW) throw new Error('Check this counter’s date and time before activation.');
   return grant;
 }
 

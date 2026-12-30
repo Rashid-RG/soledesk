@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { releasePayload, verifyRelease } from '../src/updates/signed.ts';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dateLabel, validId } from '../src/domain/license.ts';
 import { check, current, initialize, issue, publisher, publicPath, root, termStatus } from './issuer.mjs';
 
@@ -19,6 +21,14 @@ async function main() {
     execFileSync(process.execPath, [process.env.npm_execpath, 'run', 'build'], {
       stdio: 'inherit', env: { ...process.env, SOLEDESK_LICENSE_PUBLIC_KEY: publicPath },
     });
+    const manifest = 'dist/release.json';
+    const release = JSON.parse(readFileSync(manifest, 'utf8'));
+    const signing = await crypto.subtle.importKey('pkcs8', readFileSync(join(root,'issuer.pk8')),
+      { name:'ECDSA', namedCurve:'P-256' }, false, ['sign']);
+    const signed = await crypto.subtle.sign({ name:'ECDSA', hash:'SHA-256' }, signing, releasePayload(release));
+    release.signature = Buffer.from(signed).toString('base64');
+    await verifyRelease(release, issuer);
+    writeFileSync(manifest, JSON.stringify(release));
     return;
   }
   if (action === 'list' && !requestPath) {

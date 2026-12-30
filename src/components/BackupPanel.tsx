@@ -1,3 +1,4 @@
+import { RecoveryAlerts, localTime } from './OperationalReview';
 import React, { useState } from 'react';
 import { usePOS, type RestorePreview } from '../context/POSContext';
 import { chooseFolder } from '../storage/automaticBackup';
@@ -8,6 +9,7 @@ import { ManagerPinModal } from './ManagerPinModal';
 export function BackupPanel() {
   const { backup, db } = usePOS();
   const { status, configured, canReset, canUndo } = backup;
+  const [test,setTest]=useState<string>();
   const [code, setCode] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [approveKey, setApproveKey] = useState(false);
@@ -81,12 +83,28 @@ export function BackupPanel() {
         onClose={() => setApproveRestore(false)} />}
     </div> : <fieldset disabled={busy} className="space-y-4">
       {!canReset && <p>Create a private key to recover your shop and reset a forgotten owner PIN. Keep the key in a safe place away from the counter.</p>}
+      <RecoveryAlerts/>
       {configured && <>
+        <div className="border-b pb-3 space-y-2">
+          {backup.checkedAt && <p role="status">Key verified · {localTime(backup.checkedAt)} SL time</p>}
+          {test===undefined ? <button className={secondary} onClick={()=>setTest('')}>Test recovery key</button> : <>
+            <p>Unlock an encrypted copy in memory. No records or files will be replaced.</p>
+            <input className={field} aria-label="Private recovery key" autoComplete="off" type="password"
+              value={test} onChange={e=>setTest(e.target.value)}/>
+            <button disabled={!test} className={primary} onClick={()=>void run(async()=>{
+              const key=test;
+              setTest('');
+              await backup.testKey(key);
+              setTest(undefined);
+            })}>Verify key</button>
+            <button className={secondary} onClick={()=>setTest(undefined)}>Cancel key check</button>
+          </>}
+        </div>
         <div className="space-y-1 bg-slate-50 p-4 rounded-lg break-words">
           <p className="font-semibold">{status.busy ? 'Saving and verifying…' : status.error ? 'Backup needs attention' :
             status.pending ? 'Checking backups…' : status.folder ? 'Automatic backups on' : 'Automatic backups off'}</p>
           {status.error && <p role="alert" className="text-red-700">{status.error}</p>}
-          <p>Last verified in folder · {status.last ? new Date(status.last.verifiedAt).toLocaleString() : 'No verified file yet'}</p>
+          <p>Last verified in folder · {status.last ? localTime(status.last.verifiedAt)+' SL time' : 'No verified file yet'}</p>
           {status.last && <p className="text-xs">{status.folder} / {status.last.filename}</p>}
         </div>
         <p>Choose a dedicated synced folder or external drive. SoleDesk keeps seven rotating files and verifies each local write. Check your sync provider separately for the off-site copy.</p>

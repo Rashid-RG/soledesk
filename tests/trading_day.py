@@ -185,6 +185,12 @@ def run(pw, directory, url):
         }""", data)
         p.reload()
         login()
+        if '--security' in sys.argv:
+            from security_day import check
+            ctx.set_offline(True)
+            check(p, btn, visible, db, data, scan, tender, complete)
+            assert not errors, errors
+            return
         if '--counter' in sys.argv:
             from counter_day import check
             ctx.set_offline(True)

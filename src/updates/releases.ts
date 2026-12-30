@@ -1,6 +1,8 @@
 import formats from '../storage/versions.json';
 
 export interface Release {
+  worker?: string;
+  signature?: string;
   issuer?: string;
   version: string;
   protocol: number;

@@ -32,7 +32,6 @@ import { SCALE_LABELS, sizeRange } from '../domain/sizes';
 import { SizeMatrixModal } from '../components/SizeMatrixModal';
 import { SplitTenderModal } from '../components/SplitTenderModal';
 import { ReceiptModal } from '../components/ReceiptModal';
-import { ManagerPinModal } from '../components/ManagerPinModal';
 
 function renderCardSilhouette(style: ShoeStyle) {
   if (style.category === 'Backpacks') {
@@ -85,7 +84,6 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
     db,
     writing,
     isLocked,
-    activeOperator,
     activeStore,
     activeShift,
     openShift,
@@ -108,7 +106,6 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
     beginCheckout,
     cancelCheckout,
     completeSale,
-    verifyManagerPin,
     pushToast,
   } = usePOS();
 
@@ -139,7 +136,6 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
   const [showDiscountForm, setShowDiscountForm] = useState(false);
   const [discType, setDiscType] = useState<'PERCENT' | 'FIXED'>('PERCENT');
   const [discRaw, setDiscRaw] = useState('');
-  const [pendingPinDiscount, setPendingPinDiscount] = useState<DiscountSpec | null>(null);
   const [mobileShowBasket, setMobileShowBasket] = useState(false);
 
   const totals = useMemo(
@@ -179,7 +175,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
 
   const pending = db.heldSales.find(h => h.checkout);
   const shortcutsEnabled = !paused && !writing && !opening && !isLocked && !pending && !matrixStyle && !showTender &&
-    !completedSale && !pendingPinDiscount && !showCustomerPicker && !showDiscountForm && !showHeldDrawer;
+    !completedSale && !showCustomerPicker && !showDiscountForm && !showHeldDrawer;
   const charge = async () => {
     if (!activeShift) {
       setMobileShowBasket(false);
@@ -252,20 +248,6 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
   const day = useShopDay(db.settings.timezone);
   const available = useMemo(() => eligibleOffers(db, selectedCustomer, day), [db, selectedCustomer, day]);
   const applyDiscount = (spec: DiscountSpec) => {
-    const impliedPct =
-      spec.type === 'PERCENT'
-        ? spec.value / 100
-        : totals.subtotalCents > 0
-          ? (spec.value / totals.subtotalCents) * 100
-          : 0;
-
-    if (
-      activeOperator.role !== 'manager' &&
-      impliedPct > db.settings.managerApprovalDiscountPct
-    ) {
-      setPendingPinDiscount(spec);
-      return;
-    }
     setLoyaltyPointsToRedeem(0);
     setCartDiscount(spec);
     setShowDiscountForm(false);
@@ -1015,21 +997,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
         </div>
       )}
 
-      {pendingPinDiscount && (
-        <ManagerPinModal
-          title="Manager Approval Required"
-          description={`Discount exceeds cashier limit of ${db.settings.managerApprovalDiscountPct}%.`}
-          verifyPin={verifyManagerPin}
-          onApproved={() => {
-            setLoyaltyPointsToRedeem(0);
-            setCartDiscount(pendingPinDiscount);
-            setPendingPinDiscount(null);
-            setShowDiscountForm(false);
-            setDiscRaw('');
-          }}
-          onClose={() => setPendingPinDiscount(null)}
-        />
-      )}
+
     </div>
   );
 };

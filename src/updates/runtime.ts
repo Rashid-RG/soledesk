@@ -1,3 +1,4 @@
+import { verifyRelease } from './signed';
 import { issuer } from '../storage/licensing';
 import { cleanExcept, compareRelease, promote, select, selection, stage, verifyCache,
   type Release, type Selection } from './releases';
@@ -23,6 +24,7 @@ export async function startLoader() {
   const token = new URL(location.href).searchParams.get('sole-try');
   if (state?.trial?.client && token === state.trial.token && state.trial.target.version === appVersion) {
     if ((state.trial.target.issuer ?? '') !== issuer) throw new Error('Unexpected publisher key.');
+    await verifyRelease(state.trial.target,issuer);
     ticket = token;
     await verifyCache(state.trial.target);
     // Load every lazy counter page from the candidate before promoting it.
@@ -70,7 +72,7 @@ export async function workingRelease() {
 }
 
 export async function switchRelease(target: Release, rollback: boolean,
-  revision: number, shopId: string, ready: () => Promise<void>) {
+  revision: number, shopId: string, ready: () => Promise<void>, onboardingKey = '') {
   const state = await workingRelease();
   if (rollback) {
     if (!state.previous || compareRelease(target, state.previous) !== 0 ||
@@ -78,6 +80,9 @@ export async function switchRelease(target: Release, rollback: boolean,
   } else if (compareRelease(target, state.active) !== 1) {
     throw new Error('Select a newer release.');
   }
+  // The owner can pin a separately supplied public key on first enrollment only.
+  await verifyRelease(target,issuer || (!rollback && target.issuer ? onboardingKey : ''));
+  if (target.issuer && target.worker!==state.active.worker) throw Error('Service worker change requires a separate upgrade.');
   await verifyCache(state.active);
   if (rollback) await verifyCache(target);
   else {

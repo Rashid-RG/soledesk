@@ -218,3 +218,18 @@ export async function prepareOwnerReset(store: StoredRegister, code: string, pin
     'OWNER_PIN_RESET', 'Used the one-time owner recovery key');
   return { next, options: { protection: { ...protection, resetVerifier: null }, resetLogin: owner.id } };
 }
+
+// Exercise the actual portable recovery path without replacing records or touching undo.
+export async function testRecoveryKey(store:StoredRegister,code:string) {
+  const copy=await seal(store);
+  await checkLimited('recovery-drill','recovery key',async()=>{
+    try {
+      const result=await previewRecovery(copy,code);
+      return result.shopId===store.protection?.shopId && result.revision===store.revision;
+    } catch { return false; }
+  });
+}
+
+export function auditSnapshot(snapshot:POSDatabaseSnapshot) {
+  return totals({...snapshot,settings:sharedSettings(snapshot.settings)});
+}
