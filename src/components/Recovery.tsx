@@ -1,3 +1,4 @@
+import { ClaimPending, cloudPreview, recoverCloud } from '../storage/cloud';
 import React, { useState } from 'react';
 import { newPinError } from '../domain/pinCrypto';
 import { previewRecovery, readFile, recoverEmpty, type Backup } from '../storage/backup';
@@ -25,8 +26,12 @@ type Props = { onCancel: () => void } & (
 
 export function Recovery(props: Props) {
   const [code, setCode] = useState('');
+  const [pending,setPending]=useState(false);
+  const [cloud,setCloud]=useState(false);
+  const [url,setUrl]=useState('');
+  const [ticket,setTicket]=useState('');
   const [file, setFile] = useState<File>();
-  const [review, setReview] = useState<{ bytes: Uint8Array<ArrayBuffer>; backup: Backup }>();
+  const [review, setReview] = useState<{ bytes?: Uint8Array<ArrayBuffer>; checksum?:string; backup: Backup }>();
   const [name, setName] = useState('');
   const [pin, setPin] = useState('');
   const [repeat, setRepeat] = useState('');
@@ -41,6 +46,10 @@ export function Recovery(props: Props) {
     setBusy(true);
     try {
       if (!props.reset && !review) {
+        if (cloud) {
+          setReview(await cloudPreview(url,ticket,code));
+          return;
+        }
         if (!file) throw new Error('Select a backup.');
         const bytes = await readFile(file);
         setReview({ bytes, backup: await previewRecovery(bytes, code) });
@@ -56,15 +65,24 @@ export function Recovery(props: Props) {
         setRepeat('');
         setDone(true);
       } else if (review) {
-        props.onRecovered(await recoverEmpty(review.bytes, code, name, pin));
+        props.onRecovered(cloud ? await recoverCloud(url,ticket,code,review.checksum!,name,pin) :
+          await recoverEmpty(review.bytes!, code, name, pin));
       }
     } catch (err) {
+      if (err instanceof ClaimPending) setPending(true);
       setError(err instanceof Error ? err.message : 'Recovery failed. Keep your backup and retry.');
     } finally {
       setBusy(false);
     }
   }
 
+  if (pending) return <main className="min-h-screen grid place-items-center p-5 bg-slate-50">
+    <section className="max-w-md space-y-4 rounded-xl bg-white p-6">
+      <h1 className="font-bold">Finish device activation</h1>
+      <p role="alert">{error}</p>
+      <button className={primary} onClick={()=>location.reload()}>Retry activation</button>
+    </section>
+  </main>;
   return <main className="min-h-screen bg-slate-50 px-4 py-10 flex items-center justify-center">
     <form className="w-full max-w-lg rounded-2xl bg-white p-7 shadow-sm border border-slate-200" onSubmit={submit}>
       <h1 className="text-xl font-semibold mb-4">{props.reset ? 'Reset owner PIN' : 'Recover your shop'}</h1>
@@ -73,7 +91,20 @@ export function Recovery(props: Props) {
         <button type="button" className={primary} onClick={props.onCancel}>Back to sign-in</button>
       </div> : <fieldset disabled={busy} className="space-y-4 text-sm text-slate-700">
         {!review && <>
+          {!props.reset && <div className="flex gap-2 flex-wrap">
+            {[false,true].map(mode=><button key={String(mode)} className={mode===cloud?primary:secondary} type="button"
+              aria-pressed={mode===cloud} onClick={()=>{setCloud(mode);setError('');setFile(undefined);setTicket('');setCode('');}}>
+              {mode?'Cloud backup':'Local backup'}
+            </button>)}
+          </div>}
           {props.reset ? <p>Use the private recovery key saved during setup. You can use it once to reset the owner PIN.</p>
+            : cloud ? <div className="space-y-3">
+                <p>Use the trusted relay and one-use replacement ticket. Keep the old device stopped. Sales made after the last upload must be reconciled separately.</p>
+                <label className="block">Relay URL<input className={field} required type="url" value={url}
+                  onChange={e=>setUrl(e.target.value.trim())}/></label>
+                <label className="block">Replacement ticket<input className={field} required type="password"
+                  autoComplete="off" value={ticket} onChange={e=>setTicket(e.target.value.trim())}/></label>
+              </div>
             : <label className="block">Latest protected backup
               <input className={field} required type="file" accept=".soledesk" onChange={e => setFile(e.target.files?.[0])} />
             </label>}
@@ -84,6 +115,11 @@ export function Recovery(props: Props) {
         </>}
         {review && <>
           <BackupSummary value={review.backup} />
+          {cloud && <div className="bg-amber-50 p-3 rounded-lg">
+            <p className="font-semibold">Branch · {review.backup.data.settings.storeName}</p>
+            <p>{review.backup.data.shifts.filter(s=>s.status==='OPEN').length} open shifts · {review.backup.data.heldSales.length} held baskets</p>
+            <label className="block mt-2"><input type="checkbox" required/> I checked the totals and stopped the old register.</label>
+          </div>}
           <p>Check the shop and totals. Only recover on one counter. Stop using the previous counter and reconcile any later sales before billing.</p>
           <p>Staff accounts stay on the old device. Create your owner account and set up a new recovery key after signing in.</p>
           <label className="block">New owner name
@@ -103,7 +139,7 @@ export function Recovery(props: Props) {
         {error && <p role="alert" className="text-red-700">{error}</p>}
         <div className="flex gap-2">
           <button type="submit" className={primary}>{busy ? 'Checking…' : props.reset ? 'Change owner PIN' :
-            review ? 'Restore shop' : 'Verify backup'}</button>
+            review ? (cloud?'Restore and claim device':'Restore shop') : 'Verify backup'}</button>
           <button type="button" className={secondary} onClick={props.onCancel}>Cancel</button>
         </div>
       </fieldset>}

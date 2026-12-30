@@ -55,3 +55,14 @@ func TestLoopbackOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestRelayPolicy(t *testing.T) {
+	for _, bad := range []string{"", "http://example.com", "https://*.example.org", "https://a.com; script-src *", "https://a.com/path", "https://a.com https://b.com"} {
+		if relayPolicy(bad) != "" {
+			t.Fatal("unexpected relay origin")
+		}
+	}
+	if relayPolicy("https://relay.example.org") != " https://relay.example.org" {
+		t.Fatal("missing relay")
+	}
+}

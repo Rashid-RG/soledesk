@@ -1,3 +1,4 @@
+import { CloudPanel } from './CloudPanel';
 import { useState } from 'react';
 import { ArrowLeftRight, Copy, RefreshCw } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
@@ -47,24 +48,25 @@ export function BranchPanel() {
         <h2 className="text-base font-semibold text-slate-950 flex gap-2 items-center">
           <ArrowLeftRight className="size-4 text-teal-700"/>Branch sync
         </h2>
-        <p>{network ? (remote?'Outlet':'Main register')+' · '+activeStore.code+' · '+folder : 'This register works locally.'}</p>
+        <p>{network ? (remote?'Outlet':'Main register')+' · '+activeStore.code+' · '+(branchSync.cloud?'Cloud':folder) : 'This register works locally.'}</p>
       </div>
       <div className="flex flex-wrap gap-2">
         {network && <button className={button} disabled={busy || status.busy} onClick={()=>void branchSync.run()}>
           <RefreshCw className="size-4"/>{status.busy?'Checking…':'Sync now'}
         </button>}
-        <button className={button} disabled={busy} onClick={async()=>{
+        {!branchSync.cloud && <button className={button} disabled={busy} onClick={async()=>{
           setError(''); setPin('');
           if (!setup) {
             try { setCode((await branchIdentity()).code); }
             catch(e) { setError(message(e)); return; }
           }
           setSetup(!setup);
-        }}>{setup?'Close setup':'Connect registers'}</button>
+        }}>{setup?'Close setup':'Connect registers'}</button>}
       </div>
     </header>
     {network && <>
-      <p>Checks every 30 seconds between baskets. {status.last ? 'Last folder check '+display(status.last) : 'Waiting for first check.'} Remote figures reflect the last received data.</p>
+      <p>Checks every 30 seconds between baskets. {status.last ? (branchSync.cloud?'Last cloud check ':'Last folder check ')+display(status.last) : 'Waiting for first check.'} Remote figures reflect the last received data.</p>
+      <CloudPanel/>
       {status.error && <p role="alert" className="p-3 text-amber-900 bg-amber-50 rounded-lg">{status.error}</p>}
       <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
         {stores.filter(b=>network.branches.includes(b.id)).map(b=>{
@@ -84,7 +86,7 @@ export function BranchPanel() {
       </div>
       <p>Use the main register for catalogue changes, edits to shared profiles, customer credit and point redemption. Each register keeps its own shifts, vouchers, suppliers and expenses.</p>
     </>}
-    {setup && <div className="space-y-3 bg-teal-50 rounded-lg p-4">
+    {setup && !branchSync.cloud && <div className="space-y-3 bg-teal-50 rounded-lg p-4">
       <h3 className="font-semibold text-sm text-teal-950">One selling register per branch</h3>
       <ol className="list-decimal pl-4 space-y-1">
         <li>Add a new, empty branch below on the main register. Finish baskets and close shifts.</li>

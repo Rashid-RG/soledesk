@@ -21,3 +21,9 @@ coverage/
 *.exe
 *.syso
 __pycache__/
+
+# Private TEST relay data
+*.sqlite
+*.sqlite-*
+*.solebranch
+*.soledesk

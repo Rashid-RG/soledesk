@@ -11,6 +11,9 @@ export class RegisterWriter {
   private exclusive = false;
   private deferred: Change[] = [];
   private stale = false;
+  private retired = false;
+  retire() { this.retired=true; }
+  get revoked() { return this.retired || !!this.stored.links?.cloud?.retired; }
   private checking = false;
   private unavailable = false;
 
@@ -37,7 +40,7 @@ export class RegisterWriter {
 
   // Ordinary edits can be combined. Each write starts from the last successful revision.
   update(change: Change) {
-    if (this.stale || this.checking || this.unavailable) return;
+    if (this.revoked || this.stale || this.checking || this.unavailable) return;
     if (this.exclusive) {
       // Preserve edits queued during a local transaction.
       this.deferred.push(change);
@@ -105,6 +108,7 @@ export class RegisterWriter {
   }
 
   async transact(change: Change, recovery?: RecoveryWrite) {
+    if (this.revoked) throw Error('This register has been replaced.');
     if (this.checking || this.unavailable) throw new Error('Wait for the register to reconnect.');
     if (this.exclusive) throw new Error('A transaction is already being saved.');
     if (this.stale) throw new RegisterChangedError();

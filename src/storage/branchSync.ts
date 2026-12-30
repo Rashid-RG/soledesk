@@ -5,11 +5,16 @@ import type { StoredRegister } from './idbStore';
 import type { RegisterWriter } from './registerWriter';
 
 export interface Identity { code:string; privateKey:CryptoKey }
+export interface Hold { revision:number; digest:string; reason:string; at:string }
+export interface Cloud {
+  origin:string; access:string; pending?:string; capsule:string; retired?:boolean;
+}
 export interface Peer {
+  hold?:Hold;
   branch:string; code:string; key:CryptoKey; seen:number; digest?:string; received?:string;
 }
 export interface Links {
-  code:string; directory:FileSystemDirectoryHandle; peers:Peer[];
+  code:string; directory?:FileSystemDirectoryHandle; peers:Peer[]; cloud?:Cloud;
 }
 
 const utf8 = new TextEncoder();
@@ -39,7 +44,7 @@ async function channel(links:Links, peer:Peer, outgoing:boolean) {
 async function read(links:Links,peer:Peer,outgoing=false) {
   const {name,aad}=await channel(links,peer,outgoing);
   let handle:FileSystemFileHandle;
-  try { handle=await links.directory.getFileHandle(name); }
+  try { handle=await links.directory!.getFileHandle(name); }
   catch (error) { if ((error as Error).name==='NotFoundError') return; throw error; }
   const file=await handle.getFile();
   check(file.size>28 && file.size<=max,'Incomplete or oversized branch file. Wait for the folder to finish syncing.');
@@ -65,7 +70,7 @@ export async function publishBranch(store:StoredRegister,peer:Peer) {
   const plain=utf8.encode(JSON.stringify({revision:store.revision,packet}));
   check(plain.length+28<=max,'Branch file exceeds 64 MiB. Review with the owner.');
   const sealed=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad},peer.key,plain);
-  const file=await links.directory.getFileHandle(name,{create:true});
+  const file=await links.directory!.getFileHandle(name,{create:true});
   const stream=await file.createWritable();
   try {
     await stream.write(new Blob([iv,sealed]));
@@ -112,6 +117,7 @@ export async function prepareLink(store:StoredRegister, identity:Identity, other
 }
 
 export async function syncBranches(writer:RegisterWriter, canApply:()=>boolean) {
+  check(!writer.current.links?.cloud,'This register uses cloud sync.');
   const errors:string[]=[];
   const peers=writer.current.links?.peers ?? [];
   for (const {code} of peers) {

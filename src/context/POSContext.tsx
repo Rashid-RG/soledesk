@@ -1,3 +1,4 @@
+import { rotateCapsule } from '../storage/cloud';
 import { check, checkBranches, postTransfer, type Dispatch, type TransferAction } from '../domain/transfers';
 import { satellite, pointsAfter } from '../domain/branches';
 import { useBranchSync } from '../hooks/useBranchSync';
@@ -1700,6 +1701,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       await writer.transact(prev=>{
         const old=s.stores.find(b=>b.id===branch.id);
         check(prev.settings===s && !satellite(s) && branch.name.trim() && branch.active,'Check the current branch.');
+        check(old || !writer.current.links?.cloud,'Pair all branches before activating cloud sync.');
         check(!old || !s.network || (old.code===branch.code && old.receiptPrefix===branch.receiptPrefix),
           'Keep linked branch codes and receipt prefixes unchanged.');
         const stores=old?s.stores.map(b=>b.id===branch.id?branch:b):[...s.stores,branch];
@@ -1776,10 +1778,13 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     async activate(code, pin) {
       const start = session.current;
       const settings = await authorizeOwner(pin);
-      const protection = await enroll(code, activeOperator.id, writer.current.protection?.shopId);
+      const current=writer.current;
+      const protection = await enroll(code, activeOperator.id, current.protection?.shopId);
+      const links=await rotateCapsule(current,protection.key);
+      if (current!==writer.current || writer.unsaved) throw Error('Register changed. Try again.');
       if (start !== session.current || settings !== dbRef.current.settings) throw new Error('Sign in again.');
       await writer.transact(prev => auditRecovery(prev, 'RECOVERY_ENROLLED', 'Issued a new recovery key'),
-        { protection });
+        { protection,links });
     },
     async save(directory) {
       requireOwner();
@@ -1968,6 +1973,9 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     dismissToast,
   };
 
+  if (writer.revoked) return <StorageNotice title="Device replaced"
+    message="This register can no longer trade. Keep this profile and reconcile unsent sales with the owner."
+    retry={()=>window.location.reload()}/>;
   return (
     <POSContext.Provider value={value}>
       <div inert={writing} className="contents">{children}</div>

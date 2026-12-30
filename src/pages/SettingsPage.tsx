@@ -41,6 +41,7 @@ type SettingsTab = 'branches' | 'tax' | 'categories' | 'staff' | 'app' | 'licens
 export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boolean }> = ({ openBackups, openLicense }) => {
   const {
     db,
+    branchSync,
     activeOperator,
     activeStore,
     lockCounter,
@@ -448,7 +449,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
             </div>
             <button
               type="button"
-              disabled={satellite(db.settings)} onClick={openNewBranch}
+              disabled={!!branchSync.cloud || satellite(db.settings)} onClick={openNewBranch}
               className="min-h-[40px] px-4 inline-flex items-center gap-2 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D645E]"
             >
               <Plus className="w-4 h-4" />

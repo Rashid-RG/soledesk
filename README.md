@@ -2,6 +2,112 @@
 
 SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for footwear and lifestyle retail counters (with Sri Lanka LKR, VAT/SSCL Tax Invoice, LankaQR, Koko/Mintpay, and WhatsApp receipt support).
 
+## Phase 7H · Cloud delivery and branch recovery
+
+**0.7.7-test.1 · TEST only.** A shop can move its paired registers from the
+Phase 7G shared folder to an owner-controlled relay. The Windows installer
+contains the client. The relay is a separate Node 24 service. This repository
+does not provision hosting or send records to a default service.
+
+### Prepare the TEST relay
+
+Use disposable records. Give each shop a separate relay database on a private
+persistent disk. Keep it outside the app, any web root and source control.
+Run these commands with Node 24 and a restricted service account. The parent
+directory must exist. Set the same database path for every command.
+
+```sh
+export SOLEDESK_RELAY_DB=/var/lib/soledesk-test/shop.sqlite
+export SOLEDESK_ORIGINS=http://127.0.0.1:48761
+node scripts/relay.mjs serve
+```
+
+The service listens on 127.0.0.1 port 48769 by default. Set PORT to override.
+For separate PCs use a dedicated HTTPS origin with a trusted certificate and
+a reverse proxy to this loopback service. Forward /v1/ including OPTIONS,
+Authorization, response headers and status codes. Disable caching, credential
+logging and redirects. Apply request limits at the proxy. A packet or backup
+can be up to 64 MiB and the combined upload up to 128 MiB. Allow only the
+actual register origins in SOLEDESK_ORIGINS, comma-separated without spaces.
+The Evaluation counter uses the origin above. The licensed TEST counter
+uses port 48762 and still needs its own device licence.
+
+For Windows, set SOLEDESK_TEST_RELAY to the **exact relay origin** without a
+trailing slash in the launch environment **before loading this release**.
+The offline app caches its content policy. A missing or invalid value leaves
+the counter restricted to local resources. Do not clear a shop profile if
+access is blocked. For a web installation, allow that same origin in the
+host's connect-src policy. Plain HTTP is for loopback testing only.
+
+### Activate a paired shop
+
+1. Pair all branches using Phase 7G first. Check the last folder delivery on
+   both ends. Close shifts, finish baskets and create a separate recovery key
+   and verified local backup on **each** register. Retain the original profiles.
+2. Open **Settings → Branches & Stores → Set up cloud**. Give the administrator
+   the displayed register ID. On the relay host, run
+   `node scripts/relay.mjs register REGISTER_ID`. Transfer the one-use ticket
+   privately to that register's owner. Never give the relay your recovery key.
+3. Enter the trusted relay URL, ticket and owner PIN. Enable each register and
+   check **Cloud backup** and the revision. Leave the shop idle until every
+   branch has uploaded and received data. Keep the main register open for
+   delivery between outlets. The cloud group has fixed membership in this
+   build. Switching back to folder delivery or adding devices to an existing
+   cloud group is unsupported except through replacement.
+4. The unlocked app checks between baskets every 30 seconds and on reconnect.
+   **Sync now** runs the same checks. Local changes remain on this register
+   until uploaded. Review the displayed revision and time before closing.
+   A completed upload confirms relay storage, not receipt by another branch.
+   Local backups continue independently. Keep the earlier key when rotating
+   recovery credentials until the new cloud backup has been confirmed.
+
+### Replace a device or recover a branch
+
+- Stop using the original device. When possible, finish payments, close shifts
+  and sync first. Check **Replace this register** for the ID. The administrator
+  runs `node scripts/relay.mjs list` to verify the ID, revision and upload time.
+  Retain a private mapping of IDs to branches in case a device is lost.
+- After confirming the target, run `node scripts/relay.mjs replace REGISTER_ID`.
+  This immediately revokes the old credential and prints a one-use replacement
+  ticket. An offline device only learns of revocation on contact. Keep it out
+  of service. Reconcile any later paper receipts, unsent sales, payments and
+  physical stock separately. The relay cannot recover data it never received.
+- On an empty replacement profile, choose **Recover an existing shop → Cloud
+  backup**. Enter the relay URL, replacement ticket and the recovery key for
+  that register's latest upload. Verify branch, date, totals, open shifts and
+  held baskets. Set a new owner and PIN. Confirm the old device is stopped.
+  If activation is interrupted, retry from that same profile. Recreate staff,
+  verify local payment settings and licensing, issue a new recovery key and
+  verify backup and sync before trading.
+- The relay keeps one latest encrypted snapshot per register and one cumulative
+  encrypted delivery per direction. The backup includes branch checkpoints
+  and protected channel material. Staff PINs, relay access tokens and original
+  private identities stay out of the backup. The relay sees routing IDs, sizes,
+  revisions and timestamps. Protect and back up the relay database with its
+  transaction log. Never rewind a live relay or clone an active profile.
+  Standalone file recovery remains available for unlinked shops. A linked file
+  alone cannot authorize a competing writer.
+
+### Resolve conflicting updates
+
+Exact repeats do not post twice. Failed authentication or incomplete delivery
+leaves the local checkpoint unchanged. Check relay health and the sending
+device. Business conflicts appear under **Held deliveries** with their source,
+revision and reason. Other branches and local backups can continue. Check the
+original stock records and invoices, correct the cause at the source and sync
+again. On the receiving register use **Review latest upload** and the owner PIN.
+Compare the revision, document counts, stock and points. Approve only the
+verified update. Any intervening revision requires a new review. Both the hold
+and resolution are recorded in the audit log. Unresolved invoice discrepancies
+remain held for investigation. There is no forced overwrite of financial records.
+
+Run `npm test` for relay, conflict and recovery checks. After `npm run build`,
+`python tests/cloud.py` exercises three isolated browser profiles against a
+temporary loopback service. With the packaged Linux test harness, run
+`SOLE_EMBEDDED=1 python tests/cloud.py` to exercise the embedded content policy.
+Before a real trial validate HTTPS hosting, slow networks, power interruption,
+replacement and reconciliation across physical TEST devices.
+
 ## Phase 7G · Linked branches and offline transfers
 
 **0.7.6-test.1 · Disposable TEST shops only.** Use one selling register per branch.
@@ -57,10 +163,10 @@ checked the local folder. Check the receiving register before relying on a chang
   invalid totals trigger review. Keep both profiles and copies of conflicting
   files. Check the folder provider before retrying. Never clone a live profile,
   edit sync files or enter a sale again to force delivery.
-- **Linked recovery is limited.** Keep the original profiles. Independent
+- **Folder-only recovery is limited.** Keep the original profiles. Independent
   backup restoration is blocked to prevent a second writer or a rewind.
-  Coordinated replacement, unlinking and merging existing outlets are outside
-  this TEST build. Do not downgrade a linked shop.
+  For coordinated replacement, enable Phase 7H before a device is lost.
+  Unlinking and merging existing outlets remain unsupported. Do not downgrade a linked shop.
 
 Run `npm test` for reconciliation and fault checks. After `npm run build`,
 run `python tests/branches.py` with Playwright and Chromium for the offline
@@ -393,7 +499,7 @@ Never operate multiple profiles against a single branch.
 - The test suite simulates storage failures, stale writes, concurrent windows and restart.
   Before a live pilot, repeat checkout and recovery on actual hardware, including sleep
   and power interruption. The pilot keeps the local outbox for compatibility.
-  Firestore login, automatic uploads and cloud merging are disabled in the app.
+  Firestore stays disabled. Phase 7H uploads require explicit relay setup.
 
 ## Registering a shop on TEST
 

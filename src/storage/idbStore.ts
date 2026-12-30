@@ -314,6 +314,7 @@ export async function branchIdentity() {
 }
 
 export interface RecoveryWrite {
+  restoredRevision?:number;
   links?: Links;
   license?: { publicKey: string; previous: number; serial: number; document: string; seen: number };
   protection?: Protection;
@@ -367,7 +368,7 @@ export async function commitSnapshot(
   recovery?: RecoveryWrite,
 ): Promise<StoredRegister> {
   const before = previous?.snapshot;
-  const fullCheck = recovery && !recovery.links;
+  const fullCheck = recovery && (!recovery.links || !previous);
   const dirty = COLLECTION_STORES.filter(name => fullCheck || !before || before[name] !== snapshot[name]);
   // A verified whole-register restore may replace the journal. Ordinary
   // commits may append corrections but cannot edit or drop prior entries.
@@ -386,7 +387,9 @@ export async function commitSnapshot(
       if (posted.size) throw Error('Posted entry missing.');
     }
   }
-  const revision = (previous?.revision ?? 0) + 1;
+  if (recovery?.restoredRevision!==undefined && (previous || !recovery.links?.cloud?.pending || !recovery.protection))
+    throw Error('Cloud restore requires an empty register.');
+  const revision = revisionOf(previous?.revision ?? recovery?.restoredRevision) + 1;
   const db = await getDB();
   const tx = db.transaction(['meta', ...dirty, ...(recovery && !previous ? ['snapshots' as const] : [])],
     'readwrite', { durability: 'strict' });
@@ -410,7 +413,7 @@ export async function commitSnapshot(
     if (recovery?.links) {
       await meta.put(recovery.links,'branch-links');
       const saved=await meta.get('branch-links') as Links;
-      if (saved.code!==recovery.links.code || saved.peers.length!==recovery.links.peers.length ||
+      if (JSON.stringify(saved.cloud)!==JSON.stringify(recovery.links.cloud) || saved.code!==recovery.links.code || saved.peers.length!==recovery.links.peers.length ||
           saved.peers.some((p,i)=>p.key.extractable || p.branch!==recovery.links!.peers[i].branch ||
             p.seen!==recovery.links!.peers[i].seen)) throw Error('Branch link verification failed.');
     }
@@ -503,13 +506,18 @@ export async function readRegisterRevision() {
   return revisionOf(version);
 }
 
+export async function recordRevocation(code:string) {
+  const db=await getDB();
+  await db.put('meta',code,'revoked-register');
+}
+
 export async function loadLocalSnapshot(): Promise<StoredRegister | null> {
   const db = await getDB();
   const tx = db.transaction(['meta', 'snapshots', ...COLLECTION_STORES], 'readonly');
   const meta = tx.objectStore('meta');
-  const [settings, version, counters, revision, metaCount, protection, rollbackCount, links, rows] = await Promise.all([
+  const [settings, version, counters, revision, metaCount, protection, rollbackCount, links, revoked, rows] = await Promise.all([
     meta.get('settings'), meta.get('schemaVersion'), meta.get('counters'), meta.get('revision'),
-    meta.count(), meta.get('protection'), meta.count('rollback'), meta.get('branch-links'),
+    meta.count(), meta.get('protection'), meta.count('rollback'), meta.get('branch-links'), meta.get('revoked-register'),
     Promise.all(COLLECTION_STORES.map(async name =>
       [name, await tx.objectStore(name).getAll()] as const)),
     tx.done,
@@ -543,7 +551,9 @@ export async function loadLocalSnapshot(): Promise<StoredRegister | null> {
   snapshot.exchanges.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   snapshot.shifts.sort((a, b) => Date.parse(b.openedAt) - Date.parse(a.openedAt));
   snapshot.syncOutbox.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  return { snapshot, links:links as Links | undefined, revision: revisionOf(revision), protection: protection as Protection | undefined,
+  const device=links as Links | undefined;
+  if (device?.cloud && revoked===device.code) device.cloud.retired=true;
+  return { snapshot, links:device, revision: revisionOf(revision), protection: protection as Protection | undefined,
     hasRollback: !!rollbackCount };
 }
 

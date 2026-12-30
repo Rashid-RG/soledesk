@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -62,7 +63,15 @@ func load(files fs.FS, manifestHash, workerHash string) (map[string][]byte, bool
 	return assets, r.Issuer != "", nil
 }
 
+func relayPolicy(origin string) string {
+	if regexp.MustCompile(`^(https://[A-Za-z0-9.-]+(:[0-9]{1,5})?|http://127[.]0[.]0[.]1:[0-9]{1,5})$`).MatchString(origin) {
+		return " " + origin
+	}
+	return ""
+}
+
 func handler(host string, files map[string][]byte) http.Handler {
+	relay := relayPolicy(os.Getenv("SOLEDESK_TEST_RELAY"))
 	// The initial page contains one inline rollback watchdog. Permit just its bytes.
 	watchdog := ""
 	if match := regexp.MustCompile(`(?s)<script>(.*?)</script>`).FindSubmatch(files["/index.html"]); match != nil {
@@ -91,7 +100,7 @@ func handler(host string, files map[string][]byte) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; script-src 'self'"+watchdog+"; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'"+relay+"; script-src 'self'"+watchdog+"; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
 		if r.Method == "GET" {
 			w.Write(data)
 		}

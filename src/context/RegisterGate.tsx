@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { onTrial } from '../updates/runtime';
+import { resumeClaim } from '../storage/cloud';
 import { Recovery } from '../components/Recovery';
 import { ShopSetup } from '../components/ShopSetup';
 import { loadLocalSnapshot, type StoredRegister } from '../storage/idbStore';
@@ -28,7 +29,7 @@ export function RegisterGate({ children }: { children: (store: StoredRegister, c
   const [store, setStore] = useState<StoredRegister | null>();
   const [recover, setRecover] = useState(false);
   const [created, setCreated] = useState(false);
-  const [failure, setFailure] = useState<'busy' | 'storage' | 'unsupported' | null>(null);
+  const [failure, setFailure] = useState<'busy' | 'storage' | 'unsupported' | 'claim' | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -48,7 +49,10 @@ export function RegisterGate({ children }: { children: (store: StoredRegister, c
         const initial = await loadLocalSnapshot();
         if (!active) return;
         if (!initial && onTrial()) throw new Error('Expected the existing shop.');
-        setStore(initial);
+        if (initial?.links?.cloud?.pending && !initial.links.cloud.retired) {
+          try { setStore(await resumeClaim(initial)); }
+          catch { setFailure('claim'); }
+        } else setStore(initial);
         await lifetime;
       });
     }
@@ -56,6 +60,12 @@ export function RegisterGate({ children }: { children: (store: StoredRegister, c
     return () => { active = false; release(); };
   }, []);
 
+  if (store?.links?.cloud?.retired) return <StorageNotice title="Device replaced"
+    message="This register can no longer trade. Keep the profile to reconcile any unsent sales with the owner."
+    retry={()=>window.location.reload()}/>;
+  if (failure==='claim') return <StorageNotice title="Waiting for device confirmation"
+    message="Connect to the relay and retry from this profile. Keep your local data. Only the first approved register can trade."
+    retry={()=>window.location.reload()}/>;
   if (failure) {
     const busy = failure === 'busy';
     return <StorageNotice

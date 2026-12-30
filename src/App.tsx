@@ -349,8 +349,8 @@ const POSShell: React.FC = () => {
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
         {db.settings.network && <div className={'text-xs px-3 py-1 '+(branchSync.status.error?'bg-amber-100 text-amber-900':'bg-teal-50 text-teal-900')}>
           {activeStore.code} · {branchSync.status.error ? 'Sync needs attention · Changes saved locally' :
-            branchSync.status.busy ? 'Checking shared folder…' : branchSync.status.last ?
-              'Folder checked '+new Date(branchSync.status.last).toLocaleTimeString() : 'Waiting for branch sync'}
+            branchSync.status.busy ? (branchSync.cloud?'Checking cloud…':'Checking shared folder…') : branchSync.status.last ?
+              (branchSync.cloud?'Cloud checked ':'Folder checked ')+new Date(branchSync.status.last).toLocaleTimeString() : 'Waiting for branch sync'}
         </div>}
         {/* Mobile Compact Header */}
         <header inert={inPayment} className="no-print md:hidden h-[56px] px-4 bg-white border-b border-[#E2E6EC] flex items-center justify-between gap-4 shrink-0">

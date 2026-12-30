@@ -97,7 +97,11 @@ function totals(data: BusinessData) {
     balances: amount(balances), credit: amount(credit), payments: amount(payments) };
 }
 
+export interface CloudArchive {
+  code:string; capsule:string; peers:Omit<import('./branchSync').Peer,'key'>[];
+}
 export interface Backup {
+  archive?:CloudArchive;
   shopId: string;
   savedAt: string;
   revision: number;
@@ -105,12 +109,12 @@ export interface Backup {
   totals: ReturnType<typeof totals>;
 }
 
-export async function seal(store: StoredRegister) {
+export async function seal(store: StoredRegister, archive?: CloudArchive) {
   const { snapshot, revision, protection } = store;
   if (!protection) throw new Error('Set up recovery first.');
   if (snapshot.settings.ownerOperatorId !== protection.ownerId) throw new Error('Check the registered owner.');
   const data = { ...snapshot, settings: sharedSettings(snapshot.settings) };
-  const payload: Backup = { shopId: protection.shopId, revision, savedAt: new Date().toISOString(),
+  const payload: Backup = { archive, shopId: protection.shopId, revision, savedAt: new Date().toISOString(),
     data, totals: totals(data) };
   const plain = utf8.encode(JSON.stringify(payload));
   if (plain.length + magic.length + 28 > MAX_BYTES) throw new Error('Shop exceeds the 64 MiB backup limit.');
@@ -150,7 +154,7 @@ export async function inspect(bytes: Uint8Array<ArrayBuffer>, key: CryptoKey, ex
   return backup;
 }
 
-function materialize(backup: Backup, staff: StoreSettings) {
+export function materialize(backup: Backup, staff: StoreSettings) {
   const db = parseImportedSnapshot(JSON.stringify(backup.data), staff);
   check(JSON.stringify(totals({ ...db, settings: sharedSettings(db.settings) })) === JSON.stringify(backup.totals));
   return db;
