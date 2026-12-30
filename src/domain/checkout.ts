@@ -1,3 +1,4 @@
+import { matchesStock } from './catalog';
 import { hasMerchant } from './lankaQr';
 import type { CartItem, POSDatabaseSnapshot, TenderEntry } from '../types/pos';
 
@@ -15,7 +16,7 @@ export function validateCheckout(
     const variant = db.variants.find(v => v.id === line.variantId);
     const style = db.styles.find(s => s.id === line.styleId);
     const available = variant?.branchStock?.[db.settings.activeStoreId] ?? variant?.stockQty;
-    if (!variant || !style?.active || variant.styleId !== style.id || seen.has(line.variantId) ||
+    if (!variant || !style?.active || !matchesStock(variant, line) || variant.barcode !== line.barcode || seen.has(line.variantId) ||
         !Number.isSafeInteger(line.qty) || line.qty <= 0 || available === undefined ||
         !Number.isSafeInteger(available) || line.qty > available ||
         !Number.isSafeInteger(line.unitPriceCents) || line.unitPriceCents < 0) {

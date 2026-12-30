@@ -144,7 +144,8 @@ test('missing metadata cannot silently reseed a populated database or reopen the
 test('checkout rejects overselling, duplicate lines, invalid payments and excess redemptions', () => {
   const db = createSeedDatabase();
   const item = db.variants.find(v => v.stockQty > 0)!;
-  const line = { variantId: item.id, styleId: item.styleId, qty: 1, unitPriceCents: 100 } as CartItem;
+  const line: CartItem = { ...item, variantId: item.id, qty: 1, unitPriceCents: 100,
+    productType: 'FOOTWEAR', brand: 'Test', styleName: 'Test', taxRateBps: 0, discount: null };
   const cash: TenderEntry = { id: 't', method: 'CASH', amountCents: 100 };
   const check = (payments: TenderEntry[], cart = [line]) => validateCheckout(db, cart, payments, 100, db.storeCredits[0].customerId, 0, 0);
   check([cash]);

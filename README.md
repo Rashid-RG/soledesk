@@ -2,9 +2,40 @@
 
 SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for footwear and lifestyle retail counters (with Sri Lanka LKR, VAT/SSCL Tax Invoice, LankaQR, Koko/Mintpay, and WhatsApp receipt support).
 
+## Phase 7A · Inventory integrity for Sri Lankan footwear shops
+
+**TEST only.** Keep a verified external backup before upgrading. Close other
+register windows. After updating, open Inventory and expand **Stock review
+needed** if present. Compare flagged styles, labels, purchase records and
+receipts with a physical count in each branch. Keep affected pairs off sale
+until reconciled. A previously overwritten variant may have no surviving
+quantity. This version does not infer that quantity, change old IDs or rewrite
+historical records. A clean review cannot detect every past counting error.
+
+- Choose the size system printed on the box (EU, UK, US M or US W). Enter one
+  comma-separated size list per product. Examples include `42, 42.5, 42 2/3`
+  and `6, 6½, 7/8`. A combined size such as `7/8` is one variant. A comma
+  separates sizes and a dot is the decimal point. A size marked ≈ is an
+  approximate guide for a known EU table row. Confirm fit against the brand.
+- Enter actual prices in the configured currency (LKR for a new local shop).
+  Opening quantity applies **to every SKU in the active branch only**.
+  Leave it at zero for uneven quantities, then post counted adjustments or
+  receive a purchase order. Check the pair total before creating the product.
+- New products use independent IDs. The prefix is unique across active and
+  archived styles. Blank prefixes are suggested automatically. Similar colour
+  codes in a single product get distinct suffixes. Conflicts with existing
+  SKUs or barcodes stop the entire save. Generated codes are for internal use.
+- Use Edit for product details and prices. Use Archive and Restore to take
+  products off the register or bring them back. Existing variants, barcodes,
+  branch quantities and movements stay in place. Do not reuse retired labels.
+
+Run `npm test` for the regression cases and storage failure drill. After
+`npm run pack:windows`, run `python tests/inventory.py` with Python Playwright
+and Chromium to test the embedded offline counter with a disposable shop.
+
 ## Phase 6 · Windows commercial preparation
 
-**0.6.0-test.1 is for internal tests only.** See the [Windows setup guide and
+**0.7.0-test.1 is for internal tests only.** See the [Windows setup guide and
 release review](windows/README.md) for the per-user installer, offline startup,
 publisher configuration, example pricing and data-preserving removal.
 The CI evaluation artifact uses a disposable TEST signature and cannot issue or
@@ -229,7 +260,7 @@ python -m playwright install chromium
 test_dir=$(mktemp -d)
 SOLEDESK_VERSION=0.6.0-test.2 npm run build
 cp -R dist "$test_dir/new"
-SOLEDESK_VERSION=0.6.0-test.1 npm run build
+SOLEDESK_VERSION=0.7.0-test.1 npm run build
 python tests/updates.py dist "$test_dir/new"
 ```
 

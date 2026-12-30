@@ -1,4 +1,4 @@
-import type { ShoeGroup, ShoeWidth, SizeScale } from '../types/pos';
+import type { ShoeGroup, ShoeStyle, ShoeVariant, ShoeWidth, SizeScale } from '../types/pos';
 
 export interface SizeConversionRow {
   eu: number;
@@ -84,4 +84,31 @@ export function formatSizeLabel(euSize: number, scale: SizeScale, group: ShoeGro
 export function formatMultiScaleSize(euSize: number, group: ShoeGroup = 'Unisex'): string {
   const r = findSizeRow(euSize, group);
   return `EU ${r.eu} · US ${group === 'Women' ? r.usW : r.usM} · UK ${r.uk}`;
+}
+
+
+// The box label always wins. Optional guides use known table rows only.
+export function sizeColumns(style: ShoeStyle, scale: SizeScale, variants: ShoeVariant[]) {
+  const table = style.group === 'Kids' ? KIDS_SIZE_TABLE : ADULT_SIZE_TABLE;
+  if (style.euSizes.length) {
+    return Array.from(new Set(style.euSizes)).map(eu => ({
+      label: style.sizeLabels?.[style.euSizes.indexOf(eu)] ?? 'EU ' + eu,
+      guide: scale !== 'EU' && table.some(row => row.eu === eu)
+        ? '≈ ' + formatSizeLabel(eu, scale, style.group) : '',
+      matches: (v: ShoeVariant) => v.euSize === eu,
+    }));
+  }
+  const labels = style.sizeLabels?.length ? style.sizeLabels : variants.map(v => v.sizeLabel || 'One Size');
+  return Array.from(new Set(labels)).map(label => ({
+    label, guide: '', matches: (v: ShoeVariant) => (v.sizeLabel || 'One Size') === label,
+  }));
+}
+
+export function sizeRange(style: ShoeStyle, scale: SizeScale) {
+  const cols = sizeColumns(style, scale, []);
+  const first = cols[0];
+  const last = cols.at(-1);
+  if (!first || !last) return 'Check sizes';
+  const range = first.label + (cols.length > 1 ? ' – ' + last.label : '');
+  return range + (first.guide && last.guide ? ' · ' + first.guide + (cols.length > 1 ? ' – ' + last.guide : '') : '');
 }

@@ -294,7 +294,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
 
                     <div className="mt-2 py-1 border-y border-dashed border-[#CBD5E1] text-[10px] font-numeric font-semibold text-[#111827] text-center">
                       {(s.productType ?? 'FOOTWEAR') === 'FOOTWEAR' && v.euSize > 0
-                        ? formatMultiScaleSize(v.euSize, s.group)
+                        ? v.sizeLabel || formatMultiScaleSize(v.euSize, s.group)
                         : `${v.sizeLabel || 'One Size'} · ${v.width} · ${s.category}`}
                     </div>
 

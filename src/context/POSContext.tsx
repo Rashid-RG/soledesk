@@ -1,3 +1,4 @@
+import { matchesStock, saveProduct, type ProductInput } from '../domain/catalog';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AuditLogEntry,
@@ -116,10 +117,9 @@ interface POSContextValue {
   processExchange: (input: ProcessExchangeInput) => Promise<ExchangeRecord | null>;
 
   // Catalog & Inventory
-  upsertStyle: (style: ShoeStyle, variantsToUpsert: ShoeVariant[]) => void;
+  saveCatalogProduct: (input: ProductInput) => Promise<string>;
   toggleStyleActive: (styleId: string) => void;
-  deleteStyle: (styleId: string) => void;
-  adjustVariantStock: (variantId: string, delta: number, reason: MovementReason, note: string) => void;
+  adjustVariantStock: (expected: ShoeVariant, delta: number, reason: MovementReason, note: string) => Promise<boolean>;
   updateVariantReorder: (variantId: string, reorderPoint: number) => void;
 
   // Customers & Suppliers & POs
@@ -805,6 +805,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         pushToast('Only untouched invoices in the open shift can be voided. Use a return instead.', 'warn');
         return false;
       }
+      if (target.items.some(line => !matchesStock(dbRef.current.variants.find(v => v.id === line.variantId), line))) {
+        pushToast('Check the original stock records in Inventory before voiding.', 'error');
+        return false;
+      }
       const now = new Date().toISOString();
 
       const saved = await commitDb((prev) => {
@@ -917,6 +921,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       for (const line of input.returnedLines) {
         const original = sale.items.find(item => item.variantId === line.variantId);
         const count = (returns.get(line.variantId) ?? 0) + line.qty;
+        if (original && !matchesStock(snapshot.variants.find(v => v.id === original.variantId), original)) {
+          pushToast('Receipt and stock records disagree. Check Inventory before returning.', 'error');
+          return null;
+        }
         if (!original || !Number.isSafeInteger(line.qty) || line.qty <= 0 ||
             count > original.qty - original.returnedQty || line.qty !== 1 ||
             line.refundUnitCents !== refundForUnit(original.lineTotalCents, original.qty, original.returnedQty + count - 1)) {
@@ -929,7 +937,9 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       for (const line of input.replacementLines) {
         const item = snapshot.variants.find(v => v.id === line.variantId);
         const count = (replacements.get(line.variantId) ?? 0) + line.qty;
-        if (!item || !Number.isSafeInteger(line.qty) || line.qty <= 0 ||
+        if (!item || !snapshot.styles.some(s => s.id === item.styleId && s.active) ||
+            !matchesStock(item, { ...line, styleId: item.styleId }) ||
+            !Number.isSafeInteger(line.qty) || line.qty <= 0 ||
             count > (item.branchStock?.[activeStore.id] ?? item.stockQty)) {
           pushToast('Check available stock for the replacement items.', 'error');
           return null;
@@ -1100,81 +1110,30 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   );
 
   // Inventory & Style CRUD
-  const upsertStyle = useCallback(
-    (style: ShoeStyle, variantsToUpsert: ShoeVariant[]) => {
-      const now = new Date().toISOString();
-      updateDb((prev) => {
-        const exists = prev.styles.some((s) => s.id === style.id);
-        const styles = exists
-          ? prev.styles.map((s) => (s.id === style.id ? { ...style, updatedAt: now } : s))
-          : [{ ...style, updatedAt: now }, ...prev.styles];
-
-        const variantMap = new Map(prev.variants.map((v) => [v.id, v]));
-        const openingMovements: StockMovement[] = [];
-        variantsToUpsert.forEach((v) => {
-          const prior = variantMap.get(v.id);
-          const normalizedBranchStock: Record<string, number> = { ...(v.branchStock ?? {}) };
-          if (!v.branchStock) {
-            for (const branch of prev.settings.stores) {
-              normalizedBranchStock[branch.id] = branch.id === activeStore.id ? Math.max(0, v.stockQty) : 0;
-            }
-          } else {
-            for (const branch of prev.settings.stores) {
-              if (typeof normalizedBranchStock[branch.id] !== 'number') {
-                normalizedBranchStock[branch.id] = branch.id === activeStore.id ? Math.max(0, v.stockQty) : 0;
-              }
-            }
-          }
-          if (!prior && v.stockQty > 0) {
-            openingMovements.push({
-              id: makeId('mov'),
-              variantId: v.id,
-              styleId: style.id,
-              storeId: activeStore.id,
-              delta: v.stockQty,
-              reason: 'OPENING_STOCK',
-              referenceId: style.styleCode,
-              operatorId: activeOperator.id,
-              note: `Initial variant stock (${activeStore.code})`,
-              createdAt: now,
-            });
-          }
-          variantMap.set(v.id, {
-            ...v,
-            branchStock: normalizedBranchStock,
-            stockQty: normalizedBranchStock[prev.settings.activeStoreId] ?? v.stockQty,
-            updatedAt: now,
-          });
-        });
-
-        return {
-          ...prev,
-          styles,
-          variants: Array.from(variantMap.values()),
-          movements: [...openingMovements, ...prev.movements],
-          syncOutbox: appendOutbox(prev.syncOutbox, 'styles', 'SET', style.id, {
-            summary: `${exists ? 'Updated' : 'Added'} style ${style.name}`,
-          }),
-          auditLogs: appendAudit(
-            prev.auditLogs,
-            activeOperator,
-            exists ? 'STYLE_UPDATED' : 'STYLE_CREATED',
-            `${style.brand} ${style.name} (${variantsToUpsert.length} SKUs)`,
-            style.id,
-          ),
-        };
-      });
-      pushToast(`Saved style "${style.name}"`, 'ok');
-    },
-    [activeOperator, activeStore.id, activeStore.code, updateDb, pushToast],
-  );
+  const saveCatalogProduct = useCallback(async (input: ProductInput) => {
+    let id = '';
+    await writer.transact(prev => {
+      const { style, snapshot } = saveProduct(prev, input, activeStore.id, activeOperator.id);
+      id = style.id;
+      return {
+        ...snapshot,
+        syncOutbox: appendOutbox(prev.syncOutbox, 'styles', 'SET', id, {
+          summary: (input.editId ? 'Updated ' : 'Added ') + style.name,
+        }),
+        auditLogs: appendAudit(prev.auditLogs, activeOperator, input.editId ? 'STYLE_UPDATED' : 'STYLE_CREATED',
+          style.styleCode + ' · ' + style.name, id),
+      };
+    });
+    pushToast('Saved ' + input.name.trim(), 'ok');
+    return id;
+  }, [activeOperator, activeStore.id, writer, pushToast]);
 
   const toggleStyleActive = useCallback(
-    (styleId: string) => {
+    async (styleId: string) => {
       const target = dbRef.current.styles.find((s) => s.id === styleId);
       if (!target) return;
       const nextActive = target.active === false;
-      updateDb((prev) => ({
+      const saved = await commitDb((prev) => ({
         ...prev,
         styles: prev.styles.map((s) =>
           s.id === styleId ? { ...s, active: nextActive, updatedAt: new Date().toISOString() } : s,
@@ -1187,50 +1146,28 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           styleId,
         ),
       }));
-      pushToast(`${nextActive ? 'Restored' : 'Archived'} "${target.name}"`, 'info');
+      if (saved) pushToast(`${nextActive ? 'Restored' : 'Archived'} "${target.name}"`, 'info');
     },
-    [activeOperator, updateDb, pushToast],
-  );
-
-  const deleteStyle = useCallback(
-    (styleId: string) => {
-      const target = dbRef.current.styles.find((s) => s.id === styleId);
-      if (!target) return;
-      updateDb((prev) => ({
-        ...prev,
-        styles: prev.styles.filter((s) => s.id !== styleId),
-        variants: prev.variants.filter((v) => v.styleId !== styleId),
-        syncOutbox: appendOutbox(prev.syncOutbox, 'styles', 'DELETE', styleId, {
-          summary: `Deleted style ${target.name}`,
-        }),
-        auditLogs: appendAudit(
-          prev.auditLogs,
-          activeOperator,
-          'STYLE_DELETED',
-          `Removed ${target.brand} ${target.name}`,
-          styleId,
-        ),
-      }));
-      pushToast(`Removed "${target.name}" from catalog`, 'info');
-    },
-    [activeOperator, updateDb, pushToast],
+    [activeOperator, commitDb, pushToast],
   );
 
   const adjustVariantStock = useCallback(
-    (variantId: string, delta: number, reason: MovementReason, note: string) => {
-      if (delta === 0) return;
+    async (expected: ShoeVariant, delta: number, reason: MovementReason, note: string) => {
+      if (!Number.isSafeInteger(delta) || delta === 0) return false;
+      const variantId = expected.id;
       const now = new Date().toISOString();
-      updateDb((prev) => {
+      const saved = await commitDb((prev) => {
         const target = prev.variants.find((v) => v.id === variantId);
-        if (!target) return prev;
-        const nextQty = Math.max(0, target.stockQty + delta);
-        const appliedDelta = nextQty - target.stockQty;
+        if (!target || target.stockQty !== expected.stockQty || activeStore.id !== prev.settings.activeStoreId ||
+            !matchesStock(target, { ...expected, variantId })) throw new Error('Stock changed.');
+        const nextQty = target.stockQty + delta;
+        if (!Number.isSafeInteger(nextQty) || nextQty < 0) throw new Error('Invalid count.');
         const movement: StockMovement = {
           id: makeId('mov'),
           variantId,
           styleId: target.styleId,
           storeId: activeStore.id,
-          delta: appliedDelta,
+          delta,
           reason,
           referenceId: 'ADJ',
           operatorId: activeOperator.id,
@@ -1241,12 +1178,12 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           ...prev,
           variants: prev.variants.map((v) =>
             v.id === variantId
-              ? adjustVariantBranchStock(v, activeStore.id, appliedDelta, prev.settings.activeStoreId, now)
+              ? adjustVariantBranchStock(v, activeStore.id, delta, prev.settings.activeStoreId, now)
               : v,
           ),
           movements: [movement, ...prev.movements],
           syncOutbox: appendOutbox(prev.syncOutbox, 'stockAdjustments', 'SET', movement.id, {
-            summary: `Stock ${appliedDelta >= 0 ? '+' : ''}${appliedDelta} on ${target.sku} (${activeStore.code})`,
+            summary: `Stock ${delta >= 0 ? '+' : ''}${delta} on ${target.sku} (${activeStore.code})`,
           }),
           auditLogs: appendAudit(
             prev.auditLogs,
@@ -1257,9 +1194,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           ),
         };
       });
-      pushToast('Stock updated & logged', 'ok');
+      if (saved) pushToast('Stock updated & logged', 'ok');
+      return saved;
     },
-    [activeOperator, activeStore.id, activeStore.code, updateDb, pushToast],
+    [activeOperator, activeStore.id, activeStore.code, commitDb, pushToast],
   );
 
   const updateVariantReorder = useCallback(
@@ -1418,6 +1356,13 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
 
   const receivePOLines = useCallback(
     (poId: string, receivedMap: Record<string, number>, note = '') => {
+      const current = dbRef.current;
+      const order = current.purchaseOrders.find(p => p.id === poId);
+      if (!order || order.lines.some(l => receivedMap[l.variantId] > 0 &&
+          !matchesStock(current.variants.find(v => v.id === l.variantId), l))) {
+        pushToast('Check purchase order items against Inventory before receiving.', 'error');
+        return;
+      }
       const now = new Date().toISOString();
       updateDb((prev) => {
         const po = prev.purchaseOrders.find((p) => p.id === poId);
@@ -1720,9 +1665,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         pushToast('Source and destination branches must be different.', 'warn');
         return null;
       }
-      const validLines = input.lines.filter((l) => l.qty > 0);
-      if (validLines.length === 0) {
-        pushToast('Add at least one item to transfer.', 'warn');
+      const validLines = input.lines;
+      if (!validLines.length || validLines.some(l => !Number.isSafeInteger(l.qty) || l.qty <= 0) ||
+          new Set(validLines.map(l => l.variantId)).size !== validLines.length) {
+        pushToast('Use a positive whole quantity and one line per SKU.', 'warn');
         return null;
       }
       const snap = dbRef.current;
@@ -1736,7 +1682,11 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         const available =
           variant?.branchStock?.[fromBranch.id] ??
           (fromBranch.id === snap.settings.activeStoreId ? variant?.stockQty ?? 0 : 0);
-        if (!variant || line.qty > available) {
+        if (!variant || !matchesStock(variant, line)) {
+          pushToast('Check transfer items against Inventory first.', 'error');
+          return null;
+        }
+        if (line.qty > available) {
           pushToast(
             `Insufficient stock at ${fromBranch.code} for ${line.sku} (available: ${available}).`,
             'warn',
@@ -1813,6 +1763,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     (transferId: string) => {
       const target = (dbRef.current.stockTransfers ?? []).find((t) => t.id === transferId);
       if (!target || target.status !== 'DISPATCHED') return;
+      if (target.lines.some(l => !matchesStock(dbRef.current.variants.find(v => v.id === l.variantId), l))) {
+        pushToast('Check transfer items against Inventory first.', 'error');
+        return;
+      }
       const now = new Date().toISOString();
       updateDb((prev) => {
         const addMap = new Map(target.lines.map((l) => [l.variantId, l.qty]));
@@ -1861,6 +1815,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     (transferId: string) => {
       const target = (dbRef.current.stockTransfers ?? []).find((t) => t.id === transferId);
       if (!target || target.status !== 'DISPATCHED') return;
+      if (target.lines.some(l => !matchesStock(dbRef.current.variants.find(v => v.id === l.variantId), l))) {
+        pushToast('Check transfer items against Inventory first.', 'error');
+        return;
+      }
       const now = new Date().toISOString();
       updateDb((prev) => {
         const addMap = new Map(target.lines.map((l) => [l.variantId, l.qty]));
@@ -2256,9 +2214,8 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     completeSale,
     voidSale,
     processExchange,
-    upsertStyle,
+    saveCatalogProduct,
     toggleStyleActive,
-    deleteStyle,
     adjustVariantStock,
     updateVariantReorder,
     upsertCustomer,

@@ -22,7 +22,7 @@ import {
   formatVariantBadge,
   parseMoneyToCents,
 } from '../domain/posMath';
-import { SCALE_LABELS, convertEuSize } from '../domain/sizes';
+import { SCALE_LABELS, sizeRange } from '../domain/sizes';
 import { SizeMatrixModal } from '../components/SizeMatrixModal';
 import { SplitTenderModal } from '../components/SplitTenderModal';
 import { ReceiptModal } from '../components/ReceiptModal';
@@ -165,7 +165,8 @@ export const RegisterPage: React.FC = () => {
       return db.variants.some(
         (v) =>
           v.styleId === s.id &&
-          (v.sku.toLowerCase().includes(q) || v.barcode.includes(q)),
+          (v.sku.toLowerCase().includes(q) || v.barcode.includes(q) ||
+            (v.sizeLabel ?? 'EU ' + v.euSize).toLowerCase().includes(q)),
       );
     });
   }, [db.styles, db.variants, category, searchQuery]);
@@ -460,12 +461,8 @@ export const RegisterPage: React.FC = () => {
                           </span>
                         </div>
                         <div className="pt-1.5 border-t border-[#F1F3F5] text-[11px] text-[#4B5563] font-numeric truncate">
-                          {isFootwear && style.euSizes.length > 0
-                            ? `${convertEuSize(style.euSizes[0], displayScale, style.group)}–${convertEuSize(
-                                style.euSizes[style.euSizes.length - 1],
-                                displayScale,
-                                style.group,
-                              )} ${SCALE_LABELS[displayScale]} · ${style.widths.length} widths`
+                          {isFootwear
+                            ? sizeRange(style, displayScale) + ' · ' + style.widths.length + ' widths'
                             : `${(style.sizeLabels ?? ['One Size']).join(' / ')} · ${style.widths[0] ?? 'Standard'}`}
                         </div>
                       </div>

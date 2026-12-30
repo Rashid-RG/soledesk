@@ -12,7 +12,7 @@ import type {
   SyncOutboxItem,
   TenderEntry,
 } from '../types/pos';
-import { WIDTH_SHORT_CODES, convertEuSize } from './sizes';
+import { WIDTH_SHORT_CODES } from './sizes';
 
 export const CURRENCY_PRESETS = [
   { code: 'LKR', symbol: 'Rs. ', label: 'Sri Lankan Rupee (Rs.)' },
@@ -343,6 +343,7 @@ export function buildSku(
   euSize: number,
   width: string,
   sizeLabel?: string,
+  exactSizeCode?: string,
 ): string {
   const cleanColor = colorway
     .toUpperCase()
@@ -353,7 +354,7 @@ export function buildSku(
   const szCode = sizeLabel
     ? sizeLabel.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3)
     : String(euSize);
-  return `${styleCode.toUpperCase()}-${cleanColor}-${szCode}-${wCode}`;
+  return `${styleCode.toUpperCase()}-${cleanColor}-${exactSizeCode ?? szCode}-${wCode}`;
 }
 
 /** Deterministic 13-digit numeric EAN-13 barcode with valid GS1 modulo-10 check digit */
@@ -398,15 +399,17 @@ export function generateCreditCode(): string {
 export function formatVariantBadge(
   euSize: number,
   width: string,
-  scale: StoreSettings['primarySizeScale'],
+  _scale: StoreSettings['primarySizeScale'],
   sizeLabel?: string,
   productType?: string,
 ): string {
+  // Transaction documents must show the original size, even after display preferences change.
+  if (sizeLabel && productType === 'FOOTWEAR') return sizeLabel + ' · ' + width;
   if (sizeLabel || (productType && productType !== 'FOOTWEAR')) {
     const sPart = sizeLabel || (euSize > 0 ? String(euSize) : 'One Size');
     return width && width !== 'Standard' ? `${sPart} · ${width}` : sPart;
   }
-  return `${scale} ${convertEuSize(euSize, scale)} · ${width}`;
+  return `EU ${euSize} · ${width}`;
 }
 
 /**

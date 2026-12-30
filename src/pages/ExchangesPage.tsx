@@ -354,7 +354,7 @@ export const ExchangesPage: React.FC = () => {
                             </label>
 
                             <div className="flex items-center gap-3">
-                              {styleObj && sel.selected && (
+                              {styleObj?.active && sel.selected && (
                                 <button
                                   type="button"
                                   onClick={() => setMatrixStyle(styleObj)}
@@ -430,7 +430,7 @@ export const ExchangesPage: React.FC = () => {
                       className="min-h-[36px] px-3 text-xs rounded-lg border border-[#E2E6EC] bg-white"
                     >
                       <option value="">+ Choose any style…</option>
-                      {db.styles.map((s) => (
+                      {db.styles.filter(s => s.active).map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.name} ({formatMoney(s.retailPriceCents, sym)})
                         </option>

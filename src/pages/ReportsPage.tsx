@@ -100,7 +100,7 @@ export const ReportsPage: React.FC = () => {
     const counts = new Map<string, number>();
     validSales.forEach((s) =>
       s.items.forEach((it) => {
-        const key = it.euSize > 0 ? `EU ${it.euSize}` : `${it.sizeLabel || 'One Size'} (Non-Footwear)`;
+        const key = it.sizeLabel || (it.euSize > 0 ? 'EU ' + it.euSize : 'One Size');
         counts.set(key, (counts.get(key) ?? 0) + it.qty);
       }),
     );

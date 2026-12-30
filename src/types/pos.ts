@@ -140,7 +140,7 @@ export interface ShoeStyle {
   colorways: string[];
   widths: VariantOption[]; // For footwear: width (Narrow/Standard/Wide). For bags/accessories: finish/material or Standard
   euSizes: number[]; // Used for footwear numeric EU sizes
-  sizeLabels?: string[]; // Used for non-footwear: e.g. ['One Size'] or ['Small', 'Medium', 'Large']
+  sizeLabels?: string[]; // Original box labels, or accessory sizes.
   imageUrl?: string;
   accentHex: string;
   supplierId: string;
@@ -153,7 +153,7 @@ export interface ShoeVariant {
   id: string;
   styleId: string;
   colorway: string;
-  euSize: number; // 0 for non-footwear items using sizeLabel
+  euSize: number; // 0 when sizeLabel alone identifies the size
   sizeLabel?: string; // e.g. 'One Size', 'Medium', 'Large' for bags/accessories
   width: VariantOption;
   sku: string;

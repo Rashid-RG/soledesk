@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { X, Footprints, ShoppingBag, Package } from 'lucide-react';
 import type { ShoeStyle, ShoeVariant, SizeScale } from '../types/pos';
-import { SCALE_LABELS, WIDTH_SHORT_CODES, convertEuSize } from '../domain/sizes';
+import { SCALE_LABELS, WIDTH_SHORT_CODES, sizeColumns } from '../domain/sizes';
 import { formatMoney } from '../domain/posMath';
 
 interface SizeMatrixModalProps {
@@ -34,15 +34,8 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
     [variants, style.id, selectedColor],
   );
 
-  const sizeLabels = useMemo(() => {
-    if (isFootwear) return [];
-    if (style.sizeLabels && style.sizeLabels.length > 0) return style.sizeLabels;
-    const found = Array.from(new Set(styleVariants.map((v) => v.sizeLabel || 'One Size')));
-    return found.length > 0 ? found : ['One Size'];
-  }, [isFootwear, style.sizeLabels, styleVariants]);
-
-  const lookupFootwear = (euSize: number, width: ShoeVariant['width']) =>
-    styleVariants.find((v) => v.euSize === euSize && v.width === width);
+  const columns = sizeColumns(style, scale, styleVariants);
+  const sizeLabels = columns.map(c => c.label);
 
   const lookupLabel = (label: string, width: ShoeVariant['width']) =>
     styleVariants.find((v) => (v.sizeLabel || 'One Size') === label && v.width === width);
@@ -124,7 +117,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
             ))}
           </div>
 
-          {isFootwear && (
+          {isFootwear && style.euSizes.length > 0 && (
             <div className="flex items-center gap-1 p-1 bg-white border border-[#E2E6EC] rounded-lg">
               {(['EU', 'US_M', 'US_W', 'UK'] as SizeScale[]).map((s) => (
                 <button
@@ -173,14 +166,14 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                   </div>
                   <div
                     className="grid gap-2"
-                    style={{ gridTemplateColumns: `repeat(${style.euSizes.length}, minmax(60px, 1fr))` }}
+                    style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(92px, 1fr))` }}
                   >
-                    {style.euSizes.map((eu) => {
-                      const variant = lookupFootwear(eu, width);
+                    {columns.map(col => {
+                      const variant = styleVariants.find(v => v.width === width && col.matches(v));
                       if (!variant) {
                         return (
                           <div
-                            key={eu}
+                            key={col.label}
                             className="h-[58px] rounded-lg border border-dashed border-[#E2E6EC] bg-[#F6F7F9]"
                           />
                         );
@@ -194,7 +187,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                           type="button"
                           disabled={disabled}
                           onClick={() => onSelectVariant(variant)}
-                          aria-label={`${style.name} ${selectedColor} ${SCALE_LABELS[scale]} ${convertEuSize(eu, scale, style.group)} ${width}, ${variant.stockQty} in stock`}
+                          aria-label={`${style.name} ${selectedColor} ${col.label} ${col.guide} ${variant.stockQty} left · ${width}`}
                           className={`min-h-[58px] flex flex-col items-center justify-center rounded-lg border transition-all active:scale-[0.97] ${
                             disabled
                               ? 'bg-[#F6F7F9] border-[#E2E6EC] text-[#9CA3AF] cursor-not-allowed'
@@ -203,9 +196,10 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                                 : 'bg-white border-[#CBD5E1] text-[#111827] hover:border-[#0F766E] hover:bg-[#ECFDF5]'
                           }`}
                         >
-                          <span className="text-base font-bold font-numeric leading-none">
-                            {convertEuSize(eu, scale, style.group)}
+                          <span className="text-sm font-bold font-numeric leading-tight">
+                            {col.label}
                           </span>
+                          {col.guide && <span className="text-xs">{col.guide}</span>}
                           <span
                             className={`mt-1 text-[11px] font-medium font-numeric leading-none ${
                               disabled ? 'text-[#9CA3AF]' : isLow ? 'text-[#B45309]' : 'text-[#15803D]'

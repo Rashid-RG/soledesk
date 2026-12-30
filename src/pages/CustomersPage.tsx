@@ -145,7 +145,7 @@ export const CustomersPage: React.FC = () => {
       email: email.trim(),
       ...(address.trim() ? { address: address.trim() } : {}),
       ...(tinNumber.trim() ? { tinNumber: tinNumber.trim() } : {}),
-      preferredEuSize: Number.parseInt(euSize, 10) || null,
+      preferredEuSize: Number(euSize) || null,
       preferredWidth: width,
       loyaltyPoints: existing?.loyaltyPoints ?? 0,
       visitCount: existing?.visitCount ?? 0,
@@ -552,7 +552,7 @@ export const CustomersPage: React.FC = () => {
                 <div>
                   <label className="block font-medium text-[#4B5563] mb-1">Preferred EU Size</label>
                   <input
-                    type="number"
+                    type="number" min="15" max="60" step="any"
                     value={euSize}
                     onChange={(e) => setEuSize(e.target.value)}
                     className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"

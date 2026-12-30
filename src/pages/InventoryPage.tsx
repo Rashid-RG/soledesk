@@ -21,18 +21,17 @@ import type {
   ShoeGroup,
   ShoeStyle,
   ShoeVariant,
+  SizeScale,
   StockTransfer,
   StockTransferLine,
   VariantOption,
 } from '../types/pos';
-import { ALL_WIDTHS, WIDTH_SHORT_CODES, convertEuSize } from '../domain/sizes';
+import { ALL_WIDTHS, WIDTH_SHORT_CODES, SCALE_LABELS, sizeColumns } from '../domain/sizes';
 import {
   PRODUCT_TYPE_LABELS,
-  buildEan13,
-  buildSku,
   formatMoney,
-  parseMoneyToCents,
 } from '../domain/posMath';
+import { CatalogError, inventoryIssues, matrix, suggestCode, type ProductInput } from '../domain/catalog';
 import { ALL_RETAIL_CATEGORIES } from '../data/shop';
 import { buildInventoryCsv, downloadCsv } from '../domain/csv';
 import { ManagerPinModal } from '../components/ManagerPinModal';
@@ -48,9 +47,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
     db,
     activeOperator,
     activeStore,
-    upsertStyle,
+    saveCatalogProduct,
     toggleStyleActive,
-    deleteStyle,
     adjustVariantStock,
     createStockTransfer,
     receiveStockTransfer,
@@ -101,17 +99,22 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
   // Add Product form state
   const [newProductType, setNewProductType] = useState<ProductType>('FOOTWEAR');
   const [newName, setNewName] = useState('');
-  const [newBrand, setNewBrand] = useState('Ceylon Carry');
+  const [newBrand, setNewBrand] = useState('');
   const [newCode, setNewCode] = useState('');
   const [newCategory, setNewCategory] = useState<ShoeCategory>('Casual');
   const [newGroup, setNewGroup] = useState<ShoeGroup>('Unisex');
-  const [newCost, setNewCost] = useState('6500.00');
-  const [newRetail, setNewRetail] = useState('12900.00');
-  const [newColors, setNewColors] = useState('Black, Tan');
+  const [newCost, setNewCost] = useState('');
+  const [newRetail, setNewRetail] = useState('');
+  const [newColors, setNewColors] = useState('');
   const [newWidths, setNewWidths] = useState<VariantOption[]>(['Standard', 'Wide']);
-  const [newSizes, setNewSizes] = useState('39, 40, 41, 42, 43, 44');
+  const [newSizes, setNewSizes] = useState('');
   const [newSizeLabels, setNewSizeLabels] = useState('One Size');
-  const [newOpeningQty, setNewOpeningQty] = useState('3');
+  const [newOpeningQty, setNewOpeningQty] = useState('0');
+
+  const [boxScale, setBoxScale] = useState<SizeScale>('EU');
+  const [saveError, setSaveError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const issues = useMemo(() => inventoryIssues(db), [db]);
 
   const variantsByStyle = useMemo(() => {
     const map = new Map<string, ShoeVariant[]>();
@@ -135,7 +138,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
         s.brand.toLowerCase().includes(q) ||
         s.styleCode.toLowerCase().includes(q) ||
         s.category.toLowerCase().includes(q) ||
-        vars.some((v) => v.sku.toLowerCase().includes(q) || v.barcode.includes(q))
+        vars.some(v => v.sku.toLowerCase().includes(q) || v.barcode.includes(q) ||
+          v.colorway.toLowerCase().includes(q) || (v.sizeLabel ?? 'EU ' + v.euSize).toLowerCase().includes(q))
       );
     });
   }, [db.styles, variantsByStyle, query, lowStockOnly]);
@@ -167,17 +171,19 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
     setEditingStyleId(null);
     setNewProductType('FOOTWEAR');
     setNewName('');
-    setNewBrand('Ceylon Carry');
+    setNewBrand('');
     setNewCode('');
     setNewCategory('Casual');
     setNewGroup('Unisex');
-    setNewCost('6500.00');
-    setNewRetail('12900.00');
-    setNewColors('Black, Tan');
+    setNewCost('');
+    setNewRetail('');
+    setNewColors('');
     setNewWidths(['Standard', 'Wide']);
-    setNewSizes('39, 40, 41, 42, 43, 44');
+    setNewSizes('');
     setNewSizeLabels('One Size');
-    setNewOpeningQty('3');
+    setNewOpeningQty('0');
+    setBoxScale('EU');
+    setSaveError('');
     setShowAddStyle(true);
   };
 
@@ -191,11 +197,9 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
     setNewGroup(style.group);
     setNewCost((style.costPriceCents / 100).toFixed(2));
     setNewRetail((style.retailPriceCents / 100).toFixed(2));
-    setNewColors(style.colorways.join(', '));
-    setNewWidths(style.widths);
-    setNewSizes(style.euSizes.join(', '));
-    setNewSizeLabels((style.sizeLabels ?? ['One Size']).join(', '));
     setNewOpeningQty('0');
+    setBoxScale('EU');
+    setSaveError('');
     setShowAddStyle(true);
   };
 
@@ -222,10 +226,13 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
 
   const addDraftTransferLine = () => {
     const variant = db.variants.find((v) => v.id === trDraftVariantId);
-    const qty = Math.max(1, Number.parseInt(trDraftQty, 10) || 0);
-    if (!variant || qty <= 0) return;
+    const qty = Number(trDraftQty);
+    if (!variant || !Number.isSafeInteger(qty) || qty <= 0) {
+      pushToast('Choose a SKU and enter a positive whole quantity.', 'warn');
+      return;
+    }
     const style = db.styles.find((s) => s.id === variant.styleId);
-    const availableAtSource = variant.branchStock?.[trFromStoreId] ?? variant.stockQty;
+    const availableAtSource = variant.branchStock?.[trFromStoreId] ?? (trFromStoreId === activeStore.id ? variant.stockQty : 0);
     const existingQty = trLines.find((l) => l.variantId === variant.id)?.qty ?? 0;
     if (existingQty + qty > availableAtSource) {
       pushToast(`Only ${availableAtSource} available at source branch for ${variant.sku}.`, 'warn');
@@ -244,7 +251,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
           styleName: style?.name ?? variant.styleId,
           colorway: variant.colorway,
           euSize: variant.euSize,
-          sizeLabel: variant.euSize > 0 ? `EU ${variant.euSize} · ${variant.width}` : variant.sizeLabel || 'One Size',
+          sizeLabel: (variant.sizeLabel || (variant.euSize ? 'EU ' + variant.euSize : 'One Size')) + ' · ' + variant.width,
           width: variant.width,
           sku: variant.sku,
           qty,
@@ -300,134 +307,52 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
       .slice(0, 200);
   }, [db.movements, db.variants, db.styles, ledgerQuery]);
 
-  const handleCreateStyle = (e: React.FormEvent) => {
+  const product: ProductInput = {
+    editId: editingStyleId, productType: newProductType, name: newName, brand: newBrand, code: newCode,
+    category: newCategory, group: newGroup, cost: newCost, retail: newRetail, colors: newColors,
+    widths: newWidths, scale: boxScale, sizes: newProductType === 'FOOTWEAR' ? newSizes : newSizeLabels,
+    opening: newOpeningQty,
+  };
+  let preview = '';
+  if (showAddStyle && !editingStyleId) {
+    try {
+      const { count, opening } = matrix(product);
+      preview = count + ' SKUs × ' + opening + ' = ' + count * opening +
+        (newProductType === 'FOOTWEAR' ? ' pairs' : ' units') + ' · ' + activeStore.code;
+    } catch (error) {
+      if (error instanceof CatalogError) preview = error.message;
+    }
+  }
+
+  const handleCreateStyle = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanName = newName.trim();
-    const cleanCode = (newCode.trim() || cleanName.slice(0, 3)).toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (!cleanName || !cleanCode) return;
-
-    if (editingStyleId) {
-      const existing = db.styles.find((s) => s.id === editingStyleId);
-      if (existing) {
-        const updated: ShoeStyle = {
-          ...existing,
-          productType: newProductType,
-          name: cleanName,
-          brand: newBrand.trim() || existing.brand,
-          styleCode: cleanCode,
-          category: newCategory,
-          group: newGroup,
-          costPriceCents: parseMoneyToCents(newCost),
-          retailPriceCents: parseMoneyToCents(newRetail),
-          updatedAt: new Date().toISOString(),
-        };
-        upsertStyle(updated, variantsByStyle.get(editingStyleId) ?? []);
-      }
-      setEditingStyleId(null);
+    if (saving) return;
+    setSaving(true);
+    setSaveError('');
+    try {
+      const id = await saveCatalogProduct(product);
+      setExpandedStyleId(id);
       setShowAddStyle(false);
-      return;
+      setEditingStyleId(null);
+    } catch (error) {
+      setSaveError(error instanceof CatalogError ? error.message : 'Product was not saved. Check local storage and retry.');
+    } finally {
+      setSaving(false);
     }
-
-    const isFootwear = newProductType === 'FOOTWEAR';
-    const colorways = newColors
-      .split(',')
-      .map((c) => c.trim())
-      .filter(Boolean);
-    const euSizes = isFootwear
-      ? newSizes
-          .split(',')
-          .map((n) => Number.parseInt(n.trim(), 10))
-          .filter((n) => Number.isFinite(n) && n >= 20 && n <= 52)
-      : [];
-    const sizeLabels = !isFootwear
-      ? newSizeLabels
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean)
-      : undefined;
-
-    const styleId = `sty-${Date.now().toString(36)}`;
-    const now = new Date().toISOString();
-    const style: ShoeStyle = {
-      id: styleId,
-      productType: newProductType,
-      brand: newBrand.trim() || 'Independent',
-      name: cleanName,
-      category: newCategory,
-      group: newGroup,
-      description: `${cleanName} added via catalog editor.`,
-      styleCode: cleanCode,
-      costPriceCents: parseMoneyToCents(newCost),
-      retailPriceCents: parseMoneyToCents(newRetail),
-      taxRateBps: null,
-      colorways: colorways.length > 0 ? colorways : ['Core'],
-      widths: newWidths.length > 0 ? newWidths : [isFootwear ? 'Standard' : 'Classic'],
-      euSizes: isFootwear ? (euSizes.length > 0 ? euSizes : [40, 41, 42, 43]) : [],
-      ...(sizeLabels ? { sizeLabels: sizeLabels.length > 0 ? sizeLabels : ['One Size'] } : {}),
-      accentHex: newProductType === 'BAG' ? '#9A3412' : '#0F766E',
-      supplierId: db.suppliers[0]?.id ?? '',
-      active: true,
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    const opening = Math.max(0, Number.parseInt(newOpeningQty, 10) || 0);
-    const initialBranchStock: Record<string, number> = {};
-    for (const branch of db.settings.stores) {
-      initialBranchStock[branch.id] = branch.id === activeStore.id ? opening : 0;
-    }
-
-    const variants: ShoeVariant[] = [];
-    for (const color of style.colorways) {
-      for (const width of style.widths) {
-        if (isFootwear) {
-          for (const eu of style.euSizes) {
-            const sku = buildSku(style.styleCode, color, eu, width);
-            variants.push({
-              id: `var-${sku.toLowerCase()}`,
-              styleId,
-              colorway: color,
-              euSize: eu,
-              width,
-              sku,
-              barcode: buildEan13(sku),
-              reorderPoint: 2,
-              stockQty: opening,
-              branchStock: { ...initialBranchStock },
-              updatedAt: now,
-            });
-          }
-        } else {
-          for (const lbl of style.sizeLabels ?? ['One Size']) {
-            const sku = buildSku(style.styleCode, color, 0, width, lbl);
-            variants.push({
-              id: `var-${sku.toLowerCase()}`,
-              styleId,
-              colorway: color,
-              euSize: 0,
-              sizeLabel: lbl,
-              width,
-              sku,
-              barcode: buildEan13(sku),
-              reorderPoint: 2,
-              stockQty: opening,
-              branchStock: { ...initialBranchStock },
-              updatedAt: now,
-            });
-          }
-        }
-      }
-    }
-
-    upsertStyle(style, variants);
-    setExpandedStyleId(styleId);
-    setShowAddStyle(false);
-    setNewName('');
-    setNewCode('');
   };
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6">
+      {issues.length > 0 && (
+        <details className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+          <summary className="font-semibold cursor-pointer">Stock review needed · {issues.length} flags</summary>
+          <p className="my-2">Records are unchanged. Back up this shop and compare affected items with
+            physical counts and original documents before trading them. Do not guess missing quantities.</p>
+          <ul className="list-disc pl-5 max-h-48 overflow-auto break-words">
+            {issues.map(issue => <li key={issue}>{issue}</li>)}
+          </ul>
+        </details>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
@@ -731,7 +656,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter by product, category, brand, SKU, or barcode…"
+            placeholder="Filter by product, colour, size, SKU or barcode…"
             aria-label="Filter inventory"
             className="w-full min-h-[42px] pl-9 pr-3 text-sm rounded-lg border border-[#E2E6EC] bg-white"
           />
@@ -758,11 +683,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
           const units = vars.reduce((s, v) => s + v.stockQty, 0);
           const low = vars.filter((v) => v.stockQty <= v.reorderPoint).length;
           const isOpen = expandedStyleId === style.id;
-          const sizeCols = isFootwear
-            ? []
-            : style.sizeLabels && style.sizeLabels.length > 0
-              ? style.sizeLabels
-              : Array.from(new Set(vars.map((v) => v.sizeLabel || 'One Size')));
+          const sizeCols = sizeColumns(style, scale, vars);
 
           return (
             <div key={style.id} className="bg-white border border-[#E2E6EC] rounded-xl overflow-hidden">
@@ -864,21 +785,6 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                     >
                       <Archive className="w-3.5 h-3.5" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        runManagerAction(
-                          'Manager Approval Required',
-                          `Only managers can delete ${style.name} from the catalog.`,
-                          () => deleteStyle(style.id),
-                        )
-                      }
-                      title="Delete product"
-                      aria-label={`Delete ${style.name}`}
-                      className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-[#E2E6EC] text-[#6B7280] hover:text-[#DC2626] hover:border-[#FECACA] hover:bg-[#FEF2F2]"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
                   </div>
                 </div>
               </div>
@@ -913,20 +819,11 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                             <th className="px-3 py-2 text-left font-medium w-32">
                               {isFootwear ? 'Width' : 'Material / Finish'}
                             </th>
-                            {isFootwear
-                              ? style.euSizes.map((eu) => (
-                                  <th
-                                    key={eu}
-                                    className="px-2 py-2 text-center font-numeric font-semibold"
-                                  >
-                                    {scale} {convertEuSize(eu, scale, style.group)}
-                                  </th>
-                                ))
-                              : sizeCols.map((lbl) => (
-                                  <th key={lbl} className="px-2 py-2 text-center font-semibold">
-                                    {lbl}
-                                  </th>
-                                ))}
+                            {sizeCols.map(col => (
+                              <th key={col.label} className="px-2 py-2 text-center font-semibold whitespace-nowrap">
+                                {col.label}{col.guide && <div className="text-xs font-normal">{col.guide}</div>}
+                              </th>
+                            ))}
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#F1F3F5]">
@@ -938,52 +835,11 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                                   ? `(${(WIDTH_SHORT_CODES as Record<string, string>)[w]})`
                                   : ''}
                               </td>
-                              {isFootwear
-                                ? style.euSizes.map((eu) => {
-                                    const v = vars.find(
-                                      (x) =>
-                                        x.colorway === color && x.width === w && x.euSize === eu,
-                                    );
+                              {sizeCols.map(col => {
+                                    const v = vars.find(x => x.colorway === color && x.width === w && col.matches(x));
                                     if (!v)
                                       return (
-                                        <td key={eu} className="text-center text-[#9CA3AF]">
-                                          —
-                                        </td>
-                                      );
-                                    const isLow = v.stockQty <= v.reorderPoint;
-                                    const isOut = v.stockQty === 0;
-                                    return (
-                                      <td key={v.id} className="p-1 text-center">
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setAdjusting(v);
-                                            setAdjDelta('1');
-                                          }}
-                                          title={`Adjust ${v.sku}`}
-                                          className={`w-full min-h-[38px] rounded font-numeric font-semibold transition-colors ${
-                                            isOut
-                                              ? 'bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2]'
-                                              : isLow
-                                                ? 'bg-[#FFFBEB] text-[#B45309] hover:bg-[#FEF3C7]'
-                                                : 'bg-[#F0FDF4] text-[#15803D] hover:bg-[#DCFCE7]'
-                                          }`}
-                                        >
-                                          {v.stockQty}
-                                        </button>
-                                      </td>
-                                    );
-                                  })
-                                : sizeCols.map((lbl) => {
-                                    const v = vars.find(
-                                      (x) =>
-                                        x.colorway === color &&
-                                        x.width === w &&
-                                        (x.sizeLabel || 'One Size') === lbl,
-                                    );
-                                    if (!v)
-                                      return (
-                                        <td key={lbl} className="text-center text-[#9CA3AF]">
+                                        <td key={col.label} className="text-center text-[#9CA3AF]">
                                           —
                                         </td>
                                       );
@@ -1037,15 +893,19 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              const delta = Number.parseInt(adjDelta, 10) || 0;
+              const delta = Number(adjDelta);
+              if (!Number.isSafeInteger(delta) || delta === 0 || adjusting.stockQty + delta < 0 ||
+                  !Number.isSafeInteger(adjusting.stockQty + delta)) {
+                pushToast('Use a whole-number change that leaves a valid count.', 'warn');
+                return;
+              }
               const target = adjusting;
               const note = adjNote;
               runManagerAction(
                 'Manager Approval Required',
                 `Enter manager PIN to adjust stock for ${target.sku}.`,
-                () => {
-                  adjustVariantStock(target.id, delta, 'MANUAL_ADJUST', note);
-                  setAdjusting(null);
+                async () => {
+                  if (await adjustVariantStock(target, delta, 'MANUAL_ADJUST', note)) setAdjusting(null);
                 },
               );
             }}
@@ -1072,7 +932,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                 Quantity Change (use negative to subtract)
               </label>
               <input
-                id="adj-delta"
+                id="adj-delta" required min={-adjusting.stockQty}
                 type="number"
                 value={adjDelta}
                 onChange={(e) => setAdjDelta(e.target.value)}
@@ -1116,11 +976,11 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Add new product"
+          aria-label={editingStyleId ? 'Edit product' : 'Add new product'}
         >
           <form
-            onSubmit={handleCreateStyle}
-            className="w-full max-w-lg bg-white border border-[#E2E6EC] rounded-xl shadow-xl overflow-hidden max-h-[92vh] flex flex-col"
+            onSubmit={handleCreateStyle} onChange={() => setSaveError('')}
+            className="w-full max-w-2xl bg-white border border-[#E2E6EC] rounded-xl shadow-xl overflow-hidden max-h-[92vh] flex flex-col"
           >
             <div className="flex items-center justify-between px-6 py-4 border-b border-[#E2E6EC]">
               <h2 className="text-base font-semibold text-[#111827]">
@@ -1132,21 +992,24 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                   setShowAddStyle(false);
                   setEditingStyleId(null);
                 }}
-                aria-label="Close product modal"
+                disabled={saving} aria-label="Close product modal"
                 className="p-1.5 text-[#6B7280] hover:bg-[#EEF1F5] rounded-lg"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-6 overflow-y-auto grid grid-cols-2 gap-4 text-xs">
-              <div className="col-span-2">
+            <div className="px-5 py-4 overflow-y-auto grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              {editingStyleId ? (
+                <p className="col-span-full text-slate-600">Product type, prefix and variants are locked to protect stock history.
+                  Use the stock grid to change quantities.</p>
+              ) : <div className="col-span-full">
                 <label className="block font-medium text-[#4B5563] mb-1.5">Product Type</label>
                 <div className="grid grid-cols-3 gap-2">
                   {(['FOOTWEAR', 'BAG', 'ACCESSORY'] as ProductType[]).map((t) => (
                     <button
                       key={t}
                       type="button"
-                      onClick={() => handleProductTypeChange(t)}
+                      aria-pressed={newProductType === t} onClick={() => handleProductTypeChange(t)}
                       className={`min-h-[38px] px-2.5 rounded-lg border font-medium ${
                         newProductType === t
                           ? 'bg-[#0F766E] text-white border-[#0F766E]'
@@ -1157,10 +1020,10 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                     </button>
                   ))}
                 </div>
-              </div>
+              </div>}
               <div className="col-span-2">
-                <label className="block font-medium text-[#4B5563] mb-1">Product Name</label>
-                <input
+                <label htmlFor="product-name" className="block font-medium text-[#4B5563] mb-1">Product Name</label>
+                <input id="product-name"
                   required
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
@@ -1171,32 +1034,33 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                         ? 'e.g. Ridge Trail Mid Boot'
                         : 'e.g. Full-Grain Leather Belt'
                   }
-                  className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
+                  className="w-full min-w-0 min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#4B5563] mb-1">Brand</label>
-                <input
+                <label htmlFor="product-brand" className="block font-medium text-[#4B5563] mb-1">Brand</label>
+                <input id="product-brand"
                   value={newBrand}
                   onChange={(e) => setNewBrand(e.target.value)}
-                  className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
+                  className="w-full min-w-0 min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#4B5563] mb-1">SKU Prefix Code</label>
-                <input
+                <label htmlFor="product-prefix" className="block font-medium text-[#4B5563] mb-1">SKU Prefix Code</label>
+                <input id="product-prefix"
                   value={newCode}
                   onChange={(e) => setNewCode(e.target.value)}
-                  placeholder="KCB"
-                  className="w-full min-h-[40px] px-3 font-numeric uppercase rounded-lg border border-[#E2E6EC]"
+                  readOnly={!!editingStyleId}
+                  placeholder={newName.trim() ? 'Auto · ' + suggestCode(db.styles, newName) : 'Auto'}
+                  className="w-full min-w-0 min-h-[40px] px-3 font-numeric uppercase rounded-lg border border-[#E2E6EC]"
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#4B5563] mb-1">Category</label>
-                <select
+                <label htmlFor="product-category" className="block font-medium text-[#4B5563] mb-1">Category</label>
+                <select id="product-category"
                   value={newCategory}
                   onChange={(e) => setNewCategory(e.target.value as ShoeCategory)}
-                  className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white"
+                  className="w-full min-w-0 min-h-[40px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white"
                 >
                   {ALL_RETAIL_CATEGORIES.map((c) => (
                     <option key={c} value={c}>
@@ -1206,11 +1070,11 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                 </select>
               </div>
               <div>
-                <label className="block font-medium text-[#4B5563] mb-1">Group</label>
-                <select
+                <label htmlFor="product-group" className="block font-medium text-[#4B5563] mb-1">Group</label>
+                <select id="product-group"
                   value={newGroup}
                   onChange={(e) => setNewGroup(e.target.value as ShoeGroup)}
-                  className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white"
+                  className="w-full min-w-0 min-h-[40px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white"
                 >
                   {(['Unisex', 'Men', 'Women', 'Kids'] as ShoeGroup[]).map((g) => (
                     <option key={g} value={g}>
@@ -1220,103 +1084,124 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                 </select>
               </div>
               <div>
-                <label className="block font-medium text-[#4B5563] mb-1">
+                <label htmlFor="product-cost" className="block font-medium text-[#4B5563] mb-1">
                   Cost Price ({db.settings.currencyCode})
                 </label>
-                <input
-                  value={newCost}
+                <input id="product-cost"
+                  required inputMode="decimal" placeholder="0.00" value={newCost}
                   onChange={(e) => setNewCost(e.target.value)}
-                  className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
+                  className="w-full min-w-0 min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#4B5563] mb-1">
+                <label htmlFor="product-retail" className="block font-medium text-[#4B5563] mb-1">
                   Retail Price ({db.settings.currencyCode})
                 </label>
-                <input
-                  value={newRetail}
+                <input id="product-retail"
+                  required inputMode="decimal" placeholder="0.00" value={newRetail}
                   onChange={(e) => setNewRetail(e.target.value)}
-                  className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
+                  className="w-full min-w-0 min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
                 />
               </div>
-              <div className="col-span-2">
-                <label className="block font-medium text-[#4B5563] mb-1">
-                  Colors (comma separated)
-                </label>
-                <input
-                  value={newColors}
-                  onChange={(e) => setNewColors(e.target.value)}
-                  className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
-                />
-              </div>
-              <div className="col-span-2">
-                <span className="block font-medium text-[#4B5563] mb-1.5">
-                  {newProductType === 'FOOTWEAR' ? 'Active Widths' : 'Material / Finish Options'}
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {(newProductType === 'FOOTWEAR' ? ALL_WIDTHS : MATERIAL_OPTIONS).map((w) => {
-                    const active = newWidths.includes(w);
-                    return (
-                      <button
-                        key={w}
-                        type="button"
-                        onClick={() =>
-                          setNewWidths((prev) =>
-                            prev.includes(w) ? prev.filter((x) => x !== w) : [...prev, w],
-                          )
-                        }
-                        className={`min-h-[34px] px-3 rounded-md border font-medium ${
-                          active
-                            ? 'bg-[#111827] text-white border-[#111827]'
-                            : 'bg-white text-[#4B5563] border-[#E2E6EC]'
-                        }`}
-                      >
-                        {w}
-                      </button>
-                    );
-                  })}
+              {!editingStyleId && <>
+                <div className="col-span-2">
+                  <label htmlFor="product-colours" className="block font-medium text-[#4B5563] mb-1">
+                    Colours (comma separated)
+                  </label>
+                  <input id="product-colours"
+                    placeholder="Black, Black Ink" value={newColors}
+                    onChange={(e) => setNewColors(e.target.value)}
+                    className="w-full min-w-0 min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
+                  />
                 </div>
-              </div>
-              <div>
-                <label className="block font-medium text-[#4B5563] mb-1">
-                  {newProductType === 'FOOTWEAR'
-                    ? 'EU Sizes (comma separated)'
-                    : 'Size Labels (e.g. One Size, S, M, L)'}
-                </label>
-                <input
-                  value={newProductType === 'FOOTWEAR' ? newSizes : newSizeLabels}
-                  onChange={(e) =>
-                    newProductType === 'FOOTWEAR'
-                      ? setNewSizes(e.target.value)
-                      : setNewSizeLabels(e.target.value)
-                  }
-                  className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-[#4B5563] mb-1">Opening Qty / SKU</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={newOpeningQty}
-                  onChange={(e) => setNewOpeningQty(e.target.value)}
-                  className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
-                />
-              </div>
+                <div className="col-span-2">
+                  <span className="block font-medium text-[#4B5563] mb-1.5">
+                    {newProductType === 'FOOTWEAR' ? 'Active Widths' : 'Material / Finish Options'}
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {(newProductType === 'FOOTWEAR' ? ALL_WIDTHS : MATERIAL_OPTIONS).map((w) => {
+                      const active = newWidths.includes(w);
+                      return (
+                        <button
+                          key={w} aria-pressed={active}
+                          type="button"
+                          onClick={() =>
+                            setNewWidths((prev) =>
+                              prev.includes(w) ? prev.filter((x) => x !== w) : [...prev, w],
+                            )
+                          }
+                          className={`min-h-[34px] px-3 rounded-md border font-medium ${
+                            active
+                              ? 'bg-[#111827] text-white border-[#111827]'
+                              : 'bg-white text-[#4B5563] border-[#E2E6EC]'
+                          }`}
+                        >
+                          {w}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                {newProductType === 'FOOTWEAR' && (
+                  <div className="col-span-full flex gap-2 items-center flex-wrap">
+                    <span className="mr-1 font-medium">Size on box</span>
+                    {(['EU', 'UK', 'US_M', 'US_W'] as SizeScale[]).map(unit => (
+                      <button key={unit} type="button" aria-pressed={boxScale === unit}
+                        onClick={() => { if (boxScale !== unit) { setBoxScale(unit); setNewSizes(''); setSaveError(''); } }}
+                        className={'rounded-md px-3 py-2 border ' + (boxScale === unit ? 'bg-teal-700 text-white' : 'bg-white')}>
+                        {SCALE_LABELS[unit]}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="sm:col-span-3">
+                  <label htmlFor="product-sizes" className="block font-medium text-[#4B5563] mb-1">
+                    {newProductType === 'FOOTWEAR'
+                      ? SCALE_LABELS[boxScale] + ' sizes (comma separated)'
+                      : 'Size Labels (e.g. One Size, S, M, L)'}
+                  </label>
+                  <input id="product-sizes"
+                    placeholder={newProductType !== 'FOOTWEAR' ? 'S, M, L' : boxScale === 'EU' ? '42, 42.5, 42 2/3' : '6, 6.5, 7/8'}
+                    value={newProductType === 'FOOTWEAR' ? newSizes : newSizeLabels}
+                    onChange={(e) =>
+                      newProductType === 'FOOTWEAR'
+                        ? setNewSizes(e.target.value)
+                        : setNewSizeLabels(e.target.value)
+                    }
+                    className="w-full min-w-0 min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="product-opening" className="block font-medium text-[#4B5563] mb-1">Opening Qty / SKU</label>
+                  <input id="product-opening"
+                    type="number"
+                    min={0}
+                    value={newOpeningQty}
+                    onChange={(e) => setNewOpeningQty(e.target.value)}
+                    className="w-full min-w-0 min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
+                  />
+                </div>
+              </>}
             </div>
+            {(saveError || preview) && (
+              <div role={saveError ? 'alert' : 'status'}
+                className={'px-5 py-2 text-xs font-semibold break-words ' + (saveError ? 'text-red-800 bg-red-50' : 'text-teal-900 bg-teal-50')}>
+                {saveError || preview}
+              </div>
+            )}
             <div className="flex justify-end gap-2 px-6 py-4 border-t border-[#E2E6EC] bg-[#F6F7F9]">
-              <button
+              <button disabled={saving}
                 type="button"
                 onClick={() => setShowAddStyle(false)}
                 className="min-h-[40px] px-4 rounded-lg border border-[#E2E6EC] bg-white text-xs font-medium"
               >
                 Cancel
               </button>
-              <button
+              <button disabled={saving}
                 type="submit"
                 className="min-h-[40px] px-5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold"
               >
-                {editingStyleId ? 'Save Changes' : 'Create Product & Barcodes'}
+                {saving ? 'Saving…' : editingStyleId ? 'Save Changes' : 'Create Product & Barcodes'}
               </button>
             </div>
           </form>
