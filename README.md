@@ -2,6 +2,64 @@
 
 SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for footwear and lifestyle retail counters (with Sri Lanka LKR, VAT/SSCL Tax Invoice, LankaQR, Koko/Mintpay, and WhatsApp receipt support).
 
+## Phase 7F · Customers, loyalty and promotions
+
+**0.7.5-test.1 · TEST only.** These tools use the shop data on this register.
+Existing invoices, point balances, payments and stock stay in place. Keep a
+verified backup before updating. Use this version on every counter that
+handles the new fields. Older versions cannot enforce these offer and consent
+rules. Recheck consent after restoring an older backup.
+
+### Serve a returning customer
+
+- Open **Customers → Edit**. Keep the exact box label (for example UK 6½,
+  US W 8 or 7/8) alongside any known EU size, width and style preferences.
+  Purchase history shows bought and returned items, replacements and points.
+- Every saved customer starts as a Member. TEST thresholds are Rs. 25,000 for
+  Silver and Rs. 75,000 for Gold in lifetime spend. Returns and voids can
+  lower the tier. Using points does not directly demote a customer. Existing
+  shop rules for earning and redeeming points still apply.
+- A manager can set a credit limit and 0–365 credit days. Zero days means due
+  on the invoice day. Blank terms leave new invoices undated. Previously
+  issued invoices keep their original terms. **Overdue accounts** appears
+  after the due day in the shop timezone. Reminders are on screen only.
+  The list estimates unpaid amounts by subtracting invoice return offsets
+  and applying customer payments oldest first. It flags unreconciled accounts
+  for review and never changes the ledger.
+
+### Run an offer
+
+A manager opens **Customers → Promotions**, chooses the dates, percentage
+and minimum tier, then publishes the offer across this register's branches.
+Dates include both endpoints in the shop timezone (default Asia/Colombo).
+In **Register**, select an eligible offer before taking payment. It replaces
+any basket discount. Select points afterwards if needed. The cashier approval
+limit still applies. Stopping an offer blocks new payments, including held
+baskets. A payment already in progress uses its saved start time. The sale
+retains the offer and its original discount for receipt and exchange review.
+
+WhatsApp offers start off. Record explicit consent for the phone number in
+**Edit**. Changing the number clears the checkbox. Duplicate numbers block
+marketing. Only a manager can preview a current eligible offer and open
+the draft in WhatsApp for review. Sending requires a separate action there.
+Clear consent immediately for STOP replies. SoleDesk does not read replies
+or broadcast messages. Receipt sharing is separate.
+
+### Handle problems with a pair
+
+Open **Customers → Purchase History → Exchange or warranty**, or find any
+receipt in **Exchanges**. Record a fault under **Warranty claims** after
+checking the shop's policy. There can be one open case per original receipt
+line. Filter receipts by open warranties. Managers can record a repair,
+decline or close the case with a note. Use the normal exchange workflow for
+all replacements, refunds and stock adjustments, then record the exchange
+number when closing the case. A case update alone has no financial effect.
+
+Run `npm test` for the automated suite. After `npm run build`, use
+`python tests/trading_day.py --customers` for the offline Chromium drill
+using the same prerequisites as the trading-day test. It intercepts the
+WhatsApp draft locally and checks the link without contacting a customer.
+
 ## Phase 7E · Stock and purchasing
 
 **0.7.4-test.1 · TEST only.** Manager tools use the local shop database.

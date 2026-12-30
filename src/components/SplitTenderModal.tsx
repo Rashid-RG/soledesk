@@ -397,6 +397,8 @@ export const SplitTenderModal: React.FC<SplitTenderModalProps> = ({
                         Owed: {formatMoney(customer.creditBalanceCents ?? 0, sym)}
                       </span>
                     </div>
+                    {customer.creditDays != null && <div>{customer.creditDays === 0 ? 'Due today' :
+                      'Due in ' + customer.creditDays + ' days'}</div>}
                     {customer.creditLimitCents != null ? (
                       <div className="text-[11px] text-[#6B7280] font-numeric">
                         Credit limit: {formatMoney(customer.creditLimitCents, sym)}

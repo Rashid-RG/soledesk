@@ -179,7 +179,27 @@ export interface StockMovement {
   createdAt: string;
 }
 
+export type MemberTier = 'Member' | 'Silver' | 'Gold';
+
+export interface Promotion {
+  id: string;
+  title: string;
+  bps: number;
+  from: string;
+  through: string;
+  audience: 'Everyone' | MemberTier;
+}
+
+export interface WarrantyEvent {
+  saleId: string;
+  variantId: string;
+  status: 'Open' | 'Repaired' | 'Declined' | 'Closed';
+  note: string;
+  claimId: string;
+}
+
 export interface DiscountSpec {
+  promotionId?: string;
   type: 'FIXED' | 'PERCENT';
   value: number; // cents if FIXED, basis points (100 = 1%) if PERCENT
 }
@@ -249,6 +269,9 @@ export interface SaleLineSnapshot {
 }
 
 export interface Sale {
+  promotion?: Promotion;
+  creditDueDay?: string;
+  memberTier?: MemberTier;
   receipt?: ReceiptSnapshot;
   id: string;
   storeId?: string;
@@ -375,6 +398,10 @@ export interface StoreCreditNote {
 }
 
 export interface Customer {
+  boxSize?: string;
+  preferences?: string;
+  creditDays?: number;
+  marketing?: { phone: string; allowed: boolean; at: string; operatorId: string };
   id: string;
   name: string;
   phone: string;
@@ -485,6 +512,9 @@ export interface CountLine {
 }
 
 export interface AuditLogEntry {
+  promotion?: Promotion;
+  stoppedPromotionId?: string;
+  warranty?: WarrantyEvent;
   stockCount?: { storeId: string; note: string; lines: CountLine[] };
   delivery?: { storeId: string; supplierId: string; reference: string; items: { variantId: string; sku: string; qty: number }[] };
   business?: BusinessPosting;

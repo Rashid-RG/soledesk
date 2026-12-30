@@ -1,3 +1,5 @@
+import { WarrantyPanel } from '../components/CustomerCare';
+import { openClaims } from '../domain/customers';
 import { receiptTime, receiptStatus } from '../domain/receipt';
 import { creditOffset, paidBy, replacementPrice, settlementAmount } from '../domain/finance';
 import { hasMerchant } from '../domain/lankaQr';
@@ -30,7 +32,7 @@ const RETURN_REASONS: ReturnReason[] = [
   'Comfort Issue',
 ];
 
-export const ExchangesPage: React.FC = () => {
+export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) => {
   const { db, processExchange, voidSale, verifyManagerPin, activeOperator, pushToast } = usePOS();
   const sym = db.settings.currencySymbol;
   const scale = db.settings.primarySizeScale;
@@ -38,7 +40,7 @@ export const ExchangesPage: React.FC = () => {
   const [tab, setTab] = useState<'swap' | 'credits' | 'history'>('swap');
   const [receiptQuery, setReceiptQuery] = useState('');
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
-  const [selectedSaleId, setSelectedSaleId] = useState<string | null>(db.sales[0]?.id ?? null);
+  const [selectedSaleId, setSelectedSaleId] = useState<string | null>(initialSale ?? db.sales[0]?.id ?? null);
   const selectedSale = useMemo(
     () => (selectedSaleId ? db.sales.find((s) => s.id === selectedSaleId) ?? null : null),
     [db.sales, selectedSaleId],
@@ -57,9 +59,12 @@ export const ExchangesPage: React.FC = () => {
   const [voidPin, setVoidPin] = useState('');
   const [showVoidBox, setShowVoidBox] = useState(false);
 
+  const [claimsOnly, setClaimsOnly] = useState(false);
+  const pendingClaims = useMemo(() => new Set(openClaims(db).map(w => w.saleId)), [db]);
   const matchingSales = useMemo(() => {
     const q = receiptQuery.trim().toLowerCase();
     return db.sales.filter((s) => {
+      if (claimsOnly && !pendingClaims.has(s.id)) return false;
       if (branchFilter !== 'ALL' && s.storeId !== branchFilter) return false;
       if (!q) return true;
       return (
@@ -68,7 +73,7 @@ export const ExchangesPage: React.FC = () => {
         (s.customerPhone ?? '').toLowerCase().includes(q)
       );
     });
-  }, [db.sales, receiptQuery, branchFilter]);
+  }, [db.sales, receiptQuery, branchFilter, claimsOnly, pendingClaims]);
 
   const returnedLines: ExchangeReturnLine[] = useMemo(() => {
     if (!selectedSale) return [];
@@ -199,6 +204,11 @@ export const ExchangesPage: React.FC = () => {
                   </option>
                 ))}
               </select>
+              {(pendingClaims.size > 0 || claimsOnly) && <button aria-pressed={claimsOnly}
+                className="rounded-lg bg-teal-50 text-teal-900 text-xs p-2 font-semibold"
+                onClick={() => setClaimsOnly(!claimsOnly)}>
+                {claimsOnly ? 'Show all receipts' : 'Open warranties · ' + pendingClaims.size}
+              </button>}
             </div>
             <div className="max-h-[520px] overflow-y-auto divide-y divide-[#F1F3F5]">
               {matchingSales.map((s) => {
@@ -315,6 +325,7 @@ export const ExchangesPage: React.FC = () => {
               )}
 
               <div className="p-6 space-y-6">
+                <WarrantyPanel key={selectedSale.id} sale={selectedSale}/>
                 {/* Step 1: Select Return Pairs */}
                 <div className="space-y-3">
                   <h3 className="text-sm font-semibold text-[#111827]">

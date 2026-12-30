@@ -359,7 +359,10 @@ export async function commitSnapshot(
   // A verified whole-register restore may replace the journal. Ordinary
   // commits may append corrections but cannot edit or drop prior entries.
   if (before && dirty.includes('auditLogs') && !recovery?.rollback) {
-    const posted = new Map(before.auditLogs.filter(a=>a.business || a.stockCount || a.delivery || a.action === 'BULK_EDIT').map(a=>[a.id,a]));
+    const posted = new Map(before.auditLogs.filter(a =>
+      a.promotion || a.stoppedPromotionId || a.warranty || a.action === 'CUSTOMER_PROFILE' ||
+      a.business || a.stockCount || a.delivery || a.action === 'BULK_EDIT'
+    ).map(a => [a.id,a]));
     if (posted.size) {
       for (const row of snapshot.auditLogs) {
         const old = posted.get(row.id);

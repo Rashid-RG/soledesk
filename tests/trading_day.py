@@ -195,6 +195,13 @@ def run(pw, directory, url):
         p.get_by_label('Opening float').fill('5000')
         btn('Open Shift')
         visible('Expected Drawer Cash')
+        if '--customers' in sys.argv:
+            p.clock.install()
+            from customer_day import check
+            ctx.set_offline(True)
+            check(p, btn, visible, db, scan, code, charge, tender, complete, login)
+            assert not errors, errors
+            return
         p.get_by_placeholder('Amount',exact=True).fill('200')
         p.get_by_placeholder(re.compile('Reason')).fill('Safe drop')
         btn('Log')

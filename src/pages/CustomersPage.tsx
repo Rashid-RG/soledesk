@@ -1,3 +1,7 @@
+import { useShopDay } from '../hooks/useShopDay';
+import { Marketing, Promotions } from '../components/CustomerCare';
+import { canMarket, creditSchedule, tier } from '../domain/customers';
+import { box } from '../domain/stockPlan';
 import { receiptTime, receiptStatus } from '../domain/receipt';
 import { financialReport } from '../domain/finance';
 import { hasMerchant } from '../domain/lankaQr';
@@ -17,8 +21,8 @@ import { buildCustomersCsv, downloadCsv } from '../domain/csv';
 
 type SettlementMethod = Exclude<TenderMethod, 'CREDIT' | 'STORE_CREDIT'>;
 
-export const CustomersPage: React.FC = () => {
-  const { db, activeOperator, upsertCustomer, deleteCustomer, recordCreditPayment, pushToast } = usePOS();
+export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({openReceipt}) => {
+  const { db, activeOperator, saveCustomerAction, deleteCustomer, recordCreditPayment, pushToast } = usePOS();
   const isManager = activeOperator.role === 'manager';
   const sym = db.settings.currencySymbol;
 
@@ -32,7 +36,17 @@ export const CustomersPage: React.FC = () => {
   const [email, setEmail] = useState('');
   const [address, setAddress] = useState('');
   const [tinNumber, setTinNumber] = useState('');
-  const [euSize, setEuSize] = useState('42');
+  const [euSize, setEuSize] = useState('');
+  const [boxSize, setBoxSize] = useState('');
+  const [preferences, setPreferences] = useState('');
+  const [consent, setConsent] = useState(false);
+  const [days, setDays] = useState('');
+  const [original, setOriginal] = useState<Customer>();
+  const [saving, setSaving] = useState(false);
+  const [overdueOnly, setOverdueOnly] = useState(false);
+  const today = useShopDay(db.settings.timezone);
+  const schedule = useMemo(() => creditSchedule(db, today), [db, today]);
+  const overdueCount = [...schedule.values()].filter(row => row.overdue > 0).length;
   const [width, setWidth] = useState<ShoeWidth>('Standard');
   const [creditLimitInput, setCreditLimitInput] = useState('');
   const [notes, setNotes] = useState('');
@@ -47,6 +61,7 @@ export const CustomersPage: React.FC = () => {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return db.customers.filter((c) => {
+      if (overdueOnly && !schedule.get(c.id)?.overdue) return false;
       if (!q) return true;
       return (
         c.name.toLowerCase().includes(q) ||
@@ -54,14 +69,25 @@ export const CustomersPage: React.FC = () => {
         c.email.toLowerCase().includes(q)
       );
     });
-  }, [db.customers, query]);
+  }, [db.customers, query, overdueOnly, schedule]);
 
-  const selected = db.customers.find((c) => c.id === selectedId) ?? filtered[0] ?? null;
+  const selected = filtered.find((c) => c.id === selectedId) ?? filtered[0] ?? null;
 
+  const credit = selected && schedule.get(selected.id);
   const customerSales = useMemo(
-    () => (selected ? db.sales.filter((s) => s.customerId === selected.id) : []),
+    () => (selected ? db.sales.filter((s) => s.customerId === selected.id)
+      .sort((a,b) => b.createdAt.localeCompare(a.createdAt)) : []),
     [db.sales, selected],
   );
+
+  const exchangesBySale = useMemo(() => {
+    const map = new Map<string, typeof db.exchanges>();
+    for (const x of db.exchanges) {
+      if (!map.has(x.originalSaleId)) map.set(x.originalSaleId, []);
+      map.get(x.originalSaleId)!.push(x);
+    }
+    return map;
+  }, [db.exchanges]);
 
   const customerCredits = useMemo(
     () => (selected ? db.storeCredits.filter((cr) => cr.customerId === selected.id) : []),
@@ -83,7 +109,12 @@ export const CustomersPage: React.FC = () => {
     setEmail('');
     setAddress('');
     setTinNumber('');
-    setEuSize('42');
+    setEuSize('');
+    setOriginal(undefined);
+    setBoxSize('');
+    setPreferences('');
+    setConsent(false);
+    setDays('');
     setWidth('Standard');
     setCreditLimitInput('');
     setNotes('');
@@ -92,6 +123,11 @@ export const CustomersPage: React.FC = () => {
 
   const openEditCustomer = (c: Customer) => {
     setEditingId(c.id);
+    setOriginal(c);
+    setBoxSize(c.boxSize ?? '');
+    setPreferences(c.preferences ?? '');
+    setConsent(canMarket(db,c));
+    setDays(String(c.creditDays ?? ''));
     setName(c.name);
     setPhone(c.phone);
     setEmail(c.email);
@@ -135,23 +171,30 @@ export const CustomersPage: React.FC = () => {
     }
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !phone.trim()) return;
+    if (saving) return;
+    if (!name.trim() || !phone.trim()) {
+      pushToast('Enter a name and phone number.', 'warn');
+      return;
+    }
     const now = new Date().toISOString();
-    const existing = editingId ? db.customers.find((c) => c.id === editingId) : undefined;
+    const existing = original;
     const limitCents = creditLimitInput.trim() ? parsePaymentCents(creditLimitInput) : undefined;
     if (limitCents !== undefined && !Number.isSafeInteger(limitCents)) {
       pushToast('Enter a valid credit limit with up to two decimal places.', 'warn');
       return;
     }
     const cust: Customer = {
-      id: existing?.id ?? `cust-${Date.now().toString(36)}`,
+      id: existing?.id ?? 'cust-' + crypto.randomUUID(),
       name: name.trim(),
       phone: phone.trim(),
       email: email.trim(),
       ...(address.trim() ? { address: address.trim() } : {}),
       ...(tinNumber.trim() ? { tinNumber: tinNumber.trim() } : {}),
+      boxSize: boxSize.trim() || undefined,
+      preferences: preferences.trim() || undefined,
+      creditDays: days.trim() ? Number(days) : undefined,
       preferredEuSize: Number(euSize) || null,
       preferredWidth: width,
       loyaltyPoints: existing?.loyaltyPoints ?? 0,
@@ -163,7 +206,12 @@ export const CustomersPage: React.FC = () => {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
-    upsertCustomer(cust);
+    setSaving(true);
+    const saved = await saveCustomerAction({kind:'PROFILE', customer:cust, original, consent});
+    setSaving(false);
+    if (!saved) return;
+    setQuery('');
+    setOverdueOnly(false);
     setSelectedId(cust.id);
     setShowModal(false);
     setEditingId(null);
@@ -178,14 +226,14 @@ export const CustomersPage: React.FC = () => {
   };
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-6">
+    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-4 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
             Customers & Loyalty
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
-            Fast phone lookup, preferred size/width profiles, B2B TIN for Tax Invoices, and WhatsApp receipts.
+            Find a customer, review purchases and manage account balances.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -210,7 +258,8 @@ export const CustomersPage: React.FC = () => {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-6 items-start">
+      {isManager && <Promotions day={today}/>}
+      <div className="grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-4 items-start">
         {/* Directory List */}
         <div className="bg-white border border-[#E2E6EC] rounded-xl overflow-hidden">
           <div className="p-4 border-b border-[#E2E6EC]">
@@ -226,7 +275,11 @@ export const CustomersPage: React.FC = () => {
               />
             </div>
           </div>
-          <div className="max-h-[540px] overflow-y-auto divide-y divide-[#F1F3F5]">
+          {(overdueCount > 0 || overdueOnly) && <button type="button" aria-pressed={overdueOnly}
+            onClick={() => setOverdueOnly(!overdueOnly)} className="p-3 w-full text-xs font-bold text-amber-900 bg-amber-50">
+            {overdueOnly ? 'Show all customers' : 'Overdue accounts · ' + overdueCount}
+          </button>}
+          <div className="max-h-60 lg:max-h-[540px] overflow-y-auto divide-y divide-[#F1F3F5]">
             {filtered.map((c) => {
               const active = selected?.id === c.id;
               return (
@@ -246,11 +299,11 @@ export const CustomersPage: React.FC = () => {
                   </div>
                   <div className="flex items-center justify-between gap-2 text-xs text-[#6B7280] font-numeric mt-0.5">
                     <span className="truncate">
-                      {c.phone} · EU {c.preferredEuSize ?? '—'} {c.preferredWidth}
+                      {c.phone} · {c.boxSize || ('EU ' + (c.preferredEuSize ?? '—'))} {c.preferredWidth}
                     </span>
                     {(c.creditBalanceCents ?? 0) > 0 && (
                       <span className="font-semibold text-[#B45309] shrink-0">
-                        Due {formatMoney(c.creditBalanceCents ?? 0, sym)}
+                        {schedule.get(c.id)?.overdue ? 'Overdue' : 'Owed'} {formatMoney(schedule.get(c.id)?.overdue || c.creditBalanceCents || 0, sym)}
                       </span>
                     )}
                   </div>
@@ -272,6 +325,7 @@ export const CustomersPage: React.FC = () => {
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
                   <h2 className="text-xl font-bold text-[#111827]">{selected.name}</h2>
+                  <span className="inline-block mt-1 px-2 py-1 text-xs font-bold bg-teal-50 text-teal-800 rounded-lg">{tier(selected)}</span>
                   <p className="text-sm text-[#6B7280] font-numeric mt-0.5">
                     {selected.phone}
                     {selected.email ? ` · ${selected.email}` : ''}
@@ -300,27 +354,15 @@ export const CustomersPage: React.FC = () => {
                       <Trash2 className="w-4 h-4" />
                     </button>
                   )}
-                  <a
-                    href={buildWhatsAppUrl(
-                      selected.phone,
-                      `Hi ${selected.name}, thank you for visiting ${db.settings.storeName}! You currently have ${selected.loyaltyPoints} loyalty points.`,
-                      db.settings.whatsappCountryCode || '94',
-                    )}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[40px] px-4 inline-flex items-center gap-2 rounded-lg bg-[#15803D] text-white text-xs font-semibold hover:bg-[#166534]"
-                  >
-                    <MessageCircle className="w-4 h-4" />
-                    WhatsApp
-                  </a>
+
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-4 border-t border-[#F1F3F5]">
+              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-4 pt-4 border-t border-[#F1F3F5]">
                 <div>
                   <div className="text-xs text-[#6B7280]">Preferred Fit</div>
                   <div className="text-sm font-bold font-numeric text-[#111827] mt-0.5">
-                    EU {selected.preferredEuSize ?? '—'} · {selected.preferredWidth}
+                    {selected.boxSize || ('EU ' + (selected.preferredEuSize ?? '—'))} · {selected.preferredWidth}
                   </div>
                 </div>
                 <div>
@@ -374,6 +416,16 @@ export const CustomersPage: React.FC = () => {
                 </button>
               </div>
 
+              {credit && (selected.creditBalanceCents ?? 0) > 0 && <div className="text-xs rounded-lg p-3 bg-amber-50 text-amber-950">
+                {credit.review ? 'Review account history before following up. The ledger does not match this balance.' :
+                  <>
+                    {credit.next && <b>{credit.overdue ? formatMoney(credit.overdue,sym) + ' overdue · oldest due ' : 'Next due '}{credit.next}</b>}
+                    {credit.undated > 0 && <div>{formatMoney(credit.undated,sym)} without a due date</div>}
+                    <p>Reminder only · payments applied to oldest purchases first.</p>
+                  </>}
+              </div>}
+              <Marketing key={selected.id} customer={selected} day={today}/>
+              {selected.preferences && <p className="text-sm">Preferences · {selected.preferences}</p>}
               {selected.notes && (
                 <p className="text-xs text-[#4B5563] bg-[#F6F7F9] rounded-lg px-3.5 py-2.5 border border-[#E2E6EC]">
                   {selected.notes}
@@ -398,7 +450,7 @@ export const CustomersPage: React.FC = () => {
             )}
 
             {customerCreditPayments.length > 0 && (
-              <div className="bg-white border border-[#E2E6EC] rounded-xl overflow-hidden">
+              <div className="bg-white border border-[#E2E6EC] rounded-xl overflow-x-auto">
                 <div className="px-5 py-3.5 border-b border-[#E2E6EC]">
                   <h3 className="text-sm font-semibold text-[#111827]">Credit Payment History</h3>
                 </div>
@@ -442,41 +494,35 @@ export const CustomersPage: React.FC = () => {
               {customerSales.length === 0 ? (
                 <div className="p-8 text-center text-xs text-[#6B7280]">No receipts linked yet.</div>
               ) : (
-                <table className="w-full text-left border-collapse text-sm">
-                  <tbody className="divide-y divide-[#F1F3F5]">
-                    {customerSales.map((s) => (
-                      <tr key={s.id} className="hover:bg-[#F9FAFB]">
-                        <td className="px-5 py-3 font-numeric font-semibold text-[#111827]">
-                          {s.receiptNo}
-                        </td>
-                        <td className="px-5 py-3 text-xs text-[#6B7280]">
-                          {receiptTime(s)}
-                        </td>
-                        <td className="px-5 py-3 text-right font-numeric font-bold text-[#111827]">
-                          {formatMoney(s.grandTotalCents, s.receipt?.currencySymbol ?? sym)}
-                          {s.status !== 'COMPLETED' && <div className="text-xs text-gray-600">
-                            {receiptStatus(s)} · Net {formatMoney(history.byInvoice.get(s.id) ?? 0, sym)}
-                          </div>}
-                        </td>
-                        <td className="px-5 py-3 text-right">
-                          <a
-                            href={buildWhatsAppUrl(
-                              selected.phone,
-                              formatWhatsAppReceipt(s, db.settings),
-                              db.settings.whatsappCountryCode || '94',
-                            )}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-xs font-medium text-[#15803D] hover:underline"
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                            Resend
-                          </a>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div className="divide-y divide-slate-100">
+                  {customerSales.map(s => (
+                    <div key={s.id} className="p-4 space-y-2 text-xs text-slate-600">
+                      <div className="flex items-start justify-between gap-2 flex-wrap">
+                        <div><strong className="text-slate-900">{s.receiptNo}</strong> · {receiptTime(s)}</div>
+                        <b className="text-sm text-slate-900">{formatMoney(s.grandTotalCents,s.receipt?.currencySymbol ?? sym)}</b>
+                      </div>
+                      {s.items.map(i => <div key={i.variantId}>
+                        {i.qty} × {i.brand} {i.styleName} · {i.colorway} · {box(i)} · {i.width}
+                        {!!i.returnedQty && <b> · {i.returnedQty} returned</b>}
+                      </div>)}
+                      {s.status !== 'COMPLETED' && <div>{receiptStatus(s)} · Net {formatMoney(history.byInvoice.get(s.id) ?? 0,sym)}</div>}
+                      {s.promotion && <div>{s.promotion.title} · {s.promotion.bps / 100}% off</div>}
+                      {s.status !== 'VOIDED' && <div>Earned {s.loyaltyPointsEarned ?? 0} pts · Redeemed {s.loyaltyPointsRedeemed ?? 0} pts
+                        {s.creditDueDay && ' · Original credit due ' + s.creditDueDay}</div>}
+                      {exchangesBySale.get(s.id)?.map(x => <div key={x.id}>
+                        {x.exchangeNo} · {x.type.replaceAll('_',' ')} · {x.pointsDelta ?? '—'} pts
+                        {x.replacementLines.map(i => <div key={i.variantId}>{i.qty} × {i.styleName} · {i.colorway} · {box(i)}</div>)}
+                      </div>)}
+                      <div className="flex gap-4 items-center flex-wrap">
+                        <button className="min-h-9 font-semibold text-teal-800" onClick={() => openReceipt(s.id)}>Exchange or warranty</button>
+                        <a target="_blank" rel="noopener noreferrer" className="font-semibold inline-flex gap-1 text-green-700"
+                          href={buildWhatsAppUrl(selected.phone,formatWhatsAppReceipt(s, db.settings),db.settings.whatsappCountryCode || '94')}>
+                          <MessageCircle className="size-4"/>Resend receipt
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           </div>
@@ -493,7 +539,7 @@ export const CustomersPage: React.FC = () => {
         >
           <form
             onSubmit={handleSave}
-            className="w-full max-w-md bg-white border border-[#E2E6EC] rounded-xl shadow-xl overflow-hidden"
+            className="w-full max-w-md bg-white border border-[#E2E6EC] rounded-xl shadow-xl max-h-full overflow-y-auto"
           >
             <div className="flex items-center justify-between px-6 py-4 border-b border-[#E2E6EC]">
               <h2 className="text-base font-semibold text-[#111827]">
@@ -524,7 +570,7 @@ export const CustomersPage: React.FC = () => {
                   required
                   type="tel"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
+                  onChange={(e) => {setPhone(e.target.value); setConsent(false);}}
                   placeholder="077-312-7741"
                   className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
                 />
@@ -558,6 +604,18 @@ export const CustomersPage: React.FC = () => {
                   />
                 </div>
               </div>
+              <label className="flex gap-2 items-start">
+                <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)}/>
+                Customer agreed to receive WhatsApp offers at this number
+              </label>
+              <label className="block">Preferred box size
+                <input maxLength={40} value={boxSize} onChange={e => setBoxSize(e.target.value)} placeholder="UK 6½, US W 8 or 7/8"
+                  className="w-full mt-1 min-h-10 px-3 rounded-lg border border-slate-200"/>
+              </label>
+              <label className="block">Brand, colour or style preferences
+                <input maxLength={160} value={preferences} onChange={e => setPreferences(e.target.value)}
+                  className="w-full mt-1 min-h-10 px-3 rounded-lg border border-slate-200"/>
+              </label>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-[#4B5563] mb-1">Preferred EU Size</label>
@@ -597,6 +655,10 @@ export const CustomersPage: React.FC = () => {
                   className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
                 />
               </div>
+              <label className="block">Credit days for new invoices
+                <input type="number" min="0" max="365" disabled={!isManager} value={days} onChange={e => setDays(e.target.value)}
+                  placeholder="Leave blank for no due date" className="w-full mt-1 min-h-10 px-3 rounded-lg border border-slate-200"/>
+              </label>
               <div>
                 <label className="block font-medium text-[#4B5563] mb-1">Fit Notes</label>
                 <textarea
@@ -616,7 +678,7 @@ export const CustomersPage: React.FC = () => {
                 Cancel
               </button>
               <button
-                type="submit"
+                type="submit" disabled={saving}
                 className="min-h-[40px] px-5 rounded-lg bg-[#0F766E] text-white font-semibold"
               >
                 Save Customer
@@ -636,7 +698,7 @@ export const CustomersPage: React.FC = () => {
         >
           <form
             onSubmit={handleRecordPayment}
-            className="w-full max-w-md bg-white border border-[#E2E6EC] rounded-xl shadow-xl overflow-hidden"
+            className="w-full max-w-md bg-white border border-[#E2E6EC] rounded-xl shadow-xl max-h-full overflow-y-auto"
           >
             <div className="flex items-center justify-between px-6 py-4 border-b border-[#E2E6EC]">
               <div>

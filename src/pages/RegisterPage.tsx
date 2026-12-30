@@ -1,3 +1,5 @@
+import { useShopDay } from '../hooks/useShopDay';
+import { eligibleOffers, tier } from '../domain/customers';
 import { findProducts, indexRegister } from '../domain/registerSearch';
 import { rateText } from '../domain/receipt';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -246,20 +248,9 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
     }
   };
 
-  const applyCartDiscount = (e: React.FormEvent) => {
-    e.preventDefault();
-    const value = discRaw.trim() ? parsePaymentCents(discRaw) : 0;
-    if (!Number.isSafeInteger(value) || (discType === 'PERCENT' ? value > 10000 : value > totals.subtotalCents - totals.itemDiscountCents)) {
-      pushToast('Check the discount amount and use at most two decimal places.', 'warn');
-      return;
-    }
-    if (!value) {
-      setCartDiscount(null);
-      setShowDiscountForm(false);
-      return;
-    }
-    const spec: DiscountSpec = { type: discType, value };
-
+  const day = useShopDay(db.settings.timezone);
+  const available = useMemo(() => eligibleOffers(db, selectedCustomer, day), [db, selectedCustomer, day]);
+  const applyDiscount = (spec: DiscountSpec) => {
     const impliedPct =
       spec.type === 'PERCENT'
         ? spec.value / 100
@@ -274,9 +265,27 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
       setPendingPinDiscount(spec);
       return;
     }
+    setLoyaltyPointsToRedeem(0);
     setCartDiscount(spec);
     setShowDiscountForm(false);
     setDiscRaw('');
+  };
+
+  const applyCartDiscount = (e: React.FormEvent) => {
+    e.preventDefault();
+    const value = discRaw.trim() ? parsePaymentCents(discRaw) : 0;
+    if (!Number.isSafeInteger(value) || (discType === 'PERCENT' ? value > 10000 : value > totals.subtotalCents - totals.itemDiscountCents)) {
+      pushToast('Check the discount amount and use at most two decimal places.', 'warn');
+      return;
+    }
+    if (!value) {
+      setCartDiscount(null);
+      setShowDiscountForm(false);
+      return;
+    }
+    const spec: DiscountSpec = { type: discType, value };
+
+    applyDiscount(spec);
   };
 
   const filteredCustomers = useMemo(() => {
@@ -544,7 +553,8 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                 {selectedCustomer.name}
               </div>
               <div className="text-xs text-[#6B7280] font-numeric">
-                {selectedCustomer.phone} · {selectedCustomer.loyaltyPoints} pts
+                {tier(selectedCustomer)} · {selectedCustomer.loyaltyPoints} pts · {selectedCustomer.phone}
+                {selectedCustomer.boxSize && <span> · {selectedCustomer.boxSize}</span>}
               </div>
             </div>
           ) : (
@@ -562,6 +572,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
             <button
               type="button"
               onClick={() => {
+                if (cartDiscount?.promotionId) setCartDiscount(null);
                 setSelectedCustomerId(null);
                 setLoyaltyPointsToRedeem(0);
               }}
@@ -731,6 +742,23 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
             </div>
           )}
 
+          {cart.length > 0 && (available.length > 0 || cartDiscount?.promotionId) && (
+            <div className="flex items-center gap-2 text-xs font-semibold text-teal-800">
+              <label htmlFor="basket-offer">Offer</label>
+              <select id="basket-offer" className="min-w-0 flex-1 bg-white rounded-md border border-teal-200 p-2"
+                value={cartDiscount?.promotionId ?? ''}
+                onChange={e => {
+                  const offer = available.find(p => p.id === e.target.value);
+                  if (!offer) setCartDiscount(null);
+                  else applyDiscount({type:'PERCENT', value:offer.bps, promotionId:offer.id});
+                }}>
+                <option value="">{cartDiscount && !cartDiscount.promotionId ? 'Manual discount' : 'No offer'}</option>
+                {cartDiscount?.promotionId && !available.some(p => p.id === cartDiscount.promotionId) &&
+                  <option disabled value={cartDiscount.promotionId}>Unavailable · remove offer</option>}
+                {available.map(p => <option key={p.id} value={p.id}>{p.title} · {p.bps / 100}% off</option>)}
+              </select>
+            </div>
+          )}
           {showDiscountForm && (
             <form onSubmit={applyCartDiscount} className="flex items-center gap-2 bg-white p-2 rounded-lg border border-[#E2E6EC]">
               <select
@@ -911,7 +939,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                     <div>
                       <div className="text-sm font-semibold text-[#111827]">{c.name}</div>
                       <div className="text-xs text-[#6B7280] font-numeric">
-                        {c.phone} · Size EU {c.preferredEuSize ?? '—'} {c.preferredWidth}
+                        {c.phone} · {c.boxSize || ('EU ' + (c.preferredEuSize ?? '—'))} {c.preferredWidth}
                       </div>
                     </div>
                     <span className="text-xs font-semibold font-numeric text-[#0F766E]">
@@ -990,6 +1018,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
           description={`Discount exceeds cashier limit of ${db.settings.managerApprovalDiscountPct}%.`}
           verifyPin={verifyManagerPin}
           onApproved={() => {
+            setLoyaltyPointsToRedeem(0);
             setCartDiscount(pendingPinDiscount);
             setPendingPinDiscount(null);
             setShowDiscountForm(false);

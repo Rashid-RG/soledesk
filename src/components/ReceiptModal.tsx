@@ -251,10 +251,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               </div>
               {sale.itemDiscountCents + sale.cartDiscountCents > 0 && (
                 <div className="flex justify-between text-[#15803D]">
-                  <span>Discount</span>
+                  <span>{sale.promotion?.title || 'Discount'}</span>
                   <span>-{formatMoney(sale.itemDiscountCents + sale.cartDiscountCents, sym)}</span>
                 </div>
               )}
+              {sale.creditDueDay && <div>Credit due {sale.creditDueDay}</div>}
               {sale.loyaltyDiscountCents > 0 && (
                 <div className="flex justify-between text-[#15803D]">
                   <span>Loyalty ({sale.loyaltyPointsRedeemed} pts)</span>

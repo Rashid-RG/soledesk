@@ -137,6 +137,7 @@ const POSShell: React.FC = () => {
   const [activePage, setActivePage] = useState<NavPage>('register');
   const [openLicense, setOpenLicense] = useState(false);
   const [openBackups, setOpenBackups] = useState(false);
+  const [exchangeSale, setExchangeSale] = useState<string>();
   const [labelStyleId, setLabelStyleId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [pendingGate, setPendingGate] = useState<{
@@ -172,6 +173,7 @@ const POSShell: React.FC = () => {
     }
     setOpenBackups(false);
     setOpenLicense(false);
+    setExchangeSale(undefined);
     setActivePage(page);
     setMobileNavOpen(false);
   };
@@ -416,7 +418,7 @@ const POSShell: React.FC = () => {
           >
             {activePage === 'register' && <RegisterPage navigate={navigate} paused={mobileNavOpen || !!pendingGate} />}
             {activePage === 'sales' && <SalesHistoryPage />}
-            {activePage === 'exchanges' && <ExchangesPage />}
+            {activePage === 'exchanges' && <ExchangesPage initialSale={exchangeSale} />}
             {activePage === 'inventory' && (
               <InventoryPage key={activeStore.id}
                 onOpenLabelsForStyle={(styleId) => {
@@ -426,7 +428,10 @@ const POSShell: React.FC = () => {
               />
             )}
             {activePage === 'labels' && <LabelsPage key={activeStore.id} initialStyleId={labelStyleId} />}
-            {activePage === 'customers' && <CustomersPage />}
+            {activePage === 'customers' && <CustomersPage openReceipt={id => {
+              navigate('exchanges');
+              setExchangeSale(id);
+            }} />}
             {activeOperator.role === 'manager' && activePage === 'suppliers' && <SuppliersPage key={activeStore.id} />}
             {owner && activePage === 'business' && <BusinessPage navigate={navigate} />}
             {activePage === 'reports' && <ReportsPage />}

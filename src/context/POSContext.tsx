@@ -1,3 +1,4 @@
+import { applyCustomer, checkoutOffer, CustomerError, dueDay, tier, type CustomerAction } from '../domain/customers';
 import { applyStock, StockError, type StockAction } from '../domain/stockOperations';
 import { postBusiness, type PostRequest } from '../domain/journal';
 import { snapshotReceipt } from '../domain/receipt';
@@ -8,7 +9,6 @@ import type {
   AuditLogEntry,
   CartItem,
   CreditPayment,
-  Customer,
   DiscountSpec,
   ExchangeRecord,
   ExchangeReplacementLine,
@@ -125,7 +125,8 @@ interface POSContextValue {
 
   savePosting: (input: PostRequest, id: string) => Promise<void>;
   // Customers & Suppliers & POs
-  upsertCustomer: (customer: Customer) => void;
+  checkCustomerSession: () => Promise<boolean>;
+  saveCustomerAction: (action: CustomerAction) => Promise<boolean>;
   deleteCustomer: (customerId: string) => void;
   postStock: (base: POSDatabaseSnapshot, action: StockAction, token:string) => Promise<void>;
 
@@ -552,8 +553,22 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       return false;
     }
     const total = calculateCartTotals(cart, dbRef.current.settings, cartDiscount, loyaltyPointsToRedeem);
+    const createdAt = new Date().toISOString();
+    try {
+      const current = dbRef.current;
+      checkoutOffer(current, cartDiscount, selectedCustomerId, createdAt);
+      const customer = current.customers.find(c => c.id === selectedCustomerId);
+      if (selectedCustomerId && !customer) throw new CustomerError('Choose a current customer before payment.');
+      if (customer) dueDay(current, customer, createdAt);
+      if (loyaltyPointsToRedeem > (customer?.loyaltyPoints ?? 0)) throw new CustomerError('Review the available points.');
+      if (loyaltyPointsToRedeem * dbRef.current.settings.loyaltyPointValueCents !== total.loyaltyDiscountCents)
+        throw new CustomerError('Review the points after changing the basket.');
+    } catch (e) {
+      pushToast((e as Error).message, 'warn');
+      return false;
+    }
     const draft: HeldSale = {
-      id: makeId('checkout'), label: 'Payment in progress', createdAt: new Date().toISOString(),
+      id: makeId('checkout'), label: 'Payment in progress', createdAt,
       items: cart, cartDiscount, customerId: selectedCustomerId, loyaltyPointsToRedeem, note: cartNote,
       checkout: { storeId: activeStore.id, shiftId: activeShift.id, totalCents: total.grandTotalCents },
     };
@@ -585,7 +600,8 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       const pending = snapshot.heldSales.find(h => h.checkout);
       if (!pending?.checkout || !activeShift || pending.checkout.shiftId !== activeShift.id ||
           pending.checkout.storeId !== activeStore.id || pending.checkout.totalCents !== totals.grandTotalCents ||
-          pending.items !== cart || pending.customerId !== selectedCustomerId ||
+          pending.items !== cart || pending.cartDiscount !== cartDiscount ||
+          pending.loyaltyPointsToRedeem !== loyaltyPointsToRedeem || pending.customerId !== selectedCustomerId ||
           snapshot.sales.some(s => s.id === pending.id)) {
         throw new Error('Check the saved basket, shift and invoice history before retrying.');
       }
@@ -615,7 +631,13 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         snapshot.settings.ssclRateBps,
       );
 
+      const promotion = checkoutOffer(snapshot, cartDiscount, selectedCustomerId, pending.createdAt);
+      const creditDueDay = customer && tenders.some(t => t.method === 'CREDIT')
+        ? dueDay(snapshot, customer, now) : undefined;
       const sale: Sale = {
+        ...(promotion && {promotion}),
+        ...(creditDueDay && {creditDueDay}),
+        ...(customer && {memberTier: tier(customer)}),
         receipt: snapshotReceipt(snapshot.settings, activeStore, now),
         id: pending.id,
         storeId: activeStore.id,
@@ -670,6 +692,8 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       if (!traceInvoice(sale, []).valid) throw new Error('Check basket prices, taxes and payments before saving.');
 
       const saved = await commitDb((prev) => {
+        if (prev.customers !== snapshot.customers || prev.heldSales !== snapshot.heldSales ||
+            prev.sales !== snapshot.sales) throw Error('Register changed');
         // Deduct variant stock for active branch + write ledger entries
         const qtyMap = new Map(cart.map((c) => [c.variantId, c.qty]));
         const variants = prev.variants.map((v) => {
@@ -1220,33 +1244,25 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   );
 
   // Customers
-  const upsertCustomer = useCallback(
-    (customer: Customer) => {
-      const now = new Date().toISOString();
-      updateDb((prev) => {
-        const existing = prev.customers.find(c => c.id === customer.id);
-        const exists = !!existing;
-        // Editing contact details must not replace a more recent payment.
-        if (existing) customer = {...customer, creditBalanceCents:existing.creditBalanceCents,
-          loyaltyPoints:existing.loyaltyPoints,lifetimeSpendCents:existing.lifetimeSpendCents,visitCount:existing.visitCount};
-        if (activeOperator.role !== 'manager') {
-          customer = { ...customer, creditLimitCents: existing?.creditLimitCents };
-        }
-        const customers = exists
-          ? prev.customers.map((c) => (c.id === customer.id ? { ...customer, updatedAt: now } : c))
-          : [{ ...customer, createdAt: now, updatedAt: now }, ...prev.customers];
-        return {
-          ...prev,
-          customers,
-          syncOutbox: appendOutbox(prev.syncOutbox, 'customers', 'SET', customer.id, {
-            summary: `${exists ? 'Updated' : 'Added'} customer ${customer.name}`,
-          }),
-        };
+  const saveCustomerAction = async (action: CustomerAction) => {
+    const start = session.current;
+    try {
+      await writer.transact(prev => {
+        if (isLocked || start !== session.current || activeOperator.id !== prev.settings.activeOperatorId)
+          throw new CustomerError('Sign in again before saving.');
+        const next = applyCustomer(prev, action, makeId('aud'));
+        const log = next.auditLogs[0];
+        const profile = action.kind === 'PROFILE';
+        return {...next, syncOutbox: appendOutbox(prev.syncOutbox, profile ? 'customers' : 'auditLogs',
+          'SET', profile ? action.customer.id : log.id, {summary: log.action})};
       });
-      pushToast(`Saved customer "${customer.name}"`, 'ok');
-    },
-    [activeOperator, updateDb, pushToast],
-  );
+      pushToast(action.kind === 'PROFILE' ? 'Customer saved' : 'Saved', 'ok');
+      return true;
+    } catch (e) {
+      pushToast(e instanceof CustomerError ? e.message : 'Change not saved. Check storage and retry.', 'error');
+      return false;
+    }
+  };
 
   const deleteCustomer = useCallback(
     (customerId: string) => {
@@ -2108,7 +2124,13 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     adjustVariantStock,
     updateVariantReorder,
     savePosting,
-    upsertCustomer,
+    checkCustomerSession: async () => {
+      const start = session.current;
+      const revision = await readRegisterRevision().catch(() => null);
+      return !isLocked && start === session.current && activeOperator.role === 'manager' &&
+        db === writer.current.snapshot && !writer.unsaved && revision === writer.current.revision;
+    },
+    saveCustomerAction,
     deleteCustomer,
     postStock,
     isLocked,

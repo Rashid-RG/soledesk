@@ -541,6 +541,8 @@ export function formatWhatsAppReceipt(sale: Sale, settings: StoreSettings): stri
     sale.itemDiscountCents + sale.cartDiscountCents > 0
       ? `Discount: -${formatMoney(sale.itemDiscountCents + sale.cartDiscountCents, sym)}`
       : null,
+    sale.promotion ? 'Offer: ' + sale.promotion.title : null,
+    sale.creditDueDay ? 'Credit due: ' + sale.creditDueDay : null,
     sale.loyaltyDiscountCents > 0
       ? `Loyalty Redeemed: -${formatMoney(sale.loyaltyDiscountCents, sym)}`
       : null,
