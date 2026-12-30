@@ -1,3 +1,4 @@
+import { TrialPanel } from '../components/TrialPanel';
 import { BranchPanel } from '../components/BranchPanel';
 import { satellite } from '../domain/branches';
 import React, { useRef, useState } from 'react';
@@ -36,7 +37,7 @@ import { newPinError } from '../domain/pinCrypto';
 import { isStarter } from '../domain/staff';
 import { ReceiptModal } from '../components/ReceiptModal';
 
-type SettingsTab = 'branches' | 'tax' | 'categories' | 'staff' | 'app' | 'license';
+type SettingsTab = 'trial' | 'branches' | 'tax' | 'categories' | 'staff' | 'app' | 'license';
 
 export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boolean }> = ({ openBackups, openLicense }) => {
   const {
@@ -310,6 +311,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
         {(
           [
             { id: 'branches', label: 'Branches & Stores' },
+            { id: 'trial', label: 'Shop trial' },
             { id: 'tax', label: 'Sri Lanka Tax & Receipts' },
             { id: 'categories', label: 'Products & Categories' },
             { id: 'staff', label: 'Staff' },
@@ -332,6 +334,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
         ))}
       </div>
 
+      {tab==='trial' && <TrialPanel go={setTab}/>}
       {/* TAB 1: BRANCHES & STORES */}
       {tab === 'branches' && (
         <div className="space-y-6">

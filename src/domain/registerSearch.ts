@@ -21,6 +21,19 @@ function matchesTerm(v:ShoeVariant, size:string, text:string, term:string) {
     isWidth(term) ? v.width.toLowerCase() === term : text.includes(term);
 }
 
+// Register transactions replace changed variants. Reuse the normalized search fields
+// of unchanged boxes without retaining discarded snapshots.
+const searchRows=new WeakMap<ShoeVariant,{item:ShoeVariant;text:string;size:string}>();
+function searchRow(item:ShoeVariant) {
+  let row=searchRows.get(item);
+  if (!row) {
+    const size=normalize(item.sizeLabel || (item.euSize ? 'EU '+item.euSize : 'One Size'));
+    row={item,size,text:normalize([item.sku,item.barcode,item.colorway,item.width,size].join(' '))};
+    searchRows.set(item,row);
+  }
+  return row;
+}
+
 export function indexRegister(styles: ShoeStyle[], variants: ShoeVariant[]) {
   const codes = new Map<string, ShoeVariant[]>();
   const catalog = new Map(styles.map(style => [style.id, {
@@ -36,9 +49,7 @@ export function indexRegister(styles: ShoeStyle[], variants: ShoeVariant[]) {
       if (found) found.push(item);
       else codes.set(code, [item]);
     }
-    const size = normalize(item.sizeLabel || (item.euSize ? 'EU ' + item.euSize : 'One Size'));
-    catalog.get(item.styleId)?.rows.push({ item, size,
-      text: normalize([item.sku, item.barcode, item.colorway, item.width, size].join(' ')) });
+    catalog.get(item.styleId)?.rows.push(searchRow(item));
   }
   return { codes, catalog };
 }

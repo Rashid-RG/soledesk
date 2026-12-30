@@ -233,3 +233,24 @@ export async function testRecoveryKey(store:StoredRegister,code:string) {
 export function auditSnapshot(snapshot:POSDatabaseSnapshot) {
   return totals({...snapshot,settings:sharedSettings(snapshot.settings)});
 }
+
+// The rehearsal has no commit path. Exercise decryption, normalization and reconciliation
+// using the supplied file and recovery key. Return only counts to the owner screen.
+export async function rehearseRestore(store:StoredRegister,bytes:Uint8Array<ArrayBuffer>,code:string) {
+  if (!store.protection) throw Error('Set up recovery before checking a file.');
+  let backup:Backup|undefined;
+  await checkLimited('recovery-drill','key or file',async()=>{
+    try {
+      backup=await previewRecovery(bytes,code);
+      return true;
+    } catch { return false; }
+  });
+  if (!backup || backup.shopId!==store.protection.shopId) throw Error('This backup belongs to a different shop.');
+  const restored=materialize(backup,store.snapshot.settings);
+  return {
+    savedAt:backup.savedAt,revision:backup.revision,current:store.revision,
+    invoices:restored.sales.length,units:backup.totals.stock,customers:restored.customers.length,
+    pending:restored.heldSales.some(h=>!!h.checkout),linked:!!restored.settings.network,
+    branch:restored.settings.activeStoreId===store.snapshot.settings.activeStoreId,
+  };
+}

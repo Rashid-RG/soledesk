@@ -1,0 +1,78 @@
+"""Offline HTML trial. Synthetic keyboard input and virtual paper, no physical device claims."""
+import json
+import os
+import re
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+from trading_day import verify_paper
+
+
+def run(browser):
+    ctx=browser.new_context(offline=True,viewport={'width':390,'height':844})
+    page=ctx.new_page()
+    errors=[]
+    page.on('pageerror',lambda e:errors.append(str(e)))
+    page.set_default_timeout(6000)
+    page.add_init_script("""window.print=()=>{};
+      window.dbOpened=false;
+      IDBFactory.prototype.open=()=>{window.dbOpened=true;throw Error('Unexpected database access')};""")
+    page.clock.install()
+    page.goto(Path('build/SoleDesk-Device-Check.html').resolve().as_uri())
+
+    def click(label):
+        page.get_by_role('button', name=label, exact=isinstance(label,str)).first.click()
+
+    def scan(value):
+        page.evaluate('document.activeElement.blur()')
+        page.keyboard.type(value, delay=6)
+        page.keyboard.press('Enter')
+
+    try:
+        page.get_by_text('Ready to scan').wait_for()
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        click('Open receipt')
+        assert not page.get_by_text('WhatsApp',exact=True).count()
+        for mode,width,height in [('58MM',58,260),('80MM',80,260),('A4',210,297)]:
+            click(re.compile('^'+mode+'$',re.I))
+            click(re.compile('Print '+mode,re.I))
+            verify_paper(page,width,height,'TEST-7001',['TEST ONLY','2,500.00','500.00','UK 7/8'])
+        click('Done')
+        for preset,width,height in [('60x40',60,40),('a4_grid',210,297),('50x30',50,30)]:
+            page.get_by_label('Test label size').select_option(preset)
+            click('Print test label')
+            verify_paper(page,width,height,'78000780',['TEST sandal','UK 7/8','1,000.00'])
+        scan('WRONG-CODE')
+        page.get_by_text('Rejected · 1').wait_for()
+        click('Reset checks')
+        page.get_by_role('checkbox').check()
+        for code in ['78000780','TEST-7001']*2:
+            scan(code)
+        click('Start timer')
+        scan('TEST-7001')
+        page.get_by_text('Wait at least',exact=False).wait_for()
+        page.clock.fast_forward(35000)
+        scan('TEST-7001')
+        page.get_by_text('Rescanned after',exact=False).wait_for()
+        page.get_by_text('Checks pending').wait_for()
+        page.get_by_role('checkbox').last.check()
+        with page.expect_download() as download:
+            click('Save trial report')
+        report=json.loads(download.value.path().read_text())
+        assert report['result']=='Operator checks complete'
+        assert report['scans']=={'receipt':4,'label':2}
+        assert all(s not in str(report) for s in ['TEST-7001','WRONG-CODE','78000780'])
+        assert not page.evaluate('dbOpened') and not errors,errors
+        print('PASS offline standalone, mobile width, scanner refusal, counts, timer and minimal report')
+    except Exception:
+        print(errors,page.locator('body').inner_text()[-600:])
+        raise
+    finally:
+        ctx.close()
+
+
+if __name__=='__main__':
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(executable_path=os.getenv('CHROMIUM'))
+        run(browser)
+        browser.close()

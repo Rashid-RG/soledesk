@@ -1,3 +1,4 @@
+import { boundedRead } from './wake';
 import type { POSDatabaseSnapshot } from '../types/pos';
 import { commitSnapshot, readRegisterRevision, RegisterChangedError, type RecoveryWrite, type StoredRegister } from './idbStore';
 
@@ -26,6 +27,7 @@ export class RegisterWriter {
     this.draft = stored.snapshot;
   }
 
+  get reconnecting() { return !this.revoked && !this.stale && this.unavailable; }
   get availableForSync() { return !this.revoked && !this.checking && !this.unavailable && !this.stale; }
   get current() { return this.stored; }
 
@@ -76,23 +78,23 @@ export class RegisterWriter {
   // A delayed timer may run in the middle of a scan. A healthy read must not
   // take focus away from the search field. Writes still check their own revision.
   async probeAfterGap() {
-    if (this.stale || this.checking || this.unsaved || this.pending) return;
+    if (this.revoked || this.stale || this.checking || this.unsaved || this.pending) return;
     const before = this.stored;
     try {
-      if (await readRegisterRevision() === before.revision && !this.unavailable) return;
+      if (await boundedRead(readRegisterRevision) === before.revision && !this.unavailable) return;
     } catch {
       // Confirm the failure with the normal blocking check before pausing billing.
     }
     if (this.stored === before) await this.resume();
   }
 
-  async resume() {
+  async resume(quiet=false) {
     // An in-flight write already checks the revision in its own transaction.
-    if (this.stale || this.checking || this.unsaved || this.pending) return;
+    if (this.revoked || this.stale || this.checking || this.unsaved || this.pending) return;
     this.checking = true;
-    this.status('checking');
+    if (!quiet || !this.unavailable) this.status('checking');
     try {
-      if (await readRegisterRevision() !== this.stored.revision) throw new RegisterChangedError();
+      if (await boundedRead(readRegisterRevision) !== this.stored.revision) throw new RegisterChangedError();
       this.unavailable = false;
       this.status('ready');
     } catch (error) {

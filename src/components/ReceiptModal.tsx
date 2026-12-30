@@ -18,6 +18,7 @@ interface ReceiptModalProps {
   sale: Sale;
   settings: StoreSettings;
   onClose: () => void;
+  onPaperTest?: (paper:StoreSettings['receiptWidth'])=>void;
   onNewSale?: () => void;
 }
 
@@ -26,6 +27,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   settings,
   onClose,
   onNewSale,
+  onPaperTest,
 }) => {
   const [copyError, setCopyError] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -58,7 +60,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const logoUrl = receiptLogo(sale, settings);
   const paper = React.useRef<HTMLDivElement>(null);
   const handlePrint = () => {
-    if (paper.current) printDocument(paper.current, paperMode);
+    if (paper.current) {
+      printDocument(paper.current, paperMode);
+      onPaperTest?.(paperMode);
+    }
   };
 
   const waHref = buildWhatsAppUrl(whatsappPhone, waText, settings.whatsappCountryCode || '94');
@@ -331,7 +336,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
         {/* Actions Footer */}
         <div className="no-print px-3 py-3 sm:px-5 border-t border-[#E2E6EC] bg-white space-y-2">
-          <div className="flex items-center gap-2">
+          {!onPaperTest && <div className="flex items-center gap-2">
             <label htmlFor="wa-phone-input" className="sr-only">
               WhatsApp phone number
             </label>
@@ -353,7 +358,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               <MessageCircle className="hidden sm:inline w-4 h-4" />
               WhatsApp
             </a>
-          </div>
+          </div>}
 
           {invalidPhone && <p role="alert" className="text-xs text-red-800">Check the phone number or clear it to choose a contact in WhatsApp.</p>}
           {copyError && <p role="alert" className="text-xs text-red-800">Copy failed. Allow clipboard access or use Print.</p>}

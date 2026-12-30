@@ -159,6 +159,10 @@ def run(pw, directory, url):
         for label, value in [('Shop name','TEST Shoes'),('Owner name','Test Owner'),
                              ('Owner PIN','492713'),('Confirm PIN','492713')]:
             p.get_by_label(label, exact=True).fill(value)
+        if '--trial' in sys.argv:
+            p.locator('summary').first.click()
+            p.get_by_label('Default sizes').select_option('UK')
+            p.get_by_label('Receipt paper').select_option('58mm')
         btn('Create shop')
         visible('Your catalog is empty')
         data = inventory()
@@ -172,6 +176,9 @@ def run(pw, directory, url):
                 po.lines[0].receivedQty = 1;
                 po.lines[0].unitCostCents = 60000;
                 console.log(JSON.stringify([po]));"""]))
+        if '--large' in sys.argv:
+            from shop_trial import large_catalog
+            large_catalog(data)
         product = data['variants'][0]
         code = product['barcode']
         p.evaluate("""async data => {
@@ -183,8 +190,22 @@ def run(pw, directory, url):
           await Promise.race([navigator.serviceWorker.ready,
             new Promise((_, reject) => setTimeout(() => reject(Error('Offline cache unavailable')), 15000))]);
         }""", data)
+        if '--trial' in sys.argv:
+            p.clock.install()
         p.reload()
         login()
+        if '--trial' in sys.argv:
+            from shop_trial import check
+            ctx.set_offline(True)
+            check(p,btn,visible,db,scan,code,charge,tender,complete,url,pw)
+            assert not errors, errors
+            return
+        if '--large' in sys.argv:
+            from shop_trial import large_checkout
+            ctx.set_offline(True)
+            large_checkout(p,btn,visible,scan,charge,tender,complete,data)
+            assert not errors, errors
+            return
         if '--security' in sys.argv:
             from security_day import check
             ctx.set_offline(True)

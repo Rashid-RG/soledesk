@@ -46,6 +46,11 @@ foreach ($field in @('Version','Publisher','Payload')) {
 }
 Invoke-TestSetup $setup
 if ((Get-Content $sentinel) -ne 'preserve') { throw 'Reinstall changed the profile.' }
+# Use a fresh automation profile on the hosted runner. Never run this against a shop.
+npm ci --prefix tests/windows --ignore-scripts --no-fund --no-audit
+if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the offline counter test.' }
+node tests/windows/trial.mjs "$app\SoleDesk.exe"
+if ($LASTEXITCODE -ne 0) { throw 'Windows counter trial failed.' }
 Invoke-TestSetup "$app\Uninstall.exe"
 if ((Test-Path "$app\SoleDesk.exe") -or (Test-Path $shortcut) -or
     (Get-Content $sentinel) -ne 'preserve' -or !(Test-Path $meta)) { throw 'Unsafe removal.' }

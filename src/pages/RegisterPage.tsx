@@ -120,6 +120,12 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
   const [category, setCategory] = useState<ShoeCategory | 'All'>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [availableOnly, setAvailableOnly] = useState(false);
+  const [visibleStyles,setVisibleStyles]=useState(48);
+  const grid=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    setVisibleStyles(48);
+    if (grid.current) grid.current.scrollTop=0;
+  },[searchQuery,category,availableOnly]);
   const [initialVariant, setInitialVariant] = useState<ShoeVariant>();
   const [lastAdded, setLastAdded] = useState<{ id: string; text: string }>();
   const [opening, setOpening] = useState(false);
@@ -395,7 +401,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
         </div>
 
         {/* Product Grid */}
-        <div className="flex-1 overflow-y-auto p-3 sm:p-4">
+        <div ref={grid} className="flex-1 overflow-y-auto p-3 sm:p-4">
           {results.length === 0 ? (
             <div className="min-h-full flex flex-col items-center justify-center text-center py-5">
               <Footprints className="w-10 h-10 text-[#9CA3AF] mb-3" />
@@ -411,7 +417,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
             </div>
           ) : (
             <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,190px),1fr))] gap-3">
-              {results.map(result => {
+              {results.slice(0,visibleStyles).map(result => {
                 const { style, first, filtered } = result;
                 const isFootwear = (style.productType ?? 'FOOTWEAR') === 'FOOTWEAR';
                 return (
@@ -424,7 +430,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                     <div className="relative aspect-[16/9] max-h-[142px] w-full bg-[#EEF1F5] overflow-hidden">
                       {style.imageUrl ? (
                         <img
-                          src={style.imageUrl}
+                          decoding="async" src={style.imageUrl}
                           loading="lazy" alt={style.name}
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
@@ -484,6 +490,8 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                   </button>
                 );
               })}
+              {results.length>visibleStyles && <button className="col-span-full bg-white text-teal-800 font-semibold border rounded-xl p-3"
+                onClick={()=>setVisibleStyles(n=>n+48)}>Show more styles · {results.length-visibleStyles} remaining</button>}
             </div>
           )}
         </div>

@@ -2,6 +2,12 @@
 
 SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for footwear and lifestyle retail counters (with Sri Lanka LKR, VAT/SSCL Tax Invoice, LankaQR, Koko/Mintpay, and WhatsApp receipt support).
 
+## Phase 7K · Shop trials and commercial launch review
+
+**0.7.10-test.1 · TEST only.** Follow the [shop trial and launch review](PHASE-7K.md). Open **SoleDesk-Device-Check.html** in the extracted TEST package to print and scan sample receipts and box labels without opening a register. In the app, **Settings → Shop trial** shows setup checks and a recovery rehearsal that leaves current records intact.
+
+The register retries interrupted wake checks automatically, keeps the basket and pauses billing on storage failure. The catalog loads in groups of 48 styles while search and scanning cover all boxes. Physical device acceptance and commercial approval remain open.
+
 ## Phase 7J · Commercial security and operational readiness
 
 **0.7.9-test.1 · TEST only.** See the [security review and release gates](PHASE-7J.md) before a pilot. Cashier approvals now follow the saved transaction. The owner dashboard shows local integrity checks, transaction approvals and recovery reminders. Owners can test a key without replacing records. Signed automatic app updates are optional for standalone managed counters. Standard evaluation builds stay manual.

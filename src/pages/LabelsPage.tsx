@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Printer, Trash2 } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
 import { printDocument } from '../domain/print';
-import { BarcodeSvg } from '../components/BarcodeSvg';
-import { formatMoney, formatVariantBadge } from '../domain/posMath';
-import { box, codeKey, unsafeVariants, whole } from '../domain/stockPlan';
+import { BoxLabel } from '../components/BoxLabel';
+import { formatVariantBadge } from '../domain/posMath';
+import { codeKey, unsafeVariants, whole } from '../domain/stockPlan';
 
 interface LabelsPageProps {
   initialStyleId?: string | null;
@@ -14,7 +14,8 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
   const { db, activeOperator, updateSettings } = usePOS();
   const sheet = React.useRef<HTMLDivElement>(null);
   const sym = db.settings.currencySymbol;
-  const products=db.styles.filter(s=>s.active);
+  const products=useMemo(()=>db.styles.filter(s=>s.active),[db.styles]);
+  const byStyle=useMemo(()=>new Map(products.map(s=>[s.id,s])),[products]);
   const [styleId, setStyleId] = useState(initialStyleId ?? products[0]?.id ?? '');
   const [error,setError]=useState('');
   const [scan,setScan]=useState('');
@@ -25,7 +26,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
   const variants=useMemo(()=>new Map(db.variants.map(v=>[v.id,v])),[db.variants]);
   const printable=(id:string)=>{
     const v=variants.get(id);
-    return !!v && !blocked.has(id) && products.some(s=>s.id===v.styleId) &&
+    return !!v && !blocked.has(id) && byStyle.has(v.styleId) &&
       /^[ -~]+$/.test(v.barcode) && v.barcode.trim()===v.barcode;
   };
   const [preset, setPreset] = useState<'50x30' | '60x40' | 'a4_grid'>(db.settings.labelPreset);
@@ -250,7 +251,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
               </div>
               <div className="max-h-48 overflow-y-auto space-y-1.5">
                 {queue.map((q) => {
-                  const v = db.variants.find((x) => x.id === q.variantId);
+                  const v = variants.get(q.variantId);
                   if (!v) return null;
                   return (
                     <div
@@ -315,43 +316,11 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
               }`}
             >
               {expandedLabels.map((item) => {
-                const v = db.variants.find((x) => x.id === item.variantId);
-                const s = v ? db.styles.find((st) => st.id === v.styleId) : undefined;
+                const v = variants.get(item.variantId);
+                const s = v ? byStyle.get(v.styleId) : undefined;
                 if (!v || !s) return null;
                 return (
-                  <div
-                    key={item.key}
-                    className={`label-sheet-print border border-[#111827]/20 rounded-md bg-white flex flex-col justify-between ${
-                      preset === '50x30' ? 'p-3' : 'p-4'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-[10px] font-semibold uppercase tracking-wide text-[#4B5563]">
-                          {s.brand}
-                        </div>
-                        <div className="text-sm font-bold text-[#111827] leading-tight truncate">
-                          {s.name}
-                        </div>
-                        <div className="text-[11px] text-[#4B5563] mt-0.5 break-words">
-                          {v.colorway} · {v.width}
-                        </div>
-                      </div>
-                      {showPrice && (
-                        <div className="text-base font-bold font-numeric text-[#111827] shrink-0">
-                          {formatMoney(v.priceOverrideCents ?? s.retailPriceCents, sym)}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="mt-2 py-1 border-y border-dashed border-[#CBD5E1] text-[10px] font-numeric font-semibold text-[#111827] text-center break-all">
-                      {box(v)} · {v.sku}
-                    </div>
-
-                    <div className="mt-2">
-                      <BarcodeSvg value={v.barcode} height={preset === '50x30' ? 32 : 42} className="w-full" />
-                    </div>
-                  </div>
+                  <BoxLabel key={item.key} v={v} s={s} preset={preset} sym={sym} showPrice={showPrice}/>
                 );
               })}
             </div>

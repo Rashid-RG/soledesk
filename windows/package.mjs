@@ -96,6 +96,8 @@ END`);
   if (failure.status !== 1) throw Error('Expected a verification failure for changed installer.');
   console.log('PASS modified installer rejected');
   mkdirSync(output,{recursive:true});
+  execFileSync(process.execPath,['tests/device-check.mjs'],{stdio:'inherit'});
+  cpSync('build/SoleDesk-Device-Check.html',join(output,'SoleDesk-Device-Check.html'));
   cpSync(local('smoke'),'build/smoke-'+edition);
   writeFileSync(join(output,name),bytes);
   writeFileSync(join(output,name+'.sha256'),sha(bytes)+'  '+name+'\n');

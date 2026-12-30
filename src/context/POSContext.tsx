@@ -1,6 +1,7 @@
+import { reconnect } from '../storage/wake';
 import { useAutomaticUpdate } from '../hooks/useAutomaticUpdate';
 import { pauseAutoUpdates } from '../storage/idbStore';
-import { testRecoveryKey } from '../storage/backup';
+import { testRecoveryKey, rehearseRestore, readFile } from '../storage/backup';
 import { useApprovals } from '../hooks/useApprovals';
 import { rotateCapsule } from '../storage/cloud';
 import { check, checkBranches, postTransfer, type Dispatch, type TransferAction } from '../domain/transfers';
@@ -184,6 +185,7 @@ interface POSContextValue {
   backup: {
     status: BackupStatus;
     checkedAt?: string;
+    rehearse:(file:File,code:string)=>ReturnType<typeof rehearseRestore>;
     testKey:(code:string)=>Promise<void>;
     configured: boolean;
     canReset: boolean;
@@ -277,7 +279,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     const resume = () => { lastTick = Date.now(); void writer.resume(); };
     const timer = window.setInterval(() => {
       const now = Date.now();
-      if (document.visibilityState === 'visible' && now - lastTick > 30000) void writer.probeAfterGap();
+      if (document.visibilityState === 'visible' && (now - lastTick > 30000 || now < lastTick)) void writer.probeAfterGap();
       lastTick = now;
     }, 5000);
     const wake = (event: PageTransitionEvent) => { if (event.persisted) resume(); };
@@ -296,6 +298,11 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       automatic.stop();
     };
   }, [automatic, writer, checkingBoot]);
+
+  useEffect(()=>{
+    if (writeState!=='unavailable') return;
+    return reconnect(()=>writer.resume(true),()=>writer.reconnecting);
+  },[writer,writeState]);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -1784,6 +1791,14 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   const backup: POSContextValue['backup'] = {
     status: backupStatus,
     checkedAt: writer.current.protection?.checkedAt,
+    async rehearse(file,code) {
+      requireOwner();
+      const store=writer.current, start=session.current;
+      if (writer.unsaved) throw Error('Wait for changes to finish saving.');
+      const summary=await rehearseRestore(store,await readFile(file),code);
+      if (start!==session.current || writer.current!==store || writer.unsaved) throw Error('Shop changed. Run the drill again.');
+      return summary;
+    },
     async testKey(code) {
       requireOwner();
       const store=writer.current, start=session.current;
@@ -2034,7 +2049,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       )}
       {writeState === 'checking' && <div role="status" className="fixed inset-0 z-[100] grid place-items-center bg-white/70">Checking register…</div>}
       {writeState === 'unavailable' && <StorageNotice title="Register temporarily unavailable"
-        message="Keep this window open. Your basket is still here. Retry when storage is available."
+        message="Keep this window open. Your basket is still here. SoleDesk will retry automatically. Do not take another payment."
         retry={() => void writer.resume()} />}
       {writeState === 'retry' && <StorageNotice title="Changes are waiting to be saved"
         message="Keep this window open. Check available space and retry. Billing will resume once your changes are saved."
