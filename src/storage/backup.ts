@@ -1,3 +1,4 @@
+import { verifyJournal } from '../domain/journal';
 import { createShop } from '../data/shop';
 import { matchesPin } from '../domain/pinCrypto';
 import { prepareOperator, sharedSettings } from '../domain/staff';
@@ -65,6 +66,7 @@ function totals(data: BusinessData) {
     }
     return [name, rows.length];
   });
+  verifyJournal(data);
   const receipts = new Set<string>();
   let salesCents = 0;
   for (const sale of data.sales) {

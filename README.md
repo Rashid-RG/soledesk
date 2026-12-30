@@ -2,6 +2,64 @@
 
 SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for footwear and lifestyle retail counters (with Sri Lanka LKR, VAT/SSCL Tax Invoice, LankaQR, Koko/Mintpay, and WhatsApp receipt support).
 
+## Phase 7C · Owner dashboard and accounts
+
+**TEST only.** Sign in as the shop owner. Open **Owner dashboard** and choose
+a day, calendar month, calendar year or inclusive custom range. The date picks
+the containing month or year. Sales, adjustments and repayments use their
+own timestamps in the configured shop time zone. An expense uses its entered
+business date. The branch selector filters reports. New entries always belong
+to the active branch shown above the dashboard.
+
+### Reading profit
+
+Sales excluding VAT less the saved cost of goods sold gives gross profit.
+Subtract posted operating expenses to get the dashboard's net profit before
+SSCL and income tax. The estimate after SSCL uses saved levy amounts. Margins
+use sales excluding VAT and appear only when this amount is positive. Missing
+historical costs or taxes can make totals unavailable. The chart shows periods
+with activity, grouped by month for ranges longer than 32 days.
+
+Use **Add expense** for paid operating costs. Enter the expense amount to
+recognize, including only the taxes your accountant treats as a cost. The app
+does not calculate input tax, accruals, depreciation or income tax. Avoid
+entering inventory purchases, supplier settlements or drawer transfers as
+expenses. Only posted costs appear. Verify completeness before relying on a
+period report.
+
+### Payments and corrections
+
+- **Customer balances** shows the current account across all branches. The
+  activity list follows the selected dates and branch. Customer repayments
+  reduce debt without adding revenue. Use Customers to record a repayment.
+- **Supplier balances** shows current received quantities at saved purchase
+  order costs less recorded payments. An order alone adds no liability. For
+  older received orders, check the supplier statement and confirm the amount
+  already paid, including zero when appropriate. Pending orders stay outside
+  confirmed totals. Opening amounts create no new cash flow. Record payments
+  for received goods against the specific order at its branch.
+- Cash drawer entries need today's open shift and sufficient expected cash.
+  They include the cash movement automatically. Avoid a second cash drop.
+  Other methods record an external transaction you have already made.
+- Use **Journal → Reverse** with a reason to correct a mistake. The correction
+  is dated today. Restore any drawer cash first. Reverse linked payments before
+  reversing an opening confirmation. Original entries and closed drawer counts
+  remain in history. The business journal is part of the existing append-only
+  audit records in the local register and its protected backups.
+
+### Accountant exports
+
+Export profit and loss, sales and VAT with signed item costs and gross profit,
+the business journal, customer activity, and current customer and supplier
+balances as separate CSV files. Dates on sales events are UTC. Balance files
+show the time of export. Operating expenses and payments appear as positive
+amounts in the business journal with reversals negative. Expense category
+lines break down the expense total. Avoid summing them twice. Keep these files
+private. The protected register backup remains the recovery source.
+
+For the offline owner workflow run `python3 tests/trading_day.py --business`
+after building, using the same browser dependencies as the trading-day drill.
+
 ## Phase 7B · Financial review and returns
 
 **TEST only.** Use a disposable shop for trials. Keep a verified protected

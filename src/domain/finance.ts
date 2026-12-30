@@ -177,6 +177,7 @@ export interface Scope {
   branch?: string;
   shift?: string;
   invoices?: Sale[];
+  inPeriod?: (createdAt: string) => boolean;
 }
 
 function blank() {
@@ -187,7 +188,8 @@ function blank() {
 // Invoice searches instead follow all linked returns, including later shifts.
 export function financialReport(db: POSDatabaseSnapshot, scope: Scope = {}) {
   const invoiceIds = scope.invoices && new Set(scope.invoices.map(s => s.id));
-  const selected = (row: {storeId?: string; shiftId?: string | null}) =>
+  const selected = (row: {storeId?: string; shiftId?: string | null; createdAt: string}) =>
+    (!scope.inPeriod || scope.inPeriod(row.createdAt)) &&
     (!scope.branch || scope.branch === 'ALL' || row.storeId === scope.branch) && (!scope.shift || row.shiftId === scope.shift);
   const sales = db.sales.filter(s => invoiceIds ? invoiceIds.has(s.id) : selected(s));
   const exchanges = db.exchanges.filter(e => invoiceIds ? invoiceIds.has(e.originalSaleId) : selected(e));
@@ -203,11 +205,14 @@ export function financialReport(db: POSDatabaseSnapshot, scope: Scope = {}) {
     related.get(e.originalSaleId)!.push(e);
   }
   let taxKnown = true, costKnown = true, levyKnown = true;
+  const invalid = new Set<string>();
+  const eventCosts = new Map<string,number|null>();
   for (const id of affected) {
     const s = originals.get(id);
     const audit = s && traceInvoice(s,related.get(id) ?? []);
     if (!s || !audit?.valid) {
       issues.add((s?.receiptNo ?? id) + ' · check original amounts and return quantities');
+      invalid.add(id);
       taxKnown = costKnown = levyKnown = false;
       continue;
     }
@@ -217,12 +222,18 @@ export function financialReport(db: POSDatabaseSnapshot, scope: Scope = {}) {
   const sizes = new Map<string,number>();
   const byInvoice = new Map<string,number>();
   let gross = 0, returned = 0, replaced = 0, tax = 0, levy = 0, units = 0, cost = 0;
-  function addItem(i: {sizeLabel?:string; euSize:number}, qty: number, unitCost: number | undefined, stockQty = qty) {
+  function addItem(id: string, i: {sizeLabel?:string; euSize:number}, qty: number, unitCost: number | undefined, stockQty = qty) {
     const label = i.sizeLabel || (i.euSize > 0 ? 'EU ' + i.euSize : 'One Size');
     sizes.set(label,(sizes.get(label) ?? 0) + qty);
     units += qty;
-    if (stockQty && !money(unitCost)) costKnown = false;
-    else cost += stockQty * (unitCost ?? 0);
+    const change = stockQty * (unitCost ?? 0);
+    if (stockQty && !money(unitCost) || !Number.isSafeInteger(change)) {
+      costKnown = false;
+      eventCosts.set(id,null);
+    } else {
+      cost += change;
+      if (eventCosts.get(id) !== null) eventCosts.set(id,(eventCosts.get(id) ?? 0)+change);
+    }
   }
   for (const s of sales) {
     if (s.status === 'VOIDED') continue;
@@ -231,12 +242,14 @@ export function financialReport(db: POSDatabaseSnapshot, scope: Scope = {}) {
     tax += s.taxCents;
     if (s.ssclCents === undefined) levyKnown = false;
     else levy += s.ssclCents;
-    for (const line of s.items) addItem(line,line.qty,line.unitCostCents);
+    if (invalid.has(s.id)) eventCosts.set(s.id,null);
+    for (const line of s.items) addItem(s.id,line,line.qty,line.unitCostCents);
     for (const t of s.tenders) if (methods.includes(t.method)) tender[t.method] += t.amountCents;
   }
   for (const e of exchanges) {
     const original = originals.get(e.originalSaleId);
     const part = parts.get(e.id);
+    if (!part) eventCosts.set(e.id,null);
     if (!part || part.replacementTax === null) {
       issues.add(e.exchangeNo + ' · incomplete historical tax details');
       taxKnown = false;
@@ -248,9 +261,9 @@ export function financialReport(db: POSDatabaseSnapshot, scope: Scope = {}) {
     byInvoice.set(e.originalSaleId,(byInvoice.get(e.originalSaleId) ?? 0) + e.netDeltaCents);
     for (const line of e.returnedLines) {
       const item = original?.items.find(i => i.variantId === line.variantId);
-      addItem(item ?? line,-line.qty,item?.unitCostCents,line.restock ? -line.qty : 0);
+      addItem(e.id,item ?? line,-line.qty,item?.unitCostCents,line.restock ? -line.qty : 0);
     }
-    for (const line of e.replacementLines) addItem(line,line.qty,line.unitCostCents);
+    for (const line of e.replacementLines) addItem(e.id,line,line.qty,line.unitCostCents);
     const amount = settlementAmount(e);
     const method = paidBy(e);
     changes.CREDIT -= e.creditOffsetCents ?? 0;
@@ -271,6 +284,7 @@ export function financialReport(db: POSDatabaseSnapshot, scope: Scope = {}) {
   const topSizes = [...sizes.entries()].filter(([,n]) => n>0).sort((a,b) => b[1]-a[1]).slice(0,6);
   return { sales, exchanges, payments, parts, byInvoice, gross, returned, replaced, net, units, topSizes,
     tax: taxKnown ? tax : null, levy: levyKnown ? levy : null,
+    eventCosts, cost: costKnown ? cost : null,
     profit: taxKnown && costKnown ? net - tax - cost : null, tender, changes, repayments, byMethod,
     difference, issues:[...issues] };
 }

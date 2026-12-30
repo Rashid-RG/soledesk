@@ -162,6 +162,16 @@ def run(pw, directory, url):
         btn('Create shop')
         visible('Your catalog is empty')
         data = inventory()
+        if '--business' in sys.argv:
+            for style in data['styles']:
+                style['costPriceCents'] = 60000
+            data['purchaseOrders'] = json.loads(subprocess.check_output(['node', '--import', 'tsx', '--input-type=module', '-e',
+                """import {createSeedDatabase} from './src/data/seedData.ts';
+                const po = createSeedDatabase().purchaseOrders[0];
+                Object.assign(po, {storeId:'store-main',status:'PARTIAL',tracksPayments:true});
+                po.lines[0].receivedQty = 1;
+                po.lines[0].unitCostCents = 60000;
+                console.log(JSON.stringify([po]));"""]))
         product = data['variants'][0]
         code = product['barcode']
         p.evaluate("""async data => {
@@ -190,6 +200,13 @@ def run(pw, directory, url):
         btn(re.compile('^Charge Rs. 2,000.00'))
         tender(amount='2500')
         receipt = complete()
+        if '--business' in sys.argv:
+            from business_day import check
+            btn('New Sale')
+            ctx.set_offline(True)
+            check(p,btn,visible,login,db)
+            assert not errors, errors
+            return
         for mode, width, height in [('58MM',58,260),('80MM',80,260),('A4',210,297)]:
             btn(re.compile('^' + mode + '$', re.I))
             btn(re.compile('Print ' + mode, re.I))

@@ -356,6 +356,20 @@ export async function commitSnapshot(
 ): Promise<StoredRegister> {
   const before = previous?.snapshot;
   const dirty = COLLECTION_STORES.filter(name => recovery || !before || before[name] !== snapshot[name]);
+  // A verified whole-register restore may replace the journal. Ordinary
+  // commits may append corrections but cannot edit or drop prior entries.
+  if (before && dirty.includes('auditLogs') && !recovery?.rollback) {
+    const posted = new Map(before.auditLogs.filter(a=>a.business).map(a=>[a.id,a]));
+    if (posted.size) {
+      for (const row of snapshot.auditLogs) {
+        const old = posted.get(row.id);
+        if (!old) continue;
+        if (old !== row && JSON.stringify(old) !== JSON.stringify(row)) throw Error('Posted entry changed.');
+        posted.delete(row.id);
+      }
+      if (posted.size) throw Error('Posted entry missing.');
+    }
+  }
   const revision = (previous?.revision ?? 0) + 1;
   const db = await getDB();
   const tx = db.transaction(['meta', ...dirty, ...(recovery && !previous ? ['snapshots' as const] : [])],

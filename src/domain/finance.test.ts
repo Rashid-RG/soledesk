@@ -1,3 +1,4 @@
+import { businessReport } from './business';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSeedDatabase } from '../data/seedData';
@@ -257,4 +258,21 @@ test('legacy invoices retain recorded VAT without assuming present costs and SSC
   assert.equal(JSON.stringify(db),before);
   post();
   assert.equal(financialReport(db).tax,0);
+});
+test('sales, returns, VAT and costs stay in their own business periods',()=>{
+  const {db,post} = shop(11800,1,1800);
+  const e = post();
+  e.createdAt = '2026-12-31T18:30:00Z';
+  const before = JSON.stringify(db);
+  const december = businessReport(db,'2026-12-01','2026-12-31');
+  const january = businessReport(db,'2027-01-01','2027-01-31');
+  assert.deepEqual([december.revenue,december.finance.cost,december.net],[10000,300,9700]);
+  assert.deepEqual([january.revenue,january.finance.cost,january.net],[-10000,-300,-9700]);
+  assert.equal(january.finance.tax,-1800);
+  const csv = buildSalesCsv(january.finance.sales,db.settings,january.finance,true);
+  assert.ok(csv.endsWith(',-3.00,-97.00'));
+  assert.equal(january.finance.eventCosts.get(e.id),-300);
+  assert.equal(JSON.stringify(db),before);
+  delete db.sales[0].items[0].unitCostCents;
+  assert.equal(businessReport(db,'2026-12-01','2026-12-31').net,null);
 });

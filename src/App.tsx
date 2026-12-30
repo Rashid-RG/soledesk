@@ -6,6 +6,7 @@ import React, { Suspense, useState } from 'react';
 import {
   ArrowLeftRight,
   BarChart3,
+  LayoutDashboard,
   Boxes,
   FileText,
   Lock,
@@ -46,6 +47,7 @@ const CustomersPage = React.lazy(() =>
 const SuppliersPage = React.lazy(() =>
   import('./pages/SuppliersPage').then((m) => ({ default: m.SuppliersPage })),
 );
+const BusinessPage = React.lazy(() => import('./pages/BusinessPage'));
 const ReportsPage = React.lazy(() =>
   import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })),
 );
@@ -65,6 +67,7 @@ const NAV_ITEMS: Array<{
   { id: 'labels', label: 'Labels', icon: ScanBarcode },
   { id: 'customers', label: 'Customers', icon: Users },
   { id: 'suppliers', label: 'Suppliers', icon: Truck },
+  { id: 'business', label: 'Owner dashboard', icon: LayoutDashboard },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -143,6 +146,7 @@ const POSShell: React.FC = () => {
   const owner = activeOperator.role === 'manager' && activeOperator.id === db.settings.ownerOperatorId;
 
   const navigate = (page: NavPage) => {
+    if (page === 'business' && !owner) return;
     if (page === 'settings' && !owner) {
       setMobileNavOpen(false);
       pushToast('Ask the owner to sign in to manage shop settings.', 'warn');
@@ -195,7 +199,7 @@ const POSShell: React.FC = () => {
         </div>
 
         <nav aria-label="Primary POS navigation" className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter(item => item.id !== 'business' || owner).map((item) => {
             const Icon = item.icon;
             const active = activePage === item.id;
             const showLowCount = item.id === 'suppliers' && lowStockStyleCount > 0;
@@ -289,7 +293,7 @@ const POSShell: React.FC = () => {
               </button>
             </div>
             <nav aria-label="Mobile POS navigation" className="flex-1 p-3 space-y-1 overflow-y-auto">
-              {NAV_ITEMS.map((item) => {
+              {NAV_ITEMS.filter(item => item.id !== 'business' || owner).map((item) => {
                 const Icon = item.icon;
                 const active = activePage === item.id;
                 return (
@@ -402,6 +406,7 @@ const POSShell: React.FC = () => {
             {activePage === 'labels' && <LabelsPage initialStyleId={labelStyleId} />}
             {activePage === 'customers' && <CustomersPage />}
             {activeOperator.role === 'manager' && activePage === 'suppliers' && <SuppliersPage />}
+            {owner && activePage === 'business' && <BusinessPage />}
             {activePage === 'reports' && <ReportsPage />}
             {owner && activePage === 'settings' && <SettingsPage openBackups={openBackups} openLicense={openLicense} />}
           </Suspense>

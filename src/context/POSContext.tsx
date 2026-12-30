@@ -1,3 +1,4 @@
+import { postBusiness, type PostRequest } from '../domain/journal';
 import { snapshotReceipt } from '../domain/receipt';
 import { paymentMethod, prepareAdjustment, traceInvoice } from '../domain/finance';
 import { matchesStock, saveProduct, type ProductInput } from '../domain/catalog';
@@ -125,6 +126,7 @@ interface POSContextValue {
   adjustVariantStock: (expected: ShoeVariant, delta: number, reason: MovementReason, note: string) => Promise<boolean>;
   updateVariantReorder: (variantId: string, reorderPoint: number) => void;
 
+  savePosting: (input: PostRequest, id: string) => Promise<void>;
   // Customers & Suppliers & POs
   upsertCustomer: (customer: Customer) => void;
   deleteCustomer: (customerId: string) => void;
@@ -654,7 +656,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         cartDiscountCents: totals.cartDiscountCents,
         loyaltyDiscountCents: totals.loyaltyDiscountCents,
         taxCents: totals.taxCents,
-        ...(ssclCents > 0 ? { ssclCents } : {}),
+        ssclCents,
         grandTotalCents: totals.grandTotalCents,
         tenders,
         customerId: customer?.id ?? null,
@@ -1233,6 +1235,9 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       updateDb((prev) => {
         const existing = prev.customers.find(c => c.id === customer.id);
         const exists = !!existing;
+        // Editing contact details must not replace a more recent payment.
+        if (existing) customer = {...customer, creditBalanceCents:existing.creditBalanceCents,
+          loyaltyPoints:existing.loyaltyPoints,lifetimeSpendCents:existing.lifetimeSpendCents,visitCount:existing.visitCount};
         if (activeOperator.role !== 'manager') {
           customer = { ...customer, creditLimitCents: existing?.creditLimitCents };
         }
@@ -1257,6 +1262,13 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       if (activeOperator.role !== 'manager') return;
       const target = dbRef.current.customers.find((c) => c.id === customerId);
       if (!target) return;
+      const current = dbRef.current;
+      if (target.creditBalanceCents || current.sales.some(s => s.customerId === customerId) ||
+          current.creditPayments?.some(p => p.customerId === customerId) ||
+          current.storeCredits.some(v => v.customerId === customerId) || current.heldSales.some(h => h.customerId === customerId)) {
+        pushToast('Keep this customer for linked transactions and balances.', 'warn');
+        return;
+      }
       updateDb((prev) => ({
         ...prev,
         customers: prev.customers.filter((c) => c.id !== customerId),
@@ -1299,6 +1311,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
 
   const deleteSupplier = useCallback(
     (supplierId: string) => {
+      if (dbRef.current.purchaseOrders.some(p => p.supplierId === supplierId)) {
+        pushToast('Keep this supplier for linked purchase orders and balances.', 'warn');
+        return;
+      }
       const target = dbRef.current.suppliers.find((s) => s.id === supplierId);
       if (!target) return;
       updateDb((prev) => ({
@@ -1320,6 +1336,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       const nextPoSeq = Math.max(snapshot.counters?.poSeq ?? 100, 105 + snapshot.purchaseOrders.length) + 1;
       const po: PurchaseOrder = {
         ...poInput,
+        tracksPayments: true,
         storeId: poInput.storeId ?? activeStore.id,
         id: makeId('po'),
         poNumber: `PO-${new Date().getFullYear()}-${String(nextPoSeq).padStart(3, '0')}`,
@@ -1611,6 +1628,16 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     return settings;
   }, [activeOperator, isLocked]);
 
+  const savePosting = useCallback(async (input: PostRequest, id: string) => {
+    requireOwner();
+    const start = session.current;
+    if (entitlement.replacement || entitlement.grant?.status === 'retired') throw Error(entitlement.message);
+    await writer.transact(prev => {
+      if (start !== session.current) throw Error('Sign in again before saving.');
+      return postBusiness(prev,input,activeOperator.id,activeStore.id,id,new Date().toISOString(),activeShift?.id);
+    });
+  }, [requireOwner,writer,activeOperator.id,activeStore.id,activeShift,entitlement]);
+
   const authorizeOwner = useCallback(async (pin: string) => {
     const settings = requireOwner();
     const start = session.current;
@@ -1658,10 +1685,14 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     (patch: Partial<StoreSettings>) => {
       const settings = requireOwner();
       const current = dbRef.current;
+      if (patch.timezone !== undefined) {
+        try { new Intl.DateTimeFormat('en', {timeZone:patch.timezone}); }
+        catch { pushToast('Choose a valid time zone such as Asia/Colombo.', 'warn'); return false; }
+      }
       if ((patch.currencyCode && patch.currencyCode !== settings.currencyCode ||
            patch.currencySymbol && patch.currencySymbol !== settings.currencySymbol) &&
           (current.sales.length || current.shifts.length || current.purchaseOrders.length || current.storeCredits.length ||
-           current.creditPayments?.length || current.heldSales.length || current.styles.length || current.customers.length)) {
+           current.creditPayments?.length || current.auditLogs.some(a => a.business) || current.heldSales.length || current.styles.length || current.customers.length)) {
         pushToast('Currency cannot change after shop records exist. This would relabel existing amounts.', 'warn');
         return false;
       }
@@ -2029,6 +2060,11 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   const deleteStore = useCallback(
     (storeId: string) => {
       const prevStores = requireOwner().stores;
+      if (dbRef.current.auditLogs.some(a => a.business?.storeId === storeId) ||
+          dbRef.current.purchaseOrders.some(po => po.storeId === storeId)) {
+        pushToast('Keep this branch for posted entries and supplier balances.', 'warn');
+        return;
+      }
       if (dbRef.current.settings.operators.some(op => op.assignedStoreId === storeId)) {
         pushToast('Reassign staff before removing this branch.', 'warn');
         return;
@@ -2229,6 +2265,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     toggleStyleActive,
     adjustVariantStock,
     updateVariantReorder,
+    savePosting,
     upsertCustomer,
     deleteCustomer,
     upsertSupplier,

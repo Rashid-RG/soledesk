@@ -17,15 +17,20 @@ function toCsvRow(cells: unknown[]): string {
 
 // One row per event. Grand Total is the signed contribution to net sales.
 // Keep provider receipts separate from account and voucher movements.
-export function buildSalesCsv(sales: Sale[], settings: StoreSettings, report?: ReturnType<typeof financialReport>): string {
+export function buildSalesCsv(sales: Sale[], settings: StoreSettings, report?: ReturnType<typeof financialReport>, withCosts = false): string {
   const amount = (n: number | null | undefined) => Number.isSafeInteger(n) ? formatMoney(n!, '').replaceAll(',', '') : '';
+  const costFields = (id:string, revenue:number|null, skip = false) => {
+    if (!withCosts) return [];
+    const cost = skip ? 0 : report?.eventCosts.get(id);
+    return [amount(cost),amount(cost == null || revenue === null ? null : revenue-cost)];
+  };
   const field = (text?: string) => text && /^\s*[=+@-]/.test(text) ? "'" + text : text;
   const rows = [toCsvRow([
     'Date UTC','Invoice No','Invoice Type','Branch','Status','Customer','Customer Phone','Buyer TIN',
     'Items Qty','Subtotal','Discounts','Net Excl VAT','VAT amount','Est. SSCL','Grand Total',
     'Payment Methods','Cashier','Tax rates','Tax mode','Event ID','Original invoice total',
     'Returns','Replacements','Credit offset','Account repayment','Reference','Shift','Review',
-    ...methods.map(getTenderLabel),
+    ...methods.map(getTenderLabel), ...(withCosts ? ['Cost of goods sold','Gross profit'] : []),
   ])];
   for (const s of sales) {
     const voided = s.status === 'VOIDED';
@@ -41,8 +46,9 @@ export function buildSalesCsv(sales: Sale[], settings: StoreSettings, report?: R
       amount(voided ? 0 : s.ssclCents),amount(voided ? 0 : s.grandTotalCents),
       tenders,field(s.cashierName),rateText(s.items),s.receipt?.taxMode,s.id,amount(s.grandTotalCents),
       '','','','',field(s.tenders.map(t => t.reference).filter(Boolean).join(' | ')),s.shiftId,
-      report?.issues.filter(i => i.startsWith(s.receiptNo + ' ·')).join(' | '),
+      field(report?.issues.filter(i => i.startsWith(s.receiptNo + ' ·')).join(' | ')),
       ...methods.map(m => amount(voided ? 0 : s.tenders.reduce((n,t) => n + (t.method === m ? t.amountCents : 0),0))),
+      ...costFields(s.id,voided ? 0 : s.grandTotalCents-s.taxCents,voided),
     ]));
   }
   for (const e of report?.exchanges ?? []) {
@@ -60,6 +66,7 @@ export function buildSalesCsv(sales: Sale[], settings: StoreSettings, report?: R
       amount(e.returnTotalCents),amount(e.replacementTotalCents),amount(offset),'',field(e.issuedCreditCode ?? e.settlementReference),e.shiftId,
       report?.issues.filter(i => i.startsWith(e.exchangeNo + ' ·')).join(' | '),
       ...methods.map(m => amount((m === method ? settlement : 0) - (m === 'CREDIT' ? offset : 0))),
+      ...costFields(e.id,tax === null ? null : e.netDeltaCents-tax),
     ]));
   }
   for (const p of report?.payments ?? []) {
@@ -67,7 +74,7 @@ export function buildSalesCsv(sales: Sale[], settings: StoreSettings, report?: R
       p.createdAt,'','REPAYMENT',field(p.storeId),'',field(p.customerName),'','',0,'','','0.00','0.00','0.00','0.00',
       getTenderLabel(p.method),field(p.operatorName),'','',p.id,'','','','',amount(p.amountCents),
       field(p.reference),p.shiftId,report?.issues.filter(i => i.startsWith(p.id + ' ·')).join(' | '),
-      ...methods.map(() => '0.00'),
+      ...methods.map(() => '0.00'), ...costFields(p.id,0,true),
     ]));
   }
   return rows.join('\r\n');

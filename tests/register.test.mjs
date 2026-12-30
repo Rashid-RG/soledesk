@@ -212,6 +212,7 @@ test('owner approval protects staff changes and locking ends the settings sessio
   assert.equal(screen.queryByText('Staff'), null);
   await click('Customers');
   await screen.findByText('Customers & Loyalty');
+  assert.equal(screen.queryByText('Owner dashboard'), null);
   assert.equal(screen.queryByText('Export CSV'), null);
   await click('Suppliers');
   await screen.findByText(/Sign in as a manager to manage suppliers/);

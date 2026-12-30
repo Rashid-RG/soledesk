@@ -37,6 +37,7 @@ export type NavPage =
   | 'labels'
   | 'customers'
   | 'suppliers'
+  | 'business'
   | 'reports'
   | 'settings';
 
@@ -418,6 +419,8 @@ export interface PurchaseOrderLine {
 }
 
 export interface PurchaseOrder {
+  // Earlier versions did not record supplier payments.
+  tracksPayments?: boolean;
   id: string;
   storeId?: string;
   poNumber: string;
@@ -458,7 +461,22 @@ export interface ShiftSession {
   closedAt?: string;
 }
 
+export interface BusinessPosting {
+  kind: 'EXPENSE' | 'SUPPLIER_PAYMENT' | 'OPENING_PAID';
+  storeId: string;
+  day: string;
+  amountCents: number;
+  method: 'DRAWER' | 'BANK_TRANSFER' | 'CARD' | 'OTHER' | 'OPENING';
+  shiftId?: string;
+  category?: string;
+  poId?: string;
+  reference: string;
+  note: string;
+  reverses?: string;
+}
+
 export interface AuditLogEntry {
+  business?: BusinessPosting;
   id: string;
   operatorId: string;
   operatorName: string;
