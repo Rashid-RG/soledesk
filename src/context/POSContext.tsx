@@ -48,7 +48,10 @@ import { checkStaffPin, type StoredRegister } from '../storage/idbStore';
 import { RegisterWriter, type Change, type WriteState } from '../storage/registerWriter';
 import { RegisterGate, StorageNotice } from './RegisterGate';
 import { validateCheckout } from '../domain/checkout';
-import { readRollback } from '../storage/idbStore';
+import { confirmStartup, onTrial, switchRelease } from '../updates/runtime';
+import { checkUpdateBackup, updateBlock } from '../updates/safety';
+import type { Release } from '../updates/releases';
+import { readRegisterRevision, readRollback } from '../storage/idbStore';
 import { auditRecovery, enroll, inspect, prepareOwnerReset, prepareRestore, seal, type Backup } from '../storage/backup';
 import { AutomaticBackup, type BackupStatus } from '../storage/automaticBackup';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
@@ -158,6 +161,10 @@ interface POSContextValue {
     note?: string;
   }) => Promise<CreditPayment | null>;
 
+  release: {
+    blocked: string;
+    apply: (target: Release, rollback: boolean, pin: string) => Promise<void>;
+  };
   backup: {
     status: BackupStatus;
     configured: boolean;
@@ -221,7 +228,17 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     dbRef.current = snapshot;
     setDb(snapshot);
   }, setWriteState, store => automatic.schedule(store)));
-  const writing = writeState !== 'ready';
+  const [checkingBoot, setCheckingBoot] = useState(onTrial);
+  const [maintenance, setMaintenance] = useState(false);
+  const switching = useRef(false);
+  const writing = writeState !== 'ready' || maintenance || checkingBoot;
+
+  useEffect(() => {
+    if (!onTrial()) return;
+    void confirmStartup(initial.revision, initial.protection?.shopId)
+      .then(() => setCheckingBoot(false))
+      .catch(() => location.replace('/?update=interrupted'));
+  }, [initial]);
 
   const isOnline = useOnlineStatus();
 
@@ -233,6 +250,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   const [cartNote, setCartNote] = useState('');
 
   useEffect(() => {
+    if (checkingBoot) return;
     automatic.start(writer.current);
     // OS sleep can suspend a visible window without sending a browser lifecycle event.
     let lastTick = Date.now();
@@ -257,7 +275,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       window.removeEventListener('pageshow', wake);
       automatic.stop();
     };
-  }, [automatic, writer]);
+  }, [automatic, writer, checkingBoot]);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -1573,7 +1591,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   const unlockWithOperator = useCallback(async (id: string, pin: string) => {
     const settings = dbRef.current.settings;
     const op = settings.operators.find(o => o.id === id);
-    if (!isLocked || !op || !canSignIn(op, settings)) throw new Error('Select an available staff account.');
+    if (onTrial() || !isLocked || !op || !canSignIn(op, settings)) throw new Error('Select an available staff account.');
     await checkStaffPin('login-' + id, [op.pin], pin);
     const upgraded = needsPinUpgrade(op.pin) ? await protectPin(pin) : op.pin;
     const ok = await commitDb(prev => {
@@ -2112,7 +2130,37 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     },
   };
 
+  const release: POSContextValue['release'] = {
+    blocked: updateBlock(writer.current, !!cart.length, writing) ||
+      (backupStatus.busy ? 'Wait for backup verification.' :
+        !backupStatus.folder ? 'Choose a backup folder first.' : ''),
+    async apply(target, rollback, pin) {
+      if (release.blocked || switching.current) throw new Error(release.blocked || 'Update in progress.');
+      const store = writer.current;
+      const start = session.current;
+      switching.current = true;
+      setMaintenance(true);
+      try {
+        await authorizeOwner(pin);
+        const ready = async () => {
+          const revision = await readRegisterRevision();
+          if (start !== session.current || writer.current !== store || writer.unsaved || revision !== store.revision) {
+            throw new Error('Register changed. Check the shop before retrying.');
+          }
+        };
+        await ready();
+        checkUpdateBackup(store, await automatic.run());
+        await switchRelease(target, rollback, store.revision, store.protection!.shopId, ready);
+      } catch (error) {
+        switching.current = false;
+        setMaintenance(false);
+        throw error;
+      }
+    },
+  };
+
   const value: POSContextValue = {
+    release,
     writing,
     db,
     isOnline,
@@ -2182,6 +2230,9 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   return (
     <POSContext.Provider value={value}>
       <div inert={writing} className="contents">{children}</div>
+      {(maintenance || checkingBoot) && <div role="status" className="fixed inset-0 z-[101] grid place-items-center bg-white/95">
+        <p className="p-6 font-medium">Verifying shop and app files. Keep this window open…</p>
+      </div>}
       {writeState === 'saving' && (
         <div role="status" className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/20">
           <span className="rounded-lg bg-white p-4 shadow">Saving to this register…</span>

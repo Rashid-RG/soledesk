@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { appVersion } from '../updates/runtime';
 import { Delete, Lock, ShieldCheck, User } from 'lucide-react';
 import type { OperatorAccount, StoreBranch, StoreSettings } from '../types/pos';
 
@@ -116,6 +117,9 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
 
             <div>
               <h1 className="text-lg font-bold text-[#111827]">Sign in to open register</h1>
+              <p className="text-xs text-slate-500">SoleDesk {appVersion}</p>
+              {new URLSearchParams(window.location.search).get('update') === 'interrupted' &&
+                <p role="alert" className="text-amber-800 text-sm">The update did not finish. Your working version is still active.</p>}
               <p className="text-xs text-[#6B7280] mt-0.5">
                 {activeStore.name} · {activeStore.code} ({activeStore.registerId})
               </p>

@@ -1,3 +1,4 @@
+import versions from './versions.json';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { DocumentCounters, POSDatabaseSnapshot } from '../types/pos';
 import { ALL_RETAIL_CATEGORIES, registerDefaults, mainBranch } from '../data/shop';
@@ -5,9 +6,9 @@ import { hashPin, isHashedPin, matchesPin } from '../domain/pinCrypto';
 import { resolveOwner, sharedSettings, withLocalStaff } from '../domain/staff';
 
 const DB_NAME = 'soledesk-pos-db';
-const DB_VERSION = 3;
+const DB_VERSION = versions.database;
 const SNAPSHOT_KEY = 'active-snapshot';
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = versions.schema;
 
 export const COLLECTION_STORES = [
   'styles',

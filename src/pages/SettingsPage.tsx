@@ -25,7 +25,7 @@ import type {
 } from '../types/pos';
 import { ALL_RETAIL_CATEGORIES } from '../data/shop';
 import { BackupPanel } from '../components/BackupPanel';
-import { usePWAInstall } from '../hooks/usePWAInstall';
+import { ReleasePanel } from '../components/ReleasePanel';
 import { ManagerPinModal } from '../components/ManagerPinModal';
 import { hasMerchant } from '../domain/lankaQr';
 import { newPinError } from '../domain/pinCrypto';
@@ -50,7 +50,6 @@ export const SettingsPage: React.FC<{ openBackups?: boolean }> = ({ openBackups 
     pushToast,
   } = usePOS();
 
-  const { isInstallable, isInstalled, install } = usePWAInstall();
   const companyLogoInputRef = useRef<HTMLInputElement>(null);
   const branchLogoInputRef = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<SettingsTab>(openBackups ? 'app' : 'branches');
@@ -912,31 +911,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean }> = ({ openBackups 
       {tab === 'app' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           <BackupPanel />
-          <div className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-3">
-            <h2 className="text-base font-semibold text-[#111827]">Windows Counter Installation</h2>
-            <p className="text-xs text-[#6B7280] leading-relaxed">
-              Install SoleDesk as a standalone offline Windows desktop app via Microsoft Edge or Chrome.
-              For silent USB ESC/POS receipt printing and OPOS cash drawer kicks, the architecture wraps cleanly inside Tauri 2 (WebView2).
-            </p>
-            {isInstalled ? (
-              <p className="text-xs font-semibold text-[#15803D]">
-                Running in standalone installed app mode.
-              </p>
-            ) : isInstallable ? (
-              <button
-                type="button"
-                onClick={install}
-                className="min-h-[42px] px-4 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1F2937]"
-              >
-                Install Desktop App
-              </button>
-            ) : (
-              <p className="text-xs text-[#4B5563] bg-[#F6F7F9] border border-[#E2E6EC] rounded-lg px-3 py-2.5">
-                On Windows Edge/Chrome, click the install icon in the address bar (or Menu → Apps → Install SoleDesk).
-              </p>
-            )}
-          </div>
-
+          <ReleasePanel />
         </div>
       )}
 

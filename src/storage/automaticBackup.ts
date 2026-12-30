@@ -112,6 +112,7 @@ export class AutomaticBackup {
       await this.save(result);
       this.set({ last: this.current.protection?.generation === result.last?.generation ? result.last : undefined,
         folder: folder.directory.name || 'Backup folder', error: undefined });
+      return result.last;
     } catch (err) {
       retry = !requested;
       const message = err instanceof Error && !(err instanceof DOMException)

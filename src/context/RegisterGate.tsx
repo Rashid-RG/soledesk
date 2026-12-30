@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { onTrial } from '../updates/runtime';
 import { Recovery } from '../components/Recovery';
 import { ShopSetup } from '../components/ShopSetup';
 import { loadLocalSnapshot, type StoredRegister } from '../storage/idbStore';
@@ -46,6 +47,7 @@ export function RegisterGate({ children }: { children: (store: StoredRegister, c
         }
         const initial = await loadLocalSnapshot();
         if (!active) return;
+        if (!initial && onTrial()) throw new Error('Expected the existing shop.');
         setStore(initial);
         await lifetime;
       });

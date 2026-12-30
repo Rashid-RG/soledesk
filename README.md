@@ -148,6 +148,83 @@ npm run dev
 | `npm run build` | Build production bundle and PWA service worker to `dist/` |
 | `npm run preview` | Preview the production build locally |
 
+## Phase 5A • Install and update a Windows TEST counter
+
+### First installation
+
+1. Use the shop’s dedicated HTTPS address in a normal Edge or Chrome profile on
+   one Windows counter. Keep the address, browser and profile the same. A
+   different profile or origin has a separate database. If an existing shop
+   unexpectedly sees setup, stop and check the profile before entering anything.
+2. Register or sign in as the owner. Open **Settings → Windows App & Backups**.
+   Note the version and wait for **Offline files verified**. Create the recovery
+   key, keep it separately and choose a dedicated backup folder.
+3. Select **Install SoleDesk** or the browser’s install action. Open the installed
+   shortcut, sign in and check the shop name. Test a normal offline restart
+   before the first shift. Keep site data when removing the shortcut.
+4. For the first upgrade from Phase 4, close the shift, verify a backup away
+   from this device and retain the earlier build before publishing. With the
+   counter online, open the existing address, then close all SoleDesk windows.
+   Allow the browser to finish installing the loader. Reopen and verify the
+   version on the locked screen. If there is no version, allow more time with
+   every counter window closed and check again. Keep the counter out of use
+   until the version and records match. The first managed version establishes
+   the baseline. There is no in-app rollback to an unmanaged Phase 4 build.
+
+### Owner update and rollback
+
+- Open **Settings → Windows App & Backups → Check for updates**. The current
+  release stays selected during discovery. Finish payments, finish or hold
+  the basket and close all shifts before changing versions.
+- Choose **Update to …** and confirm the owner PIN. Both update and rollback
+  require a newly written and verified folder backup at the current database
+  revision. An unavailable folder blocks the switch. Confirm off-site sync
+  independently. Keep the window open during verification.
+- The app checks the artifact hashes, cached files, app pages, shop identity
+  and revision. The selected version changes only after the trial opens the
+  existing register and mounts the sign-in screen. An interrupted trial leaves
+  the prior version selected. Reopen the normal shortcut if the window closed.
+  A stalled trial has a 30-second startup timer.
+- Verify the version, last invoice and stock before opening another shift.
+  **Roll back to …** uses the previous compatible cached app, including offline
+  when the backup folder remains writable. It keeps the live ledger, staff,
+  balances and receipt numbers, including transactions after the update.
+  A successful rollback consumes that rollback slot. Shop data restoration
+  uses the separate backup recovery controls. Never clear site data to roll back.
+
+### Build and test the update path
+
+Use `npm run build` to produce the complete `dist/` directory, including
+`release.json`. Publish one complete build at the root of a dedicated HTTPS
+origin. Keep `sw.js`, the HTML, release metadata and web manifest revalidatable.
+Only serve artifacts from a trusted publisher. File hashes check completeness
+and consistency with that origin. This flow does not include independent
+publisher signatures or a native Windows installer.
+
+Use a new, increasing `x.y.z-test.n` version for each published TEST build.
+Never republish different bytes under one version. The browser manages the
+small loader separately from the app. Keep its cache protocol compatible.
+Database, schema and protocol changes require a separate migration plan.
+Use a different origin for the development server. Never run it against a
+shop profile.
+
+The browser drill below uses two local builds, temporary browser storage,
+synthetic payments and a substitute for the system folder picker. It also
+checks that a damaged download, failed backup and unbootable release leave
+the working app available. Use Node 24 and Python Playwright in a temporary
+checkout. The shell example leaves the baseline build in `dist/`.
+
+```bash
+npm ci
+python -m pip install playwright
+python -m playwright install chromium
+test_dir=$(mktemp -d)
+SOLEDESK_VERSION=0.5.0-test.2 npm run build
+cp -R dist "$test_dir/new"
+SOLEDESK_VERSION=0.5.0-test.1 npm run build
+python tests/updates.py dist "$test_dir/new"
+```
+
 ## Phase 4 counter checks
 
 The normal CI workflow runs the Node suite, type check, rules lint and build.

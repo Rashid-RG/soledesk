@@ -1,57 +1,63 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+// The browser can offer installation during setup or sign-in, before either button mounts.
+let offer: BeforeInstallPromptEvent | undefined;
+const listeners = new Set<() => void>();
+const standalone = window.matchMedia('(display-mode: standalone)');
+const isIOS = /iphone|ipad|ipod/i.test(window.navigator.userAgent);
+let installed = standalone.matches || !!(window.navigator as Navigator & { standalone?: boolean }).standalone;
+let busy = false;
+let hint = '';
+const snapshot = () => ({ isInstalled: installed, isInstallable: !!offer, isIOS, busy, hint, install });
+let current = snapshot();
+function notify() {
+  current = snapshot();
+  listeners.forEach(fn => fn());
+}
+function subscribe(fn: () => void) {
+  listeners.add(fn);
+  return () => { listeners.delete(fn); };
+}
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  offer = event as BeforeInstallPromptEvent;
+  hint = '';
+  notify();
+});
+window.addEventListener('appinstalled', () => {
+  installed = true;
+  offer = undefined;
+  hint = '';
+  notify();
+});
+standalone.addEventListener?.('change', event => {
+  if (event.matches) { installed = true; notify(); }
+});
+
+async function install() {
+  if (busy || installed || !offer) return;
+  const prompt = offer;
+  offer = undefined;
+  busy = true;
+  notify();
+  try {
+    await prompt.prompt();
+    const choice = await prompt.userChoice;
+    hint = choice.outcome === 'accepted' ? 'Waiting for the browser to finish installation.' :
+      'Installation cancelled. You can install later from the browser menu.';
+  } catch {
+    hint = 'Use the install option in the browser menu to try again.';
+  } finally {
+    busy = false;
+    notify();
+  }
 }
 
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
-  const [isIOS, setIsIOS] = useState(false);
-
-  useEffect(() => {
-    const isStandalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    setIsInstalled(isStandalone);
-
-    const ua = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(ua));
-
-    const handleBeforeInstall = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
-    };
-    const handleInstalled = () => {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
-    window.addEventListener('appinstalled', handleInstalled);
-    return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
-      window.removeEventListener('appinstalled', handleInstalled);
-    };
-  }, []);
-
-  const install = async () => {
-    if (!deferredPrompt) return false;
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-      return true;
-    }
-    return false;
-  };
-
-  return {
-    isInstallable: Boolean(deferredPrompt),
-    isInstalled,
-    isIOS,
-    install,
-  };
+  return useSyncExternalStore(subscribe, () => current);
 }
