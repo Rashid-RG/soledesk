@@ -25,6 +25,7 @@ import type {
 } from '../types/pos';
 import { ALL_RETAIL_CATEGORIES } from '../data/shop';
 import { BackupPanel } from '../components/BackupPanel';
+import { LicensePanel } from '../components/LicensePanel';
 import { ReleasePanel } from '../components/ReleasePanel';
 import { ManagerPinModal } from '../components/ManagerPinModal';
 import { hasMerchant } from '../domain/lankaQr';
@@ -32,9 +33,9 @@ import { newPinError } from '../domain/pinCrypto';
 import { isStarter } from '../domain/staff';
 import { ReceiptModal } from '../components/ReceiptModal';
 
-type SettingsTab = 'branches' | 'tax' | 'categories' | 'staff' | 'app';
+type SettingsTab = 'branches' | 'tax' | 'categories' | 'staff' | 'app' | 'license';
 
-export const SettingsPage: React.FC<{ openBackups?: boolean }> = ({ openBackups }) => {
+export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boolean }> = ({ openBackups, openLicense }) => {
   const {
     db,
     activeOperator,
@@ -52,7 +53,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean }> = ({ openBackups 
 
   const companyLogoInputRef = useRef<HTMLInputElement>(null);
   const branchLogoInputRef = useRef<HTMLInputElement>(null);
-  const [tab, setTab] = useState<SettingsTab>(openBackups ? 'app' : 'branches');
+  const [tab, setTab] = useState<SettingsTab>(openLicense ? 'license' : openBackups ? 'app' : 'branches');
   const [previewReceipt, setPreviewReceipt] = useState<Sale | null>(null);
 
   // Branch editor modal state
@@ -301,6 +302,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean }> = ({ openBackups 
             { id: 'categories', label: 'Products & Categories' },
             { id: 'staff', label: 'Staff' },
             { id: 'app', label: 'Windows App & Backups' },
+            { id: 'license', label: 'License' },
           ] as Array<{ id: SettingsTab; label: string }>
         ).map((t) => (
           <button
@@ -906,6 +908,8 @@ export const SettingsPage: React.FC<{ openBackups?: boolean }> = ({ openBackups 
           </section>
         </div>
       )}
+
+      {tab === 'license' && <LicensePanel openBackups={() => setTab('app')} />}
 
       {/* TAB 5: WINDOWS APP & BACKUPS */}
       {tab === 'app' && (

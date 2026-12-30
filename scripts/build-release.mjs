@@ -1,3 +1,4 @@
+import { buildIssuer } from './issuer-config.mjs';
 import { createHash } from 'node:crypto';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -13,5 +14,5 @@ for (const path of (await readdir('dist', { recursive: true })).sort()) {
   files[name] = createHash('sha256').update(await readFile(join('dist', path))).digest('hex');
 }
 if (!files['/index.html'] || !files['/manifest.webmanifest']) throw new Error('Missing app files');
-await writeFile('dist/release.json', JSON.stringify({ protocol: 1, version, ...formats, files }));
+await writeFile('dist/release.json', JSON.stringify({ protocol: 1, issuer: buildIssuer(), version, ...formats, files }));
 console.log('SoleDesk', version, Object.keys(files).length, 'offline files');

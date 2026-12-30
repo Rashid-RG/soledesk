@@ -1,3 +1,4 @@
+import { createDevice, type Device } from '../domain/license';
 import versions from './versions.json';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { DocumentCounters, POSDatabaseSnapshot } from '../types/pos';
@@ -303,6 +304,7 @@ export interface Rollback {
 }
 
 export interface RecoveryWrite {
+  license?: { publicKey: string; previous: number; serial: number; document: string; seen: number };
   protection?: Protection;
   rollback?: Rollback;
   resetLogin?: string;
@@ -376,6 +378,19 @@ export async function commitSnapshot(
       }
     }
     if (recovery?.protection) await meta.put(recovery.protection, 'protection');
+    if (!previous && recovery?.protection) await meta.put(true, 'replacement-profile');
+    if (recovery?.license) {
+      const change = recovery.license;
+      const device = await meta.get('license-device') as Device | undefined;
+      if (!device || device.publicKey !== change.publicKey || device.serial !== change.previous ||
+          change.serial <= device.serial) throw new Error('License changed. Review the latest file.');
+      await meta.put({ ...device, document: change.document, serial: change.serial,
+        seen: change.seen }, 'license-device');
+      const installed = await meta.get('license-device') as Device;
+      if (installed.document !== change.document || installed.serial !== change.serial) {
+        throw new Error('License verification failed.');
+      }
+    }
     if (recovery?.rollback) await meta.put(recovery.rollback, 'rollback');
     if (recovery?.resetLogin) await meta.delete('pin-attempts:login-' + recovery.resetLogin);
     await meta.put(revision, 'revision');
@@ -579,4 +594,29 @@ export async function checkLimited(scope: string, label: string, verify: () => P
   } finally {
     checkingPin = false;
   }
+}
+
+// A device key and license belong to one profile. They never enter shop exports or backup undo.
+export async function licenseDevice(managed: boolean, now = Date.now()): Promise<Device | undefined> {
+  const db = await getDB();
+  let proposed: Device | undefined;
+  if (!await db.count('meta', 'license-device')) {
+    if (await db.count('meta', 'license-enrolled')) throw new Error('Device key missing. Recover this counter.');
+    if (!managed) return;
+    proposed = await createDevice(!!await db.get('meta', 'replacement-profile'), now);
+  }
+  const tx = db.transaction('meta', 'readwrite', { durability: 'strict' });
+  void tx.done.catch(() => {}); // A failed request can reject both the request and transaction.
+  const existing = await tx.store.get('license-device') as Device | undefined;
+  const device = existing ?? proposed;
+  if (!device || !await tx.store.count('settings')) {
+    await tx.done;
+    throw new Error('Cannot verify this counter.');
+  }
+  if (!existing || now - device.seen >= 60000) {
+    device.seen = now;
+    await Promise.all([tx.store.put(device, 'license-device'),
+      existing ? undefined : tx.store.put(true, 'license-enrolled'), tx.done]);
+  } else await tx.done;
+  return device;
 }

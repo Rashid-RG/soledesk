@@ -1,3 +1,4 @@
+import { issuer } from '../storage/licensing';
 import { cleanExcept, compareRelease, promote, select, selection, stage, verifyCache,
   type Release, type Selection } from './releases';
 
@@ -21,6 +22,7 @@ export async function startLoader() {
   const state = await selection();
   const token = new URL(location.href).searchParams.get('sole-try');
   if (state?.trial?.client && token === state.trial.token && state.trial.target.version === appVersion) {
+    if ((state.trial.target.issuer ?? '') !== issuer) throw new Error('Unexpected publisher key.');
     ticket = token;
     await verifyCache(state.trial.target);
     // Load every lazy counter page from the candidate before promoting it.
@@ -31,7 +33,7 @@ export async function startLoader() {
     ]);
     return;
   }
-  if (!state || state.active.version !== appVersion) {
+  if (!state || (state.active.issuer ?? '') !== issuer || state.active.version !== appVersion) {
     throw new Error('The selected app version differs from this page. Close all SoleDesk windows and reopen normally.');
   }
   if (token) {
@@ -61,7 +63,7 @@ export async function confirmStartup(revision: number, shopId?: string) {
 
 export async function workingRelease() {
   const state = await selection();
-  if (!navigator.serviceWorker.controller || !state || state.active.version !== appVersion) {
+  if (!navigator.serviceWorker.controller || !state || (state.active.issuer ?? '') !== issuer || state.active.version !== appVersion) {
     throw new Error('Reopen the installed app before updating.');
   }
   return state;

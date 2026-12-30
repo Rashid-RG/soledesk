@@ -219,11 +219,109 @@ npm ci
 python -m pip install playwright
 python -m playwright install chromium
 test_dir=$(mktemp -d)
-SOLEDESK_VERSION=0.5.0-test.2 npm run build
+SOLEDESK_VERSION=0.5.1-test.2 npm run build
 cp -R dist "$test_dir/new"
-SOLEDESK_VERSION=0.5.0-test.1 npm run build
+SOLEDESK_VERSION=0.5.1-test.1 npm run build
 python tests/updates.py dist "$test_dir/new"
 ```
+
+## Phase 5B • Offline shop subscriptions
+
+One shop subscription covers one browser profile. The publisher verifies the owner
+and payment separately, then issues a signed file. The app checks this file offline.
+There is no automatic debit, hosted account service or remote switch for an offline PC.
+
+### Prepare a licensed TEST build
+
+Use Node 24 on the publisher machine. Run `init` once for a new TEST issuer.
+Keep the same issuer across all updates and renewals.
+
+```bash
+npm ci
+npm run license -- init
+npm run build:licensed
+```
+
+The default vault is `~/.soledesk-test-issuer`. To change it, set
+`SOLEDESK_ISSUER_HOME` to a private directory outside the checkout before
+initialization. The directory must be new and its parent must exist. The signing
+key and owner transfer files are unencrypted on disk. Restrict access to the
+publisher account, use encrypted storage and back up the whole vault after
+every issue. Use a single authoritative copy. A lost key or stale history can
+prevent renewals. Never send the vault to a shop or put it in source control.
+
+Distribute only the licensed `dist/` through the trusted TEST origin. A separate
+builder can use `npm run build` with `SOLEDESK_LICENSE_PUBLIC_KEY` pointing to a
+copy of `public.pem`. Without a public key the standard build and CI produce an
+unrestricted TEST evaluation for new profiles. That build cannot activate a shop.
+Use a distinct increasing release number for each distribution. A licensed app
+accepts updates and rollbacks with the same publisher key. When switching from
+evaluation to managed licensing the old evaluation version is dropped from rollback.
+
+### Activate and manage a shop
+
+1. Register the shop, create the owner recovery key and save a verified backup.
+   Open **Settings → License → Download counter request** and confirm the owner PIN.
+   Send only the `.solerequest` to the publisher. It carries the shop ID, public
+   keys, installed revision and a signature. Keep PINs and recovery keys private.
+2. The publisher checks the shop and owner independently, confirms payment for
+   paid changes and runs the appropriate command below. Use a fresh request
+   after each installation. Substitute the actual request filename.
+3. Send the resulting `counter.solelicense` from the printed revision directory
+   to the owner. For activation or replacement, deliver `owner.soletransfer`
+   separately for private off-counter storage. The transfer file authorizes a
+   device change. It cannot decrypt a backup.
+4. In **Settings → License**, select the signed license, review the plan and
+   date, then approve with the owner PIN. If a delivery fails, resend the latest
+   file from the vault. Do not issue another paid term for the same payment.
+
+```bash
+npm run license -- list
+npm run license -- activate shop.solerequest monthly
+npm run license -- renew shop.solerequest annual
+npm run license -- cancel shop.solerequest
+npm run license -- resume shop.solerequest
+```
+
+Both activation and renewal accept `monthly` or `annual`. Early renewal adds
+a calendar term to the remaining time. Late renewal starts at issue time.
+Dates use Sri Lanka time. Cancellation retains the paid term without grace.
+Resume before the term ends or renew afterward. Changes take effect on the
+counter when the owner installs the new file.
+
+The TEST defaults are a 30-day trial on a fresh shop, in-app reminders in the
+last 14 days and seven days of grace on active paid plans. After expiry, finish
+and close the existing shift. Opening another requires renewal. Records, backup
+and recovery remain available. If prompted, correct the system clock. A local
+time check helps detect accidental clock changes. Offline licensing depends on
+the integrity of the browser profile and cannot prevent deliberate local tampering.
+
+### Replace a counter
+
+Stop trading on the old device. Reconcile all payments, close shifts and take
+a verified backup if possible. Recover the existing shop in the licensed build
+on a fresh profile using the encrypted backup and recovery key. Issue a new
+recovery key and export the replacement request. Restored shops get no new
+trial and old licenses do not move with a backup.
+
+After verifying the owner and confirming the old counter is out of service,
+the publisher uses the latest owner transfer file and the new request.
+
+```bash
+npm run license -- replace replacement.solerequest owner.soletransfer --retired
+```
+
+Install the new license on the replacement and store the new transfer file.
+The subscription keeps its remaining time and cancellation status. The old
+transfer file no longer works. If the old profile is available, apply the
+generated `retired.solelicense` there. The publisher refuses renewals on the
+old device, but a disconnected counter cannot receive retirement automatically.
+Keep it out of use. Check restored invoices, stock and balances before reopening.
+
+Run `npm test` for issuer, storage and policy tests. With Python Playwright
+and Chromium installed, `python tests/licensing.py` builds a temporary issuer
+and exercises offline activation, expiry, renewal and two-profile replacement
+using synthetic data.
 
 ## Phase 4 counter checks
 

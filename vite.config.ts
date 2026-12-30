@@ -1,3 +1,4 @@
+import { buildIssuer } from './scripts/issuer-config.mjs';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
@@ -8,7 +9,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 export default defineConfig(() => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf8'));
   return {
-    define: { __SOLE_VERSION__: JSON.stringify(process.env.SOLEDESK_VERSION || pkg.version) },
+    define: { __SOLE_ISSUER__: JSON.stringify(buildIssuer()), __SOLE_VERSION__: JSON.stringify(process.env.SOLEDESK_VERSION || pkg.version) },
     plugins: [
       react(),
       tailwindcss(),

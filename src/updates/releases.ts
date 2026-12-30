@@ -1,6 +1,7 @@
 import formats from '../storage/versions.json';
 
 export interface Release {
+  issuer?: string;
   version: string;
   protocol: number;
   schema: number;
@@ -46,10 +47,13 @@ export function validateRelease(r: Release) {
 export function compareRelease(target: Release, active: Release) {
   validateRelease(target);
   validateRelease(active);
+  if (active.issuer && target.issuer !== active.issuer) {
+    throw new Error('The publisher key does not match. Keep this version and contact support.');
+  }
   const parts = versionParts(active.version);
   const delta = versionParts(target.version).map((n, i) => n - parts[i]).find(n => n !== 0);
   if (delta) return Math.sign(delta);
-  if (target.version !== active.version || Object.keys(target.files).length !== Object.keys(active.files).length ||
+  if (target.version !== active.version || (target.issuer ?? '') !== (active.issuer ?? '') || Object.keys(target.files).length !== Object.keys(active.files).length ||
       Object.entries(target.files).some(([path, hash]) => active.files[path] !== hash)) {
     throw new Error('Different files use the same version number. Keep the current version.');
   }
@@ -124,5 +128,5 @@ export function promote(state: Selection, version: string, token: string): Selec
       (trial.rollback && (!state.previous || compareRelease(trial.target, state.previous) !== 0))) {
     throw new Error('This update is no longer selected. Reopen SoleDesk.');
   }
-  return { active: trial.target, previous: trial.rollback ? undefined : state.active };
+  return { active: trial.target, previous: trial.rollback || (trial.target.issuer ?? '') !== (state.active.issuer ?? '') ? undefined : state.active };
 }

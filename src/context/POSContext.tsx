@@ -54,6 +54,9 @@ import type { Release } from '../updates/releases';
 import { readRegisterRevision, readRollback } from '../storage/idbStore';
 import { auditRecovery, enroll, inspect, prepareOwnerReset, prepareRestore, seal, type Backup } from '../storage/backup';
 import { AutomaticBackup, type BackupStatus } from '../storage/automaticBackup';
+import { useLicense } from '../hooks/useLicense';
+import { inspectLicense, issuer, requestLicense, type LicenseStatus } from '../storage/licensing';
+import type { Grant } from '../domain/license';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
 export interface ToastMessage {
@@ -161,6 +164,14 @@ interface POSContextValue {
     note?: string;
   }) => Promise<CreditPayment | null>;
 
+  licensing: {
+    managed: boolean;
+    status: LicenseStatus;
+    shop?: string;
+    request: (pin: string) => Promise<string>;
+    review: (document: string) => Promise<Grant>;
+    apply: (document: string, pin: string) => Promise<void>;
+  };
   release: {
     blocked: string;
     apply: (target: Release, rollback: boolean, pin: string) => Promise<void>;
@@ -241,6 +252,8 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   }, [initial]);
 
   const isOnline = useOnlineStatus();
+  const shop = writer.current.protection?.shopId;
+  const { status: entitlement, refresh: refreshLicense } = useLicense(shop, checkingBoot);
 
   // Active basket state
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -536,6 +549,10 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       pushToast('Open a shift in Reports before taking payment.', 'warn');
       return false;
     }
+    if (entitlement.replacement || entitlement.grant?.status === 'retired') {
+      pushToast(entitlement.message, 'warn');
+      return false;
+    }
     const total = calculateCartTotals(cart, dbRef.current.settings, cartDiscount, loyaltyPointsToRedeem);
     const draft: HeldSale = {
       id: makeId('checkout'), label: 'Payment in progress', createdAt: new Date().toISOString(),
@@ -543,7 +560,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       checkout: { storeId: activeStore.id, shiftId: activeShift.id, totalCents: total.grandTotalCents },
     };
     return commitDb(prev => ({ ...prev, heldSales: [draft, ...prev.heldSales] }));
-  }, [isLocked, cart, activeShift, activeStore.id, cartDiscount, loyaltyPointsToRedeem,
+  }, [isLocked, cart, activeShift, activeStore.id, entitlement, cartDiscount, loyaltyPointsToRedeem,
     selectedCustomerId, cartNote, commitDb, pushToast]);
 
   const cancelCheckout = useCallback(async () => {
@@ -1478,6 +1495,14 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         return;
       }
       const now = new Date().toISOString();
+      const start = session.current;
+      const license = await refreshLicense();
+      if (!license.allowShift) {
+        pushToast(license.message, 'warn');
+        return;
+      }
+      if (isLocked || start !== session.current || dbRef.current.settings.activeStoreId !== activeStore.id ||
+          dbRef.current.shifts.some(s => s.status === 'OPEN' && (!s.storeId || s.storeId === activeStore.id))) return;
       const shift: ShiftSession = {
         id: makeId('shift'),
         storeId: activeStore.id,
@@ -1503,7 +1528,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
       if (!saved) return;
       pushToast(`Opened shift at ${activeStore.name}`, 'ok');
     },
-    [activeShift, activeOperator, activeStore, commitDb, pushToast],
+    [activeShift, activeOperator, activeStore, isLocked, refreshLicense, commitDb, pushToast],
   );
 
   const addCashAdjustment = useCallback(
@@ -2130,6 +2155,45 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     },
   };
 
+  const licenseShop = () => {
+    requireOwner();
+    if (!shop || !writer.current.protection?.resetVerifier || !issuer) {
+      throw new Error('Configure the TEST issuer and owner recovery key first.');
+    }
+    return shop;
+  };
+  const licensing: POSContextValue['licensing'] = {
+    managed: !!issuer, status: entitlement, shop,
+    async request(pin) {
+      const start = session.current;
+      await authorizeOwner(pin);
+      const id = licenseShop();
+      const request = await requestLicense(id);
+      if (session.current !== start || writer.current.protection?.shopId !== id) throw new Error('Sign in again.');
+      return request;
+    },
+    async review(document) {
+      const start = session.current;
+      const { grant } = await inspectLicense(document, licenseShop());
+      if (session.current !== start) throw new Error('Sign in again.');
+      return grant;
+    },
+    async apply(document, pin) {
+      const start = session.current;
+      const store = writer.current;
+      await authorizeOwner(pin);
+      const { grant, change } = await inspectLicense(document, licenseShop());
+      if (start !== session.current || store !== writer.current || writer.unsaved) {
+        throw new Error('Register changed. Review the license again.');
+      }
+      if (grant.status === 'retired' && (cart.length || store.snapshot.shifts.some(s => s.status === 'OPEN') ||
+          store.snapshot.heldSales.some(s => s.checkout))) throw new Error('Finish sales and close shifts before retiring this counter.');
+      await writer.transact(prev => auditRecovery(prev, 'LICENSE_UPDATED',
+        'Applied ' + grant.plan + ' subscription revision ' + grant.serial + ' (' + grant.status + ')'), { license: change });
+      await refreshLicense();
+    },
+  };
+
   const release: POSContextValue['release'] = {
     blocked: updateBlock(writer.current, !!cart.length, writing) ||
       (backupStatus.busy ? 'Wait for backup verification.' :
@@ -2160,6 +2224,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   };
 
   const value: POSContextValue = {
+    licensing,
     release,
     writing,
     db,

@@ -8,3 +8,9 @@ coverage/
 .env*
 !.env.example
 .aistudio/
+
+# Keep TEST publisher and shop credentials outside source control
+*.pk8
+*.soletransfer
+*.solerequest
+*.solelicense

@@ -122,6 +122,7 @@ const POSShell: React.FC = () => {
     switchStore,
     lowStockStyleCount,
     backup,
+    licensing,
     isOnline,
     lockCounter,
     verifyManagerPin,
@@ -129,6 +130,7 @@ const POSShell: React.FC = () => {
   } = usePOS();
 
   const [activePage, setActivePage] = useState<NavPage>('register');
+  const [openLicense, setOpenLicense] = useState(false);
   const [openBackups, setOpenBackups] = useState(false);
   const [labelStyleId, setLabelStyleId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -152,6 +154,7 @@ const POSShell: React.FC = () => {
       return;
     }
     setOpenBackups(false);
+    setOpenLicense(false);
     setActivePage(page);
     setMobileNavOpen(false);
   };
@@ -360,11 +363,23 @@ const POSShell: React.FC = () => {
               {backup.status.error ? 'Backup needs attention. Changes are saved on this counter.' :
                 !backup.canReset ? 'Set up your owner recovery key.' : 'Choose a folder for automatic backups.'}
               {owner && <button className="ml-2 font-semibold underline" onClick={() => {
+                setOpenLicense(false);
                 setOpenBackups(true);
                 setActivePage('settings');
               }}>Open backups</button>}
             </div>
           )}
+        {licensing.status.message && !inPayment && activePage !== 'settings' &&
+          (owner || !licensing.status.allowShift) && (
+          <div role="status" className="no-print bg-amber-50 px-5 py-2 text-xs text-amber-950">
+            <span>{owner ? licensing.status.message : 'Ask the owner to check the subscription before the next shift.'}</span>
+            {owner && <button className="ml-2 font-semibold underline" onClick={() => {
+              setOpenLicense(true);
+              setOpenBackups(false);
+              setActivePage('settings');
+            }}>Manage license</button>}
+          </div>
+        )}
         <main className="flex-1 min-h-0 overflow-y-auto">
           <Suspense
             fallback={
@@ -388,7 +403,7 @@ const POSShell: React.FC = () => {
             {activePage === 'customers' && <CustomersPage />}
             {activeOperator.role === 'manager' && activePage === 'suppliers' && <SuppliersPage />}
             {activePage === 'reports' && <ReportsPage />}
-            {owner && activePage === 'settings' && <SettingsPage openBackups={openBackups} />}
+            {owner && activePage === 'settings' && <SettingsPage openBackups={openBackups} openLicense={openLicense} />}
           </Suspense>
         </main>
       </div>

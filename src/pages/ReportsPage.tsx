@@ -29,6 +29,7 @@ export const ReportsPage: React.FC = () => {
     db,
     activeOperator,
     activeShift,
+    licensing,
     activeStore,
     openShift,
     addCashAdjustment,
@@ -253,7 +254,8 @@ export const ReportsPage: React.FC = () => {
                   <h2 className="text-base font-semibold text-[#111827]">No Open Register Shift</h2>
                 </div>
                 <p className="text-xs text-[#6B7280]">
-                  Enter starting cash drawer float to open a new register session.
+                  {licensing.status.allowShift ? 'Enter starting cash drawer float to open a new register session.' :
+                    licensing.status.message}
                 </p>
                 <div className="flex items-center gap-2">
                   <input
@@ -264,6 +266,7 @@ export const ReportsPage: React.FC = () => {
                   />
                   <button
                     type="button"
+                    disabled={!licensing.status.allowShift}
                     onClick={() => openShift(parsePaymentCents(floatInput))}
                     className="min-h-[42px] px-5 rounded-lg bg-[#0F766E] text-white text-sm font-semibold"
                   >

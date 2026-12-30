@@ -24,6 +24,18 @@ test('TEST versions compare numerically and immutable version numbers cannot be 
   assert.throws(() => validateRelease({ ...active, version: '0.5.1' }), /TEST/);
 });
 
+test('managed updates retain issuer trust and cannot roll back to evaluation', () => {
+  const licensed = { ...target, issuer: 'keyA' };
+  const newer = { ...licensed, version: '0.5.0-test.11' };
+  assert.throws(() => compareRelease(active, licensed), /publisher/);
+  assert.throws(() => compareRelease({ ...newer, issuer: 'keyB' }, licensed), /publisher/);
+  assert.equal(compareRelease(newer, licensed), 1);
+  const trial = { token: 'ok', target: licensed, rollback: false, revision: 1, shopId: 'test', client: 'window' };
+  const next = promote({ active, trial }, licensed.version, 'ok');
+  assert.equal(next.previous, undefined);
+  assert.deepEqual(promote({ active: licensed, trial: { ...trial, target: newer } }, newer.version, 'ok').previous, licensed);
+});
+
 test('incompatible data formats, incomplete manifests and foreign files cannot be staged', () => {
   for (const change of [{ database: 4 }, { schema: 3 }, { protocol: 2 }]) {
     assert.throws(() => validateRelease({ ...target, ...change }), /migration/);
