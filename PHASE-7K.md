@@ -9,7 +9,8 @@ Open **SoleDesk-Device-Check.html** from the extracted TEST package in Edge or C
 1. Choose the receipt width and print the sample. Print a sample box label on the intended stock. Use actual size with browser headers and footers off. Check both edges, Rs. 2,500 received, Rs. 500 change and the UK 7/8 size.
 2. Use a keyboard-mode scanner with Enter as its suffix. Scan each sample twice. Each pass should add one match. If a scan is rejected, check keyboard layout, print darkness, scale and alignment. Reset and repeat both scans.
 3. Start the timer, put the PC to sleep for at least 30 seconds, then wake it and scan the receipt once. Confirm only if Windows actually slept and the count increased by one.
-4. Choose **Save trial report**. Keep the JSON with the printer, driver, scanner and Windows version used for the test. The report contains counts, selected formats, time and operator confirmations. It omits scanned text, shop records and keys. A report from automation cannot establish physical acceptance.
+4. For 0.7.12-test.1 and later, complete the practice drawer count in the [equipment guide](PHASE-7M.md) and confirm the latch check.
+5. Choose **Save trial report**. Keep the JSON with the printer, driver, scanner and Windows version used for the test. The report contains counts, selected formats, time and operator confirmations. It omits scanned text, shop records and keys. A report from automation cannot establish physical acceptance.
 
 ## Run a shop day
 

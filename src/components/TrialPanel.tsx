@@ -42,6 +42,15 @@ function RecoveryDrill() {
       <strong>File rebuilt in memory · Totals verified</strong>
       <p>{localTime(result.savedAt)} SL time · File revision {result.revision} · Counter revision at check {result.current}</p>
       <p>{result.invoices} invoices · {result.units} units · {result.customers} customers</p>
+      {result.current !== backup.revision ?
+        <p className="text-amber-900">The counter changed after this check. Run the drill again.</p> :
+        result.differences.length ?
+          <div className="text-amber-950">
+            <strong>Review differences before recovery</strong>
+            <p>{result.differences.join(' · ')}</p>
+            <p>Keep both copies. Check later transactions and unsent branch changes with the owner.</p>
+          </div> :
+          <p>Business records match this counter.</p>}
       {!result.branch && <p className="text-red-800">This file is for another branch.</p>}
       {result.revision!==result.current && <p className="text-amber-900">Revisions differ. Reconcile intervening invoices before any real recovery.</p>}
       {result.pending && <p className="text-red-800">Unfinished payment found. Check payment records before collecting again.</p>}

@@ -416,6 +416,11 @@ def run(pw, directory, url):
         assert sum(s['grandTotalCents'] for s in end['sales']) == 10100000
         assert not errors, errors
         print('PASS eight simulated hours, 96 additional offline sales, Rs. 53,000 drawer, zero variance')
+        if '--candidate' in sys.argv:
+            from shop_trial import recover_closed_shift
+            btn('Settings')
+            recover_closed_shift(p,btn,visible,url,pw)
+            assert not errors, errors
     except Exception:
         if not p.is_closed():
             print(p.locator('body').inner_text(timeout=1000)[-1200:])

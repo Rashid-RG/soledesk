@@ -17,6 +17,13 @@ $setup = $package[0].FullName
 $expected = (Get-Content -LiteralPath "$setup.sha256").Split(' ')[0]
 if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne $expected) { throw 'Installer changed.' }
 $fingerprint = Get-Content -LiteralPath 'package/TEST-signer.txt'
+$candidate = Get-Content -LiteralPath 'package/TEST-candidate.json' -Raw | ConvertFrom-Json
+$version = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version
+$kitHash = (Get-FileHash -LiteralPath 'package/SoleDesk-Device-Check.html' -Algorithm SHA256).Hash
+if ($candidate.format -ne 1 -or $candidate.channel -ne 'TEST' -or $candidate.commercialRelease -ne $false -or
+    $candidate.version -ne $version -or $candidate.edition -ne 'Evaluation' -or
+    $candidate.signer -ne $fingerprint -or $candidate.sha256.setup -ne $expected -or
+    $candidate.sha256.deviceCheck -ne $kitHash) { throw 'Wrong candidate or device check.' }
 function Assert-TestSigner([string]$Path) {
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
     $cert = [System.Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($Path)
@@ -38,6 +45,19 @@ New-Item -ItemType Directory -Path $profile -Force | Out-Null
 $sentinel = Join-Path $profile 'fixture.txt'
 Set-Content -LiteralPath $sentinel -Value 'preserve'
 $binding = Get-ItemProperty -LiteralPath $meta
+$launcherHash = (Get-FileHash -LiteralPath "$app\SoleDesk.exe" -Algorithm SHA256).Hash
+if ($launcherHash -ne $candidate.sha256.launcher -or $binding.Payload -ne $candidate.sha256.payload -or
+    $binding.Version -ne $version.Replace('-test.', '.')) { throw 'Installed candidate differs from package.' }
+# Even supplying the disposable fingerprint and checksum must never qualify this build.
+$refused = $false
+try {
+    & ./windows/verify-commercial.ps1 -Installer $setup -Launcher "$app\SoleDesk.exe" -Uninstaller "$app\Uninstall.exe" -PublisherCertificateSha256 $fingerprint -InstallerSha256 $expected
+} catch {
+    if ($_.Exception.Message -ne 'Commercial review refused a TEST component.') { throw }
+    $refused = $true
+}
+if (-not $refused) { throw 'Commercial signing review accepted the TEST build.' }
+Write-Host 'PASS candidate identity, embedded payload and commercial signing refusal'
 foreach ($field in @('Version','Publisher','Payload')) {
     $invalid = if ($field -eq 'Version') { '99.0.0.0' } else { 'changed' }
     Set-ItemProperty -LiteralPath $meta -Name $field -Value $invalid

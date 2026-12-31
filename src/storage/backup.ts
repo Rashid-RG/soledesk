@@ -234,6 +234,45 @@ export function auditSnapshot(snapshot:POSDatabaseSnapshot) {
   return totals({...snapshot,settings:sharedSettings(snapshot.settings)});
 }
 
+// Compare portable records by ID, independent of IndexedDB traversal order.
+// Keep comparison data local. Return only affected groups, never row contents.
+export function recoveryDifferences(current: POSDatabaseSnapshot, copy: POSDatabaseSnapshot) {
+  const changed: string[] = [];
+  const labels: Record<typeof COLLECTION_STORES[number], string> = {
+    styles:'Products', variants:'Box sizes and stock', movements:'Stock movements',
+    sales:'Invoices and payments', heldSales:'Held baskets', exchanges:'Exchanges and returns',
+    storeCredits:'Store credit', customers:'Customer accounts and loyalty', suppliers:'Suppliers',
+    purchaseOrders:'Purchase orders', stockTransfers:'Transfers', creditPayments:'Credit payments',
+    shifts:'Drawer shifts', auditLogs:'Audit history', syncOutbox:'Sync queue',
+  };
+  for (const name of COLLECTION_STORES) {
+    const rows = current[name] ?? [];
+    const saved = new Map<string,unknown>();
+    for (const row of copy[name] ?? []) saved.set(row.id,row);
+    if (saved.size !== rows.length || rows.some(row => !sameRecord(row, saved.get(row.id)))) {
+      changed.push(labels[name]);
+    }
+  }
+  if (!sameRecord(current.counters,copy.counters)) changed.push('Document numbers');
+  if (!sameRecord(sharedSettings(current.settings),sharedSettings(copy.settings))) changed.push('Shop settings');
+  return changed;
+}
+
+// Undefined optional fields disappear on backup. Keep list order within a
+// record (invoice lines and tenders), but ignore object property order.
+function sameRecord(a: unknown,b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length &&
+    a.every((value,i) => sameRecord(value,b[i]));
+  if (Array.isArray(b)) return false;
+  const left = a as Record<string,unknown>, right = b as Record<string,unknown>;
+  for (const key of Object.keys(left)) {
+    if (left[key] !== undefined && (!Object.hasOwn(right,key) || !sameRecord(left[key],right[key]))) return false;
+  }
+  return Object.keys(right).every(key => right[key] === undefined || Object.hasOwn(left,key) && left[key] !== undefined);
+}
+
 // The rehearsal has no commit path. Exercise decryption, normalization and reconciliation
 // using the supplied file and recovery key. Return only counts to the owner screen.
 export async function rehearseRestore(store:StoredRegister,bytes:Uint8Array<ArrayBuffer>,code:string) {
@@ -249,6 +288,7 @@ export async function rehearseRestore(store:StoredRegister,bytes:Uint8Array<Arra
   const restored=materialize(backup,store.snapshot.settings);
   return {
     savedAt:backup.savedAt,revision:backup.revision,current:store.revision,
+    differences:recoveryDifferences(store.snapshot,restored),
     invoices:restored.sales.length,units:backup.totals.stock,customers:restored.customers.length,
     pending:restored.heldSales.some(h=>!!h.checkout),linked:!!restored.settings.network,
     branch:restored.settings.activeStoreId===store.snapshot.settings.activeStoreId,

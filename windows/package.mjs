@@ -1,3 +1,4 @@
+import { candidateEvidence, checkCandidate } from './candidate.mjs';
 import { verifyRelease } from '../src/updates/signed.ts';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
@@ -102,6 +103,17 @@ END`);
   writeFileSync(join(output,name),bytes);
   writeFileSync(join(output,name+'.sha256'),sha(bytes)+'  '+name+'\n');
   writeFileSync(join(output,'TEST-signer.txt'),cert.fingerprint256.replaceAll(':','')+'\n');
+  const inputs = {
+    version, edition, manifest, signer:cert.fingerprint256.replaceAll(':',''),
+    setup:bytes, launcher:readFileSync(local('SoleDesk.exe')),
+    kit:readFileSync('build/SoleDesk-Device-Check.html'),
+  };
+  const evidence = join(output,'TEST-candidate.json');
+  writeFileSync(evidence,JSON.stringify(candidateEvidence(inputs),null,2)+'\n');
+  checkCandidate(JSON.parse(readFileSync(evidence)),{
+    ...inputs,setup:readFileSync(join(output,name)),kit:readFileSync(join(output,'SoleDesk-Device-Check.html')),
+  });
+  console.log('PASS TEST candidate evidence and package readback');
   console.log('TEST only. Never install the test certificate. Package:',join(output,name));
 } finally {
   rmSync(folder,{force:true,recursive:true});

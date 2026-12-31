@@ -13,22 +13,24 @@ export function matchesBox(v:ShoeVariant, style:ShoeStyle, query:string) {
   const size = normalize(v.sizeLabel || (v.euSize ? 'EU ' + v.euSize : 'One Size'));
   const text = normalize([style.name,style.brand,style.styleCode,style.category,style.group,
     v.sku,v.barcode,v.colorway,v.width,size].join(' '));
-  return normalize(query).split(' ').every(t => matchesTerm(v,size,text,t));
+  const sizes = size.split(' ');
+  return normalize(query).split(' ').every(t => matchesTerm(v,sizes,text,t));
 }
 
-function matchesTerm(v:ShoeVariant, size:string, text:string, term:string) {
-  return isSize(term) ? size.split(' ').includes(term) :
+function matchesTerm(v:ShoeVariant, sizes:string[], text:string, term:string) {
+  return isSize(term) ? sizes.includes(term) :
     isWidth(term) ? v.width.toLowerCase() === term : text.includes(term);
 }
 
 // Register transactions replace changed variants. Reuse the normalized search fields
 // of unchanged boxes without retaining discarded snapshots.
-const searchRows=new WeakMap<ShoeVariant,{item:ShoeVariant;text:string;size:string}>();
+type SearchRow = {item:ShoeVariant; text:string; sizes:string[]};
+const searchRows=new WeakMap<ShoeVariant,SearchRow>();
 function searchRow(item:ShoeVariant) {
   let row=searchRows.get(item);
   if (!row) {
     const size=normalize(item.sizeLabel || (item.euSize ? 'EU '+item.euSize : 'One Size'));
-    row={item,size,text:normalize([item.sku,item.barcode,item.colorway,item.width,size].join(' '))};
+    row={item,sizes:size.split(' '),text:normalize([item.sku,item.barcode,item.colorway,item.width,size].join(' '))};
     searchRows.set(item,row);
   }
   return row;
@@ -39,7 +41,7 @@ export function indexRegister(styles: ShoeStyle[], variants: ShoeVariant[]) {
   const catalog = new Map(styles.map(style => [style.id, {
     style,
     text: normalize([style.brand, style.name, style.category, style.styleCode, style.group].join(' ')),
-    rows: [] as { item: ShoeVariant; text: string; size: string }[],
+    rows: [] as SearchRow[],
   }]));
   for (const item of variants) {
     // Include archived records in the ambiguity check. A label can still be on a box.
@@ -56,19 +58,31 @@ export function indexRegister(styles: ShoeStyle[], variants: ShoeVariant[]) {
 
 export function findProducts(index: ReturnType<typeof indexRegister>, query: string, category: string, available: boolean) {
   const text = normalize(query);
-  const terms = text.split(' ').filter(Boolean);
+  const terms = text.split(' ').filter(Boolean).map(term => ({
+    term, size: isSize(term), width: isWidth(term),
+  }));
   const results = [];
   for (const { style, text: description, rows } of index.catalog.values()) {
     if (!style.active || (category !== 'All' && category !== style.category)) continue;
-    const remaining = terms.filter(t => isSize(t) || isWidth(t) || !description.includes(t));
+    const remaining = terms.filter(t => t.size || t.width || !description.includes(t.term));
     // All requested attributes must belong to one real variant.
-    const matches = rows.filter(({item, size, text}) => (!available || item.stockQty > 0) &&
-      remaining.every(t => matchesTerm(item,size,text,t)));
-    if (!matches.length && (available || remaining.length)) continue;
-    const total = matches.reduce((n, row) => n + row.item.stockQty, 0);
-    const first = (matches.find(row => row.item.stockQty > 0) ?? matches[0])?.item;
+    // Avoid a per-style array and repeated scans for each keypress.
+    let first: ShoeVariant | undefined;
+    let total = 0, pricesVary = false;
+    boxes: for (const row of rows) {
+      const item = row.item;
+      if (available && item.stockQty <= 0) continue;
+      for (const {term,size,width} of remaining) {
+        if (size ? !row.sizes.includes(term) :
+            width ? item.width.toLowerCase() !== term : !row.text.includes(term)) continue boxes;
+      }
+      total += item.stockQty;
+      if (first && (first.priceOverrideCents ?? style.retailPriceCents) !==
+        (item.priceOverrideCents ?? style.retailPriceCents)) pricesVary = true;
+      if (!first || (first.stockQty <= 0 && item.stockQty > 0)) first = item;
+    }
+    if (!first && (available || remaining.length)) continue;
     const price = first?.priceOverrideCents ?? style.retailPriceCents;
-    const pricesVary = matches.some(({ item }) => (item.priceOverrideCents ?? style.retailPriceCents) !== price);
     const rank = style.styleCode.toLowerCase() === text ? 0 :
       style.name.toLowerCase().startsWith(text) ? 1 : 2;
     results.push({ style, first, total, rank, price, pricesVary, filtered: !!remaining.length || available });

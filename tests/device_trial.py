@@ -56,10 +56,25 @@ def run(browser):
         page.get_by_text('Rescanned after',exact=False).wait_for()
         page.get_by_text('Checks pending').wait_for()
         page.get_by_role('checkbox').last.check()
+        amount=page.get_by_label('Counted practice cash (LKR)')
+        amount.fill('7500')
+        page.get_by_text('Count again.',exact=False).wait_for()
+        with page.expect_download() as pending:
+            click('Save trial report')
+        assert json.loads(pending.value.path().read_text())['result']=='Review required'
+        amount.fill('7,000.00')
+        page.get_by_label('I opened and closed',exact=False).check()
+        amount.fill('7000')
+        assert not page.get_by_label('I opened and closed',exact=False).is_checked()
+        page.get_by_label('I opened and closed',exact=False).check()
         with page.expect_download() as download:
             click('Save trial report')
         report=json.loads(download.value.path().read_text())
         assert report['result']=='Operator checks complete'
+        assert report['drawerBalanced'] and report['operatorConfirmedDrawer']
+        assert '7000' not in str(report)
+        click('Reset checks')
+        assert amount.is_disabled() and not amount.input_value()
         assert report['scans']=={'receipt':4,'label':2}
         assert all(s not in str(report) for s in ['TEST-7001','WRONG-CODE','78000780'])
         assert not page.evaluate('dbOpened') and not errors,errors

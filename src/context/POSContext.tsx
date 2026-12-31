@@ -184,6 +184,7 @@ interface POSContextValue {
   };
   backup: {
     status: BackupStatus;
+    revision: number;
     checkedAt?: string;
     rehearse:(file:File,code:string)=>ReturnType<typeof rehearseRestore>;
     testKey:(code:string)=>Promise<void>;
@@ -285,7 +286,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     const wake = (event: PageTransitionEvent) => { if (event.persisted) resume(); };
     const flush = () => {
       if (document.visibilityState === 'visible') resume();
-      if (document.visibilityState === 'hidden' && writer.current.protection) void automatic.run();
+      if (document.visibilityState === 'hidden' && writer.current.protection) void automatic.flushOnHide();
     };
     document.addEventListener('visibilitychange', flush);
     document.addEventListener('resume', resume);
@@ -1790,6 +1791,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   // Single-counter pilot. Only verified whole-shop restores may replace the ledger.
   const backup: POSContextValue['backup'] = {
     status: backupStatus,
+    revision: writer.current.revision,
     checkedAt: writer.current.protection?.checkedAt,
     async rehearse(file,code) {
       requireOwner();

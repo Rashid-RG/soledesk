@@ -126,3 +126,17 @@ license issuance. Verify all three signatures on clean Windows without
 installing new trust roots. Complete key recovery and backup drills, confirm
 physical devices and owner handover, and obtain release approval. There is
 no production signing or publishing path in this TEST workflow.
+
+## Candidate evidence and commercial signing review
+
+Build in a clean checkout to keep earlier installers separate. Each TEST package includes **TEST-candidate.json** with the edition, release number, storage versions, temporary signer fingerprint and SHA-256 hashes of the installer, launcher, device kit and embedded release manifest. The disposable Windows drill compares those values to the installed files and registry binding. Files supplied together are not independent proof of publisher identity.
+
+For future production preparation, keep signing outside this TEST workflow. In a controlled publisher build, sign the launcher and generated uninstaller before embedding, then sign the finished installer. Use the approved commercial certificate and timestamp service. Record the expected installer digest and certificate SHA-256 fingerprint through an independent channel. Never reuse the license issuer or a TEST certificate.
+
+On a clean Windows review host, use PowerShell 7 with the three matching files from the controlled build. The following check reads the files without launching them or altering trust.
+
+~~~powershell
+./windows/verify-commercial.ps1 -Installer $setup -Launcher $appExe -Uninstaller $removeExe -PublisherCertificateSha256 $approvedCertificate -InstallerSha256 $approvedInstaller
+~~~
+
+The review refuses TEST components, unexpected publisher identity, a changed installer, duplicate binaries, missing timestamps and signatures without a valid Windows trust result. The Windows TEST job exercises refusal using its own disposable certificate. A successful check with a real publisher, verification of the installed files and commercial approval are separate outstanding steps.

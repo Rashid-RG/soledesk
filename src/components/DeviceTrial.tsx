@@ -40,6 +40,9 @@ export function DeviceTrial({paper='80mm',label='50x30'}:{paper?:Paper;label?:La
   const [start,arm]=useState<number>();
   const [elapsed,setElapsed]=useState<number>();
   const [slept,setSlept]=useState(false);
+  const [counted,setCounted]=useState('');
+  const [drawer,setDrawer]=useState(false);
+  const balanced = /^7,?000(?:\.0{1,2})?$/.test(counted.trim());
   const sheet=useRef<HTMLDivElement>(null);
   const matched=pair.receipt>=2 && pair.label>=2;
   const reject=()=>{setErrors(n=>n+1);setMessage('Unrecognized or interrupted scan. Check keyboard mode and Enter suffix.');};
@@ -55,15 +58,18 @@ export function DeviceTrial({paper='80mm',label='50x30'}:{paper?:Paper;label?:La
     }
   },!preview,reject);
   function reset() {
+    setCounted('');setDrawer(false);
     arm(undefined);setElapsed(undefined);setEdges(false);setSlept(false);setErrors(0);
     setPair({receipt:0,label:0});setMessage('Ready to scan');
   }
-  const ready=matched && edges && slept && !!elapsed && !errors;
+  const wakeChecked=matched && edges && slept && !!elapsed && !errors;
+  const ready=wakeChecked && balanced && drawer;
   function download() {
     const report={version:__SOLE_VERSION__,recordedAt:new Date().toISOString(),receipt:receipt??null,
       label:printed?preset:null,scans:pair,unmatched:errors,operatorConfirmedPrint:edges,
       secondsUntilRescan:elapsed??null,operatorConfirmedSleep:slept,
-      result:ready?'Operator checks complete':'Review required'};
+      drawerBalanced:balanced,operatorConfirmedDrawer:drawer && balanced,
+      scope:'TEST equipment only',result:ready?'Operator checks complete':'Review required'};
     const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
     const a=document.createElement('a');
     a.href=url;a.download='SoleDesk-counter-check.json';a.click();
@@ -102,10 +108,22 @@ export function DeviceTrial({paper='80mm',label='50x30'}:{paper?:Paper;label?:La
         <h2 className="text-lg font-semibold">3 · Check after sleep</h2>
         <p>Start the timer. Put Windows to sleep for at least 30 seconds. Wake it, return here and scan the receipt once.</p>
         <button className={button} disabled={!matched || !edges || !!start} onClick={e=>{
-          e.currentTarget.blur();setElapsed(undefined);setSlept(false);arm(Date.now());
+          e.currentTarget.blur();setElapsed(undefined);setSlept(false);setCounted('');setDrawer(false);arm(Date.now());
         }}>{start?'Waiting for receipt scan':'Start timer'}</button>
         {elapsed && <label className="flex gap-2"><input type="checkbox" checked={slept} onChange={e=>setSlept(e.target.checked)}/>
           Rescanned after {elapsed} seconds. I confirm the PC slept and one scan added one match.</label>}
+      </div>
+      <div className={card}>
+        <h2 className="text-lg font-semibold">4 · Reconcile the cash drawer</h2>
+        <p>Use practice notes in an empty test drawer. Start with Rs. 5,000. Add the Rs. 2,500 received on the sample receipt and give Rs. 500 change.</p>
+        <label className="block font-medium">Counted practice cash (LKR)
+          <input className="block border rounded-lg p-3 w-full mt-1" inputMode="decimal" autoComplete="off"
+            disabled={!wakeChecked} value={counted} onChange={e=>{setCounted(e.target.value);setDrawer(false);}}/>
+        </label>
+        {counted && <p role="status">{balanced?'Practice drawer balances.':'Count again. Check the starting float and change.'}</p>}
+        {balanced && <label className="flex items-start gap-2"><input type="checkbox" checked={drawer}
+          disabled={!wakeChecked} onChange={e=>setDrawer(e.target.checked)}/>
+          I opened and closed the test drawer, checked the latch and verified the cash count.</label>}
         <p>The timer measures elapsed time only. The report contains counts and confirmations. It omits scanned text and shop records.</p>
         <div className="flex flex-wrap gap-3 items-center">
           <button className={button} onClick={download}>Save trial report</button>

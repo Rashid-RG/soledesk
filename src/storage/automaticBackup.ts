@@ -87,6 +87,17 @@ export class AutomaticBackup {
     if (!this.stopped) this.publish(this.status);
   }
 
+  // Repeatedly minimizing a healthy counter must not rotate all seven copies
+  // of the last good shift out of the folder. Manual and update backups still run.
+  async flushOnHide() {
+    if (this.running || this.stopped || !this.current?.protection) return;
+    const last = this.status.last;
+    const age = Date.now() - Date.parse(last?.verifiedAt ?? '');
+    if (!this.status.pending && !this.status.error && last?.generation === this.current.protection.generation &&
+        last.revision === this.current.revision && age >= 0 && age < 86400000) return;
+    await this.run();
+  }
+
   async run(directory?: FileSystemDirectoryHandle) {
     if (this.stopped || !this.current?.protection) return;
     if (directory) this.destination = { directory, id: crypto.randomUUID() };

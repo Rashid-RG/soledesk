@@ -5,7 +5,7 @@ import { createSeedDatabase } from '../data/seedData';
 import { matchesPin } from '../domain/pinCrypto';
 import { AutomaticBackup, writeVerified, type BackupStatus } from './automaticBackup';
 import {
-  enroll, inspect, issueCode, prepareOwnerReset, prepareRestore, previewRecovery, recoverEmpty, seal,
+  recoveryDifferences, rehearseRestore, enroll, inspect, issueCode, prepareOwnerReset, prepareRestore, previewRecovery, recoverEmpty, seal,
 } from './backup';
 import {
   commitSnapshot, loadLocalSnapshot, normalizeSnapshot, readRollback, RegisterChangedError,
@@ -216,4 +216,54 @@ test('rotating protection invalidates the old reset and keeps historical files t
   await assert.rejects(previewRecovery(bytes, newCode), /Cannot verify/);
   assert.equal((await previewRecovery(bytes, oldCode)).shopId, shopId);
   await assert.rejects(seal({ ...local, protection: { ...protection, ownerId: 'different' } }), /owner/);
+});
+
+test('hiding an unchanged counter preserves prior backup slots and a new revision still flushes',async()=>{
+  const {store}=await fixture();
+  const {directory,files}=drive();
+  let saved:BackupFolder={directory,id:'hide'};
+  const queue=new AutomaticBackup(()=>{},async()=>saved,async f=>{saved=f;});
+  try {
+    queue.start(store);
+    await queue.run();
+    const first=saved.last;
+    for (let i=0;i<288;i++) await queue.flushOnHide();
+    assert.equal(saved.last,first);
+    assert.equal(files.size,1);
+    queue.schedule({...store,revision:10});
+    await queue.flushOnHide();
+    assert.equal(saved.last?.revision,10);
+    assert.equal(files.size,2);
+    await queue.run();
+    assert.equal(files.size,3);
+  } finally {queue.stop();}
+});
+
+test('read-only comparison detects equal-total changes, independent of IDB order and local logins',async()=>{
+  const {store}=await fixture();
+  const live=store.snapshot;
+  const copy=JSON.parse(JSON.stringify(live)) as typeof live;
+  copy.customers.reverse();
+  copy.settings.operators=[];
+  copy.settings.activeOperatorId='replacement';
+  assert.deepEqual(recoveryDifferences(live,copy),[]);
+  copy.variants[0].sizeLabel='UK 7/8 sample';
+  copy.customers[0].loyaltyPoints++;
+  copy.sales[0].receiptNo+='-other';
+  copy.counters!.poSeq++;
+  assert.deepEqual(recoveryDifferences(live,copy),[
+    'Box sizes and stock','Invoices and payments','Customer accounts and loyalty','Document numbers',
+  ]);
+});
+
+test('a valid backup from the same shop can differ at the same revision',async()=>{
+  const {store,code}=await fixture();
+  const file=await seal(store);
+  const snapshot=structuredClone(store.snapshot);
+  const balance=store.snapshot.customers[0].creditBalanceCents ?? 0;
+  snapshot.customers[0].creditBalanceCents=balance+100;
+  const checked=await rehearseRestore({...store,snapshot},file,code);
+  assert.equal(checked.revision,checked.current);
+  assert.ok(checked.differences.includes('Customer accounts and loyalty'));
+  assert.equal(snapshot.customers[0].creditBalanceCents,balance+100);
 });

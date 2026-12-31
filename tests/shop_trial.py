@@ -75,6 +75,10 @@ def check(p,btn,visible,db,scan,code,charge,tender,complete,url,pw):
     p.set_viewport_size({'width':390,'height':844})
     assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
     p.set_viewport_size({'width':1440,'height':920})
+    recover_closed_shift(p,btn,visible,url,pw)
+
+
+def recover_closed_shift(p,btn,visible,url,pw):
     btn('Windows App & Backups')
     btn('Create recovery key')
     key=p.locator('code').inner_text()
@@ -96,6 +100,7 @@ def check(p,btn,visible,db,scan,code,charge,tender,complete,url,pw):
         p.get_by_label('Key for this backup').fill(key)
         btn('Rehearse recovery')
         visible('File rebuilt in memory · Totals verified')
+        visible('Business records match this counter.')
         assert records(p)==source
         print('PASS owner setup, mobile panel, wrong key refusal and read-only recovery drill')
         # Stop the source before recovery on a completely separate empty browser.
@@ -125,7 +130,29 @@ def check(p,btn,visible,db,scan,code,charge,tender,complete,url,pw):
             restored=records(target)
             for name,rows in source.items():
                 assert rows==restored[name],name
-            print('PASS empty replacement, independent owner and exact restored trading records')
+            print('PASS empty replacement, independent owner and exact restored trading records',len(restored['sales']),'invoices')
+            # Prove that the first sale on the recovered, offline replacement
+            # advances the original receipt sequence without rewriting history.
+            item=next(v for v in restored['variants'] if v['stockQty']>0)
+            click('Open shift')
+            target.get_by_label(re.compile('Starting cash')).fill('0')
+            click('Start shift')
+            target.get_by_text('Ready to sell',exact=True).wait_for()
+            target.keyboard.press('F2')
+            target.keyboard.type(item['barcode'],delay=7)
+            target.keyboard.press('Enter')
+            target.keyboard.press('F9')
+            target.get_by_text('Payment & Split Tender',exact=True).wait_for()
+            click('Add Payment Line')
+            target.get_by_role('button',name=re.compile('^Complete Sale')).click()
+            target.get_by_text('New Sale',exact=True).wait_for()
+            after=records(target)
+            original={s['id']:s for s in restored['sales']}
+            assert {s['id']:s for s in after['sales'] if s['id'] in original}==original
+            assert len(after['sales'])==len({s['receiptNo'] for s in after['sales']})==len(original)+1
+            assert next(v for v in after['variants'] if v['id']==item['id'])['stockQty']==item['stockQty']-1
+            assert after['customers']==restored['customers'] and after['creditPayments']==restored['creditPayments']
+            print('PASS next offline invoice after replacement, unique receipt, original debts and prior invoices unchanged')
         finally:
             browser.close()
 
