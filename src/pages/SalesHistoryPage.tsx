@@ -19,7 +19,7 @@ import {
   formatWhatsAppReceipt,
   getTenderLabel,
 } from '../domain/posMath';
-import { buildSalesCsv, downloadCsv } from '../domain/csv';
+import { buildSalesCsv, downloadCsv, exportDay } from '../domain/csv';
 import type { Sale, SaleStatus, TenderMethod } from '../types/pos';
 import { ReceiptModal } from '../components/ReceiptModal';
 
@@ -71,7 +71,7 @@ export const SalesHistoryPage: React.FC = () => {
 
   const handleExportCsv = () => {
     downloadCsv(
-      `soledesk-invoices-${new Date().toISOString().slice(0, 10)}.csv`,
+      `soledesk-invoices-${exportDay(db.settings.timezone)}.csv`,
       buildSalesCsv(filtered, db.settings, report),
     );
     pushToast(`Exported ${filtered.length} invoice(s) to CSV`, 'ok');
@@ -366,8 +366,8 @@ export const SalesHistoryPage: React.FC = () => {
                 {tr("Cancel")}
               </button>
               <button
-                type="submit"
-                className="min-h-[38px] px-5 rounded-lg bg-[#DC2626] text-white font-semibold hover:bg-[#B91C1C]"
+                type="submit" disabled={!voidReason.trim()}
+                className="disabled:opacity-40 min-h-[38px] px-5 rounded-lg bg-[#DC2626] text-white font-semibold hover:bg-[#B91C1C]"
               >
                 {activeOperator.role === 'manager' ? 'Void Invoice' : 'Continue to PIN'}
               </button>

@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
 import { snapshotReceipt } from '../domain/receipt';
-import { CURRENCY_PRESETS, taxedPrice, parsePaymentCents } from '../domain/posMath';
+import { calculateLoyaltyPointsEarned, CURRENCY_PRESETS, taxedPrice, parsePaymentCents } from '../domain/posMath';
 import { processLogoFileToDataUrl } from '../domain/logoUtils';
 import type {
   InvoiceMode,
@@ -54,7 +54,6 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
     switchStore,
     upsertStore,
     deleteStore,
-    applySriLankaPreset,
     pushToast,
   } = usePOS();
 
@@ -87,13 +86,15 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
   const [timezone, setTimezone] = useState(db.settings.timezone);
   const [whatsappCode, setWhatsappCode] = useState(db.settings.whatsappCountryCode);
   const [loyaltyPtsPer100, setLoyaltyPtsPer100] = useState(
-    String(Math.round((db.settings.loyaltyPointsPerUnit || 0.01) * 100)),
+    String(Number(((db.settings.loyaltyPointsPerUnit ?? 0.01) * 100).toFixed(8))),
   );
   const [loyaltyValUnits, setLoyaltyValUnits] = useState(
-    ((db.settings.loyaltyPointValueCents || 100) / 100).toFixed(2),
+    ((db.settings.loyaltyPointValueCents ?? 100) / 100).toFixed(2),
   );
   const [scale, setScale] = useState<SizeScale>(db.settings.primarySizeScale);
   const [receiptWidth, setReceiptWidth] = useState<'80mm' | '58mm' | 'a4'>(db.settings.receiptWidth);
+  const [profilePreview, setProfilePreview] = useState(false);
+  const [regionalDraft, setRegionalDraft] = useState(false);
   const [receiptFooter, setReceiptFooter] = useState(db.settings.receiptFooter);
   const [lankaQrMerchantName, setLankaQrMerchantName] = useState(
     db.settings.lankaQrMerchantName ?? activeStore.name,
@@ -124,9 +125,14 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
       return;
     }
     const preset = CURRENCY_PRESETS.find((c) => c.code === currencyCode) ?? CURRENCY_PRESETS[0];
-    const ptsPer100 = Math.max(0, Number.parseFloat(loyaltyPtsPer100) || 1);
-    const valCents = Math.max(1, Math.round((Number.parseFloat(loyaltyValUnits) || 1) * 100));
-    updateSettings({
+    const earnHundredths = parsePaymentCents(loyaltyPtsPer100);
+    const valCents = parsePaymentCents(loyaltyValUnits);
+    if (!Number.isSafeInteger(earnHundredths) || !Number.isSafeInteger(valCents) || valCents < 1) {
+      pushToast('Enter zero or more points and a positive point value, with up to two decimals.', 'error');
+      return;
+    }
+    const saved = updateSettings({
+      ...(regionalDraft && {countryCode: 'LK'}),
       companyName: companyName.trim() || 'RS Nextward',
       currencyCode: preset.code,
       currencySymbol: preset.symbol,
@@ -138,27 +144,23 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
       ssclRateBps: sscl,
       timezone: timezone.trim() || 'Asia/Colombo',
       whatsappCountryCode: whatsappCode.replace(/[^\d]/g, '') || '94',
-      loyaltyPointsPerUnit: ptsPer100 / 100,
+      loyaltyPointsPerUnit: earnHundredths / 10000,
       loyaltyPointValueCents: valCents,
       primarySizeScale: scale,
       receiptWidth,
       receiptFooter: receiptFooter.trim(),
       ...merchant,
     });
+    if (saved) setRegionalDraft(false);
   };
 
-  const handleApplySriLanka = () => {
-    if (!applySriLankaPreset()) return;
+  // Stage regional fields only. Tax, invoice format, levy and loyalty are shop decisions.
+  const stageSriLanka = () => {
     setCurrencyCode('LKR');
-    setTaxLabel('VAT');
-    setTaxMode('inclusive');
-    setInvoiceMode('TAX_INVOICE');
-    setTaxPct('18.00');
-    setSsclPct('1.25');
     setTimezone('Asia/Colombo');
     setWhatsappCode('94');
-    setLoyaltyPtsPer100('1');
-    setLoyaltyValUnits('1.00');
+    setRegionalDraft(true);
+    setProfilePreview(false);
   };
 
   const toggleCategory = (cat: ShoeCategory) => {
@@ -186,7 +188,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
       receiptPrefix: '',
       registerId: `POS-0${db.settings.stores.length + 1}`,
       managerName: '',
-      receiptFooter: activeStore.receiptFooter,
+      receiptFooter: '',
       active: true,
     });
   };
@@ -200,6 +202,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
     const prefix = editingBranch.receiptPrefix.trim() || `${code}-`;
     const saved=await upsertStore({
       ...editingBranch,
+      receiptFooter: editingBranch.receiptFooter.trim(),
       code,
       name: editingBranch.name.trim(),
       receiptPrefix: prefix.endsWith('-') ? prefix : `${prefix}-`,
@@ -283,7 +286,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
       grandTotalCents: lineTotalCents,
       tenders: [{ id: 't-sample', method: 'CARD', amountCents: lineTotalCents }],
       customerId: null,
-      loyaltyPointsEarned: 189,
+      loyaltyPointsEarned: calculateLoyaltyPointsEarned(lineTotalCents, db.settings.loyaltyPointsPerUnit),
       loyaltyPointsRedeemed: 0,
       cashierId: activeOperator.id,
       cashierName: activeOperator.name,
@@ -455,7 +458,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
             <div>
               <h2 className="text-base font-semibold text-[#111827]">Store Branches</h2>
               <p className="text-xs text-[#6B7280]">
-                Sell one SoleDesk deployment across multiple stores with unique receipt prefixes, BRN/VAT details, and register IDs.
+                Edit a branch to set the receipt address, phone, footer and register details.
               </p>
             </div>
             <button
@@ -567,17 +570,27 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 Regional Tax, Currency & Receipt Defaults
               </h2>
               <p className="text-xs text-[#6B7280]">
-                Pre-configured for Sri Lanka retail (LKR Rs., 18% VAT inclusive, Asia/Colombo, +94 WhatsApp).
+                Saved · {db.settings.currencyCode} · {db.settings.timezone} · {db.settings.taxLabel}{' '}
+                {(db.settings.defaultTaxRateBps / 100).toFixed(2)}% {db.settings.taxMode} ·{' '}
+                {db.settings.invoiceMode === 'TAX_INVOICE' ? 'Tax Invoice' : 'Simplified Retail Receipt'}
               </p>
             </div>
             <button
               type="button"
-              onClick={handleApplySriLanka}
+              aria-expanded={profilePreview} onClick={() => setProfilePreview(!profilePreview)}
               className="min-h-[38px] px-4 rounded-lg border border-[#0F766E] text-[#0F766E] text-xs font-semibold hover:bg-[#ECFDF5]"
             >
-              Apply Sri Lanka Profile
+              Preview Sri Lanka Profile
             </button>
           </div>
+          {profilePreview && <section className="p-4 rounded-lg bg-teal-50 space-y-2 text-sm">
+            <h3 className="font-semibold">Sri Lanka regional settings</h3>
+            <p>Currency {currencyCode} → LKR (Rs.) · Time zone {timezone} → Asia/Colombo · WhatsApp +{whatsappCode} → +94</p>
+            <p>Tax rates, invoice format, levy and loyalty stay as entered. Review the form and save to confirm.</p>
+            <button type="button" className="p-3 rounded-lg bg-teal-700 text-white" onClick={stageSriLanka}>Use these values in form</button>
+            <button type="button" className="p-3" onClick={() => setProfilePreview(false)}>Cancel preview</button>
+          </section>}
+          {regionalDraft && <p role="status" className="p-3 rounded-lg text-sm bg-amber-50">Regional changes pending. Review the fields and save below, or leave Settings to discard.</p>}
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
             <div>
@@ -653,12 +666,13 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               </label>
               <input
                 type="number"
-                step="0.5"
+                step="0.01" required aria-label="Loyalty earn per 100"
                 min="0"
                 value={loyaltyPtsPer100}
                 onChange={(e) => setLoyaltyPtsPer100(e.target.value)}
                 className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
               />
+              <p className="mt-1 text-slate-600">Zero stops new earnings. Existing points stay available.</p>
             </div>
             <div>
               <label className="block font-medium text-[#4B5563] mb-1">
@@ -667,7 +681,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <input
                 type="number"
                 step="0.01"
-                min="0.01"
+                min="0.01" required aria-label="Point value"
                 value={loyaltyValUnits}
                 onChange={(e) => setLoyaltyValUnits(e.target.value)}
                 className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
@@ -742,10 +756,17 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
             <div className="md:col-span-3">
               <label className="block font-medium text-[#4B5563] mb-1">Default Receipt Footer</label>
               <input
-                value={receiptFooter}
+                aria-label="Default Receipt Footer" value={receiptFooter}
                 onChange={(e) => setReceiptFooter(e.target.value)}
                 className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
               />
+              <p className="mt-2 text-sm wrap-anywhere">
+                {activeStore.code} · {activeStore.receiptFooter ? 'Branch override' : 'Shop default'} ·{' '}
+                {activeStore.receiptFooter || receiptFooter.trim() || 'No footer'}
+              </p>
+              {activeStore.receiptFooter && <p className="mt-1 text-amber-900">
+                To use the default here, open Branches &amp; Stores → Edit → Use shop footer, then save the branch.
+              </p>}
             </div>
 
           </div>
@@ -1085,12 +1106,17 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <div className="col-span-2">
                 <label className="block font-medium text-[#4B5563] mb-1">Branch Receipt Footer</label>
                 <input
-                  value={editingBranch.receiptFooter}
+                  aria-label="Branch Receipt Footer" placeholder="Use shop footer" value={editingBranch.receiptFooter}
                   onChange={(e) =>
                     setEditingBranch({ ...editingBranch, receiptFooter: e.target.value })
                   }
                   className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
                 />
+                <button type="button" className="py-2 font-semibold text-teal-800 disabled:text-slate-500"
+                  disabled={!editingBranch.receiptFooter}
+                  onClick={() => setEditingBranch({...editingBranch, receiptFooter: ''})}>Use shop footer</button>
+                <p className="text-xs wrap-anywhere">{editingBranch.receiptFooter.trim() ? 'Branch override' : 'Shop default'} ·{' '}
+                  {editingBranch.receiptFooter.trim() || db.settings.receiptFooter || 'No footer'}</p>
               </div>
               <div className="col-span-2 pt-2 border-t border-[#F1F3F5]">
                 <label className="block font-medium text-[#4B5563] mb-2">

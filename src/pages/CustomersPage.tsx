@@ -19,7 +19,7 @@ import {
   getTenderLabel,
   parsePaymentCents,
 } from '../domain/posMath';
-import { buildCustomersCsv, downloadCsv } from '../domain/csv';
+import { buildCustomersCsv, downloadCsv, exportDay } from '../domain/csv';
 
 type SettlementMethod = Exclude<TenderMethod, 'CREDIT' | 'STORE_CREDIT'>;
 
@@ -227,7 +227,7 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
 
   const handleExportCsv = () => {
     downloadCsv(
-      `soledesk-customers-${new Date().toISOString().slice(0, 10)}.csv`,
+      `soledesk-customers-${exportDay(db.settings.timezone)}.csv`,
       buildCustomersCsv(db.customers),
     );
     pushToast('Exported customers CSV', 'ok');

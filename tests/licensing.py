@@ -127,6 +127,7 @@ def run(browser, work, url, admin):
     p.get_by_label('Select signed license').set_input_files(license1)
     visible('This license is already installed or has been superseded.')
     click('Reports')
+    fill('Opening float', '0')
     assert p.get_by_role('button', name='Open Shift', exact=True).is_enabled()
     print('PASS renewal reminders, grace, closing a shift after expiry, renewal and stale file rejection')
 

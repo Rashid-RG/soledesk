@@ -201,6 +201,7 @@ const POSShell: React.FC = () => {
     if (db.settings.network || inPayment || nextBranchId === activeStore.id) return;
     setMobileNavOpen(false);
     if (activeOperator.role !== 'manager') return;
+    setExchangeSale(undefined);
     switchStore(nextBranchId);
   };
 
@@ -430,7 +431,7 @@ const POSShell: React.FC = () => {
               </div>
             }
           >
-            {activePage === 'register' && <RegisterPage navigate={navigate}
+            {activePage === 'register' && <RegisterPage key={activeStore.id} navigate={navigate}
               openTrial={() => {
                 if (!owner || inPayment) return;
                 setSettingsTab('trial');
@@ -438,7 +439,7 @@ const POSShell: React.FC = () => {
               }}
               paused={mobileNavOpen || !!pendingGate} />}
             {activePage === 'sales' && <SalesHistoryPage />}
-            {activePage === 'exchanges' && <ExchangesPage initialSale={exchangeSale} />}
+            {activePage === 'exchanges' && <ExchangesPage key={activeStore.id} initialSale={exchangeSale} />}
             {activePage === 'inventory' && (
               <InventoryPage key={activeStore.id}
                 onOpenLabelsForStyle={(styleId) => {
@@ -454,8 +455,8 @@ const POSShell: React.FC = () => {
             }} />}
             {activeOperator.role === 'manager' && activePage === 'suppliers' && <SuppliersPage key={activeStore.id} />}
             {owner && activePage === 'business' && <BusinessPage navigate={navigate} />}
-            {activePage === 'reports' && <ReportsPage />}
-            {owner && activePage === 'settings' && <SettingsPage initialTab={settingsTab} />}
+            {activePage === 'reports' && <ReportsPage key={activeStore.id} />}
+            {owner && activePage === 'settings' && <SettingsPage key={activeStore.id} initialTab={settingsTab} />}
           </Suspense>
         </main>
       </div>

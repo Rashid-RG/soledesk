@@ -152,7 +152,6 @@ interface POSContextValue {
   switchStore: (storeId: string) => void;
   upsertStore: (branch: StoreBranch) => Promise<boolean>;
   deleteStore: (storeId: string) => void;
-  applySriLankaPreset: () => boolean;
 
   // Inter-Branch Transfers & Customer Credit
   branchSync: ReturnType<typeof useBranchSync>;
@@ -1589,7 +1588,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         return false;
       }
       if ((cart.length || current.heldSales.length) &&
-          (['taxMode','defaultTaxRateBps','loyaltyPointValueCents','ssclEnabled','ssclRateBps'] as const)
+          (['taxMode','defaultTaxRateBps','invoiceMode','loyaltyPointsPerUnit','loyaltyPointValueCents','ssclEnabled','ssclRateBps'] as const)
             .some(k => patch[k] !== undefined && patch[k] !== settings[k])) {
         pushToast('Finish or clear open and held baskets before changing pricing or tax settings.', 'warn');
         return false;
@@ -1706,7 +1705,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           branchStock:{...v.branchStock,[s.activeStoreId]:v.stockQty,[storeId]:v.branchStock?.[storeId] ?? 0},
           stockQty:v.branchStock?.[storeId] ?? 0})),
           settings:{...s,activeStoreId:storeId,storeName:target.name,storeAddress:target.address,storePhone:target.phone,
-            receiptFooter:target.receiptFooter || s.receiptFooter,updatedAt:new Date().toISOString()},
+            updatedAt:new Date().toISOString()},
           auditLogs:appendAudit(prev.auditLogs,activeOperator,'BRANCH_SWITCHED','Switched to '+target.name,storeId)};
       });
       clearCart();
@@ -1727,7 +1726,7 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         checkBranches(stores);
         return {...prev,settings:{...s,stores,updatedAt:new Date().toISOString(),
           ...(s.activeStoreId===branch.id && {storeName:branch.name,storeAddress:branch.address,
-            storePhone:branch.phone,receiptFooter:branch.receiptFooter || s.receiptFooter})},
+            storePhone:branch.phone})},
           variants:old?prev.variants:prev.variants.map(v=>({...v,branchStock:{...v.branchStock,[branch.id]:0}})),
           auditLogs:appendAudit(prev.auditLogs,activeOperator,old?'BRANCH_UPDATED':'BRANCH_CREATED',branch.name,branch.id)};
       });
@@ -1773,7 +1772,6 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
           storeName: nextActive.name,
           storeAddress: nextActive.address,
           storePhone: nextActive.phone,
-          receiptFooter: nextActive.receiptFooter || prev.settings.receiptFooter,
           updatedAt: new Date().toISOString(),
         },
       }));
@@ -1781,12 +1779,6 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     },
     [activeStore, requireOwner, updateDb, pushToast],
   );
-
-  const applySriLankaPreset = useCallback(() => updateSettings({
-    countryCode: 'LK', timezone: 'Asia/Colombo', currencyCode: 'LKR', currencySymbol: 'Rs. ',
-    taxLabel: 'VAT', taxMode: 'inclusive', invoiceMode: 'TAX_INVOICE', defaultTaxRateBps: 1800,
-    ssclRateBps: 125, whatsappCountryCode: '94', loyaltyPointsPerUnit: 0.01, loyaltyPointValueCents: 100,
-  }), [updateSettings]);
 
   // Single-counter pilot. Only verified whole-shop restores may replace the ledger.
   const backup: POSContextValue['backup'] = {
@@ -2022,7 +2014,6 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
     switchStore,
     upsertStore,
     deleteStore,
-    applySriLankaPreset,
     backup,
     branchSync,
     createStockTransfer:input=>transfer({kind:'dispatch',input}),

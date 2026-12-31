@@ -1,4 +1,5 @@
-import type { Customer, Sale, ShoeStyle, ShoeVariant, StoreSettings } from '../types/pos';
+import { calendar } from './journal';
+import type { AuditLogEntry, Customer, Sale, ShoeStyle, ShoeVariant, StoreSettings } from '../types/pos';
 import { financialReport, methods, paidBy, settlementAmount } from './finance';
 import { rateText } from './receipt';
 import { formatMoney, getTenderLabel } from './posMath';
@@ -13,6 +14,20 @@ function escapeCsvCell(value: unknown): string {
 
 function toCsvRow(cells: unknown[]): string {
   return cells.map(escapeCsvCell).join(',');
+}
+
+export function exportDay(timezone: string, now = new Date()) {
+  return calendar(timezone)(now.toISOString());
+}
+
+// Only export visible activity fields. Nested approvals and customer records stay on the device.
+export function buildAuditCsv(logs: AuditLogEntry[]): string {
+  const rows = [toCsvRow(['Time UTC', 'Operator', 'Role', 'Action', 'Details'])];
+  for (const log of logs) {
+    const fields = [log.createdAt, log.operatorName, log.role, log.action, log.detail];
+    rows.push(toCsvRow(fields.map(value => /^\s*[=+@-]/.test(value) ? "'" + value : value)));
+  }
+  return rows.join('\r\n');
 }
 
 // One row per event. Grand Total is the signed contribution to net sales.

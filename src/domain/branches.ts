@@ -270,7 +270,7 @@ export function mergeBranch(db:DB,p:Packet,joining=false): DB {
   const settings:StoreSettings={...s,...source,
     lankaQrBankCode:s.lankaQrBankCode,lankaQrMerchantId:s.lankaQrMerchantId,
     lankaQrCity:s.lankaQrCity,lankaQrMerchantName:s.lankaQrMerchantName,activeStoreId:p.to,storeName:store.name,storePhone:store.phone,
-    storeAddress:store.address,receiptFooter:store.receiptFooter,operators:joining ?
+    storeAddress:store.address,operators:joining ?
       s.operators.map(o=>({...o,assignedStoreId:p.to})) : s.operators,activeOperatorId:s.activeOperatorId,
     ownerOperatorId:s.ownerOperatorId,requirePinLogin:true,setupCompleted:true};
   const existing=index(db.variants);

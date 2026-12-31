@@ -227,6 +227,12 @@ def run(pw, directory, url):
             check(p, btn, visible, db, data, scan, tender, complete)
             assert not errors, errors
             return
+        if '--corrections' in sys.argv:
+            from corrections import check
+            ctx.set_offline(True)
+            check(p, btn, visible, db, scan, code, tender, complete, login)
+            assert not errors, errors
+            return
         if '--counter' in sys.argv:
             from counter_day import check
             ctx.set_offline(True)

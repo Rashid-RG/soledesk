@@ -40,7 +40,7 @@ import {
 } from '../domain/posMath';
 import { CatalogError, inventoryIssues, matrix, suggestCode, type ProductInput } from '../domain/catalog';
 import { ALL_RETAIL_CATEGORIES } from '../data/shop';
-import { buildInventoryCsv, downloadCsv } from '../domain/csv';
+import { buildInventoryCsv, downloadCsv, exportDay } from '../domain/csv';
 import { ManagerPinModal } from '../components/ManagerPinModal';
 
 interface InventoryPageProps {
@@ -214,7 +214,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
 
   const handleExportCsv = () => {
     const csv = buildInventoryCsv(db.styles, db.variants);
-    downloadCsv(`soledesk-inventory-${new Date().toISOString().slice(0, 10)}.csv`, csv);
+    downloadCsv(`soledesk-inventory-${exportDay(db.settings.timezone)}.csv`, csv);
     pushToast('Exported inventory valuation CSV', 'ok');
   };
 

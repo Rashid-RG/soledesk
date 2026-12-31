@@ -221,7 +221,7 @@ export function normalizeSnapshot(raw: POSDatabaseSnapshot): POSDatabaseSnapshot
     storeName: activeStore.name,
     storeAddress: activeStore.address,
     storePhone: activeStore.phone,
-    receiptFooter: activeStore.receiptFooter || settings.receiptFooter,
+    receiptFooter: settings.receiptFooter ?? activeStore.receiptFooter ?? '',
     operators,
     activeOperatorId,
     enabledCategories:

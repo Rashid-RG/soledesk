@@ -92,6 +92,20 @@
     border: none !important;
   }
 
+  /* Let long owner reports paginate outside the fixed-height counter shell. */
+  body:not(.printing-paper) :is(div, main):has(.counter-report) {
+    display: block;
+    height: auto;
+    overflow: visible;
+  }
+  .counter-report :is(button, form) { display: none; }
+  .counter-report tr { break-inside: avoid; }
+  .counter-report table { font-size: 9pt; }
+  .counter-report :is(th, td) { white-space: normal; padding: 4px; overflow-wrap: anywhere; }
+  .counter-report [aria-label="Audit activity"] table { table-layout: fixed; }
+  .counter-report [aria-label="Audit activity"] th:last-child { width: 38%; }
+  .counter-report [aria-label="Audit activity"] td { min-width: 0; }
+
   body.printing-paper > :not(#sole-paper) { display: none !important; }
   body.printing-paper { margin: 0; height: auto; overflow: visible; }
   #sole-paper {

@@ -42,13 +42,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
   const [tab, setTab] = useState<'swap' | 'credits' | 'history'>('swap');
   const [receiptQuery, setReceiptQuery] = useState('');
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
-  const [selectedSaleId, setSelectedSaleId] = useState<string | null>(initialSale ?? db.sales[0]?.id ?? null);
-  const selectedSale = useMemo(
-    () => (selectedSaleId ? db.sales.find((s) => s.id === selectedSaleId) ?? null : null),
-    [db.sales, selectedSaleId],
-  );
-  const elsewhere = db.settings.network && selectedSale?.storeId!==db.settings.activeStoreId;
-  const setSelectedSale = (sale: Sale | null) => setSelectedSaleId(sale?.id ?? null);
+  const [selectedSaleId, setSelectedSaleId] = useState<string | null>(initialSale ?? null);
   const [returnSelection, setReturnSelection] = useState<
     Record<string, { selected: boolean; reason: ReturnReason; restock: boolean }>
   >({});
@@ -57,7 +51,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
   const [issueCredit, setIssueCredit] = useState(true);
   const [settlementMethod, setSettlementMethod] = useState<TenderMethod>('CARD');
   const [reference, setReference] = useState('');
-  const [note, setNote] = useState('');
+  const [voidReason, setVoidReason] = useState('');
   const [viewingReceipt, setViewingReceipt] = useState<Sale | null>(null);
 
   const [showVoidBox, setShowVoidBox] = useState(false);
@@ -77,6 +71,24 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
       );
     });
   }, [db.sales, receiptQuery, branchFilter, claimsOnly, pendingClaims]);
+
+  // Only a visible, deliberately selected invoice can drive a transaction.
+  const selectedSale = matchingSales.find(s => s.id === selectedSaleId);
+  const elsewhere = db.settings.network && selectedSale?.storeId !== db.settings.activeStoreId;
+  function selectReceipt(id: string | null) {
+    setSelectedSaleId(id);
+    setReturnSelection({});
+    setReplacements([]);
+    setMatrixStyle(null);
+    setViewingReceipt(null);
+    setReference('');
+    setSettlementMethod('CARD');
+    setIssueCredit(true);
+    setShowVoidBox(false);
+    setVoidReason('');
+  }
+  // A claim can also disappear when a warranty is closed.
+  if (selectedSaleId && !selectedSale) selectReceipt(null);
 
   const returnedLines: ExchangeReturnLine[] = useMemo(() => {
     if (!selectedSale) return [];
@@ -108,7 +120,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
   const settlement = calculateExchangeSettlement(returnTotal - creditOffsetCents, replacementTotal);
 
   const handleCompleteExchange = async () => {
-    if (!selectedSale || returnedLines.length === 0) return;
+    if (!selectedSale || showVoidBox || returnedLines.length === 0) return;
     const saved = await processExchange({
       originalSaleId: selectedSale.id,
       creditOffsetCents,
@@ -117,20 +129,15 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
       settlementMethod: settlement.direction === 'EVEN' ? undefined : settlementMethod,
       settlementReference: reference,
       issueStoreCredit: issueCredit && settlement.direction === 'CREDIT_OR_REFUND',
-      note,
+      note: '',
     });
-    if (!saved) return;
-    setReturnSelection({});
-    setReplacements([]);
-    setReference('');
-    setNote('');
+    if (saved) selectReceipt(null);
   };
 
   const handleVoidSale = async () => {
-    if (!selectedSale) return;
-    if (!await voidSale(selectedSale.id, note || 'Customer cancelled')) return;
-    setShowVoidBox(false);
-
+    const reason = voidReason.trim();
+    if (!selectedSale || !showVoidBox || !reason) return;
+    if (await voidSale(selectedSale.id, reason)) selectReceipt(null);
   };
 
   return (
@@ -142,7 +149,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
             {tr("Exchanges & Store Credit")}
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
-            Swap shoe sizes atomically, quarantine damaged returns, and manage credit vouchers.
+            Swap shoe sizes, quarantine damaged returns, and manage credit vouchers.
           </p>
         </div>
 
@@ -178,7 +185,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
                 <input
                   type="text"
                   value={receiptQuery}
-                  onChange={(e) => setReceiptQuery(e.target.value)}
+                  onChange={(e) => { selectReceipt(null); setReceiptQuery(e.target.value); }}
                   placeholder="Receipt # or customer phone…"
                   aria-label="Search receipts"
                   className="w-full min-h-[40px] pl-9 pr-3 text-sm rounded-lg border border-[#E2E6EC] bg-[#F6F7F9]"
@@ -186,7 +193,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
               </div>
               <select
                 value={branchFilter}
-                onChange={(e) => setBranchFilter(e.target.value)}
+                onChange={(e) => { selectReceipt(null); setBranchFilter(e.target.value); }}
                 aria-label="Filter receipts by branch"
                 className="w-full min-h-[36px] px-2.5 text-xs rounded-lg border border-[#E2E6EC] bg-white text-[#4B5563]"
               >
@@ -199,24 +206,21 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
               </select>
               {(pendingClaims.size > 0 || claimsOnly) && <button aria-pressed={claimsOnly}
                 className="rounded-lg bg-teal-50 text-teal-900 text-xs p-2 font-semibold"
-                onClick={() => setClaimsOnly(!claimsOnly)}>
+                onClick={() => { selectReceipt(null); setClaimsOnly(!claimsOnly); }}>
                 {claimsOnly ? 'Show all receipts' : 'Open warranties · ' + pendingClaims.size}
               </button>}
             </div>
             <div className="max-h-[520px] overflow-y-auto divide-y divide-[#F1F3F5]">
+              {!matchingSales.length && <p role="status" className="p-4 text-sm text-slate-600">
+                {db.sales.length ? 'No receipts match. Check the number and branch.' : 'No sales recorded yet.'}
+              </p>}
               {matchingSales.map((s) => {
                 const active = selectedSale?.id === s.id;
                 return (
                   <button
                     key={s.id}
                     type="button"
-                    onClick={() => {
-                      setSelectedSale(s);
-                      setReference('');
-                      setNote('');
-                      setReturnSelection({});
-                      setReplacements([]);
-                    }}
+                    onClick={() => selectReceipt(s.id)}
                     className={`w-full text-left px-4 py-3.5 transition-colors ${
                       active ? 'bg-[#ECFDF5]' : 'hover:bg-[#F6F7F9]'
                     }`}
@@ -279,10 +283,10 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
                   {!elsewhere && selectedSale.status !== 'VOIDED' && (
                     <button
                       type="button"
-                      onClick={() => { setShowVoidBox(v => !v); }}
+                      onClick={() => { setVoidReason(''); setShowVoidBox(v => !v); }}
                       className="min-h-[38px] px-3 rounded-lg border border-[#FECACA] text-xs font-medium text-[#DC2626] hover:bg-[#FEF2F2]"
                     >
-                      Void Sale
+                      {showVoidBox ? 'Cancel void' : 'Void Sale'}
                     </button>
                   )}
                 </div>
@@ -292,15 +296,16 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
                 <div className="px-6 py-3 bg-[#FEF2F2] border-b border-[#FECACA] flex flex-wrap items-center gap-2">
                   <input
                     type="text"
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
+                    required aria-label="Void reason"
+                    value={voidReason}
+                    onChange={(e) => setVoidReason(e.target.value)}
                     placeholder="Reason for voiding receipt…"
                     className="flex-1 min-w-[180px] min-h-[36px] px-2.5 text-xs rounded border border-[#FECACA] bg-white"
                   />
                   <button
                     type="button"
-                    onClick={handleVoidSale}
-                    className="min-h-[36px] px-3.5 rounded bg-[#DC2626] text-white text-xs font-semibold"
+                    onClick={handleVoidSale} disabled={!voidReason.trim()}
+                    className="min-h-[36px] px-3.5 rounded bg-[#DC2626] text-white text-xs font-semibold disabled:opacity-40"
                   >
                     Confirm Void
                   </button>
@@ -562,10 +567,11 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
                     </div>
                   )}
 
-                  <div className="flex items-center justify-end pt-2 border-t border-[#E2E6EC]">
+                  <div className="flex flex-wrap gap-2 items-center justify-between pt-2 border-t border-[#E2E6EC]">
+                    <span className="text-xs font-semibold">{selectedSale.receiptNo} · {selectedSale.storeName}</span>
                     <button
                       type="button"
-                      disabled={returnedLines.length === 0}
+                      disabled={showVoidBox || returnedLines.length === 0}
                       onClick={handleCompleteExchange}
                       className="min-h-[44px] px-5 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E] disabled:opacity-40"
                     >
@@ -584,7 +590,8 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
       )}
 
       {tab === 'credits' && (
-        <div className="bg-white border border-[#E2E6EC] rounded-xl overflow-hidden">
+        <div role="region" aria-label="Store credit vouchers" tabIndex={0}
+          className="bg-white border border-[#E2E6EC] rounded-xl max-w-full overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-[#E2E6EC] bg-[#F6F7F9] text-xs font-semibold text-[#4B5563]">

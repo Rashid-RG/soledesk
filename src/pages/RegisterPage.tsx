@@ -331,7 +331,11 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
           <div className="flex items-center gap-2 min-h-[44px] text-xs">
             <button className={'shrink-0 rounded-lg px-3 min-h-[44px] font-semibold ' +
               (activeShift ? 'bg-teal-50 text-teal-900' : 'bg-amber-100 text-amber-950')}
-              onClick={() => activeShift ? navigate('reports') : setOpening(!opening)}>
+              onClick={() => {
+                if (activeShift) return navigate('reports');
+                setFloat('');
+                setOpening(!opening);
+              }}>
               {activeShift ? tr('Shift open') + ' · ' + activeStore.code : tr('Open shift')}
             </button>
             <span role="status" className="flex-1 min-w-0 line-clamp-2 text-slate-600">
@@ -351,11 +355,13 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
                 finally { setStarting(false); }
               }}>
               <label className="flex-1 min-w-[120px] font-medium">
-                {tr('Starting cash')} · {activeStore.code} ({db.settings.currencyCode})
+                {tr('Starting cash')} · {activeStore.code} · {activeStore.registerId} ({db.settings.currencyCode})
                 <input required autoFocus inputMode="decimal" value={float} placeholder="0.00"
                   onChange={e => setFloat(e.target.value)} className="mt-1 w-full rounded-lg border bg-white px-3 min-h-[44px]" />
               </label>
-              <button disabled={starting || writing} className="bg-teal-700 text-white rounded-lg min-h-[44px] px-4 font-semibold">{tr("Start shift")}</button>
+              {Number.isSafeInteger(parsePaymentCents(float)) &&
+                <span role="status" className="py-3 font-semibold">{formatMoney(parsePaymentCents(float), sym)}</span>}
+              <button disabled={starting || writing || !Number.isSafeInteger(parsePaymentCents(float))} className="disabled:opacity-50 bg-teal-700 text-white rounded-lg min-h-[44px] px-4 font-semibold">{tr("Start shift")}</button>
               <button type="button" disabled={starting} onClick={() => setOpening(false)} className="px-2 min-h-[44px]">{tr("Cancel")}</button>
             </form>
           )}

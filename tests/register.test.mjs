@@ -179,6 +179,47 @@ test('a failed sign-in audit write leaves the counter locked and can be retried'
   await screen.findByText('Your catalog is empty');
 });
 
+test('drawer needs an explicit count and previewing regional settings never writes them', async t => {
+  const close = mount(container);
+  t.after(close);
+  await screen.findByText('Sign in to open register');
+  await enterPin('829481');
+  await screen.findByText('Your catalog is empty');
+  const before = await readLedger();
+  await click('Reports');
+  const field = await screen.findByLabelText('Opening float');
+  const open = screen.getByRole('button', {name:'Open Shift'});
+  assert.equal(field.value, '');
+  for (const invalid of ['', ' ', '-1', '1.234', 'Rs. 100']) {
+    fill(field, invalid);
+    assert.equal(open.disabled, true);
+  }
+  fill(field, '0');
+  assert.equal(open.disabled, false);
+  await click('Settings');
+  await click('Sri Lanka Tax & Receipts');
+  await click('Preview Sri Lanka Profile');
+  await click('Use these values in form');
+  await click('Register');
+  await screen.findByText('Your catalog is empty');
+  assert.deepEqual(await readLedger(), before);
+
+  await click('Settings');
+  await click('Sri Lanka Tax & Receipts');
+  fill(await screen.findByLabelText('Loyalty earn per 100'), '0');
+  await click('Save Tax & Receipt Defaults');
+  await waitFor(async () => {
+    const settings = (await readLedger()).meta.find(row => row.operators);
+    assert.equal(settings.defaultTaxRateBps, 0);
+    assert.equal(settings.invoiceMode, 'SIMPLIFIED');
+    assert.equal(settings.loyaltyPointsPerUnit, 0);
+  });
+  await click('Register');
+  await click('Settings');
+  await click('Sri Lanka Tax & Receipts');
+  assert.equal((await screen.findByLabelText('Loyalty earn per 100')).value, '0');
+});
+
 test('owner approval protects staff changes and locking ends the settings session', async () => {
   const close = mount(container);
   await screen.findByText('Sign in to open register');
@@ -391,8 +432,31 @@ test('failed account return rolls back stock, credit and voucher, retry commits 
     const debt = sale.tenders.find(t => t.method === 'CREDIT').amountCents;
     await click('Exchanges');
     fireEvent.click(await screen.findByRole('button', { name: new RegExp(sale.receiptNo) }));
-    fireEvent.click(screen.getAllByRole('checkbox')[0]);
+    fireEvent.click((await screen.findAllByRole('checkbox'))[0]);
     await screen.findByText(/Reduce the customer's outstanding account/);
+    await click('Void Sale');
+    const reason = await screen.findByLabelText('Void reason');
+    fill(reason, '   ');
+    assert.equal(screen.getByText('Confirm Void').disabled, true);
+    fill(reason, 'Duplicate');
+    assert.equal(screen.getByText('Confirm Void').disabled, false);
+    const search = screen.getByLabelText('Search receipts');
+    fill(search, 'missing-9999999');
+    await screen.findByText(/No receipts match/);
+    assert.equal(screen.queryByText('Confirm Void'), null);
+    assert.equal(screen.queryByText('Process Return & Issue Credit'), null);
+    fill(search, '');
+    assert.equal(screen.queryByText('View Receipt'), null);
+    const select = async () => fireEvent.click(await screen.findByRole('button', {name: new RegExp(sale.receiptNo)}));
+    await select();
+    assert.equal((await screen.findAllByRole('checkbox'))[0].checked, false);
+    fireEvent.click(screen.getAllByRole('checkbox')[0]);
+    fill(screen.getByLabelText('Filter receipts by branch'), sale.storeId);
+    await screen.findByText('Select a receipt to start an exchange');
+    assert.equal(screen.queryByText('View Receipt'), null);
+    assert.deepEqual(await readLedger(), before);
+    await select();
+    fireEvent.click((await screen.findAllByRole('checkbox'))[0]);
     const submit = await screen.findByText('Process Return & Issue Credit');
     const put = IDBObjectStore.prototype.put;
     const fault = t.mock.method(IDBObjectStore.prototype, 'put', function (...args) {
