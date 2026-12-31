@@ -163,8 +163,17 @@ def run(pw, directory, url):
             p.locator('summary').first.click()
             p.get_by_label('Default sizes').select_option('UK')
             p.get_by_label('Receipt paper').select_option('58mm')
+        if '--experience' in sys.argv:
+            for lang in ('si', 'ta', 'en'):
+                p.locator('.language-picker').select_option(lang)
+                assert p.locator('input[autocomplete="organization"]').input_value() == 'TEST Shoes'
         btn('Create shop')
         visible('Your catalog is empty')
+        if '--experience' in sys.argv:
+            btn('Protect your records · Shop trial')
+            visible('Prepare this counter')
+            btn('Register')
+            visible('Your catalog is empty')
         data = inventory()
         if '--business' in sys.argv:
             for style in data['styles']:
@@ -194,6 +203,12 @@ def run(pw, directory, url):
             p.clock.install()
         p.reload()
         login()
+        if '--experience' in sys.argv:
+            from experience import check
+            ctx.set_offline(True)
+            check(p,btn,visible,db,scan,code,charge,tender,complete)
+            assert not errors, errors
+            return
         if '--trial' in sys.argv:
             from shop_trial import check
             ctx.set_offline(True)

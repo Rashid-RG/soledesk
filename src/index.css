@@ -1,9 +1,9 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: "Plus Jakarta Sans", SoleSinhala, SoleTamil, system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", SoleSinhala, SoleTamil, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", SoleSinhala, SoleTamil, ui-monospace, SFMono-Regular, monospace;
 
   --color-canvas: #F6F7F9;
   --color-surface: #FFFFFF;
@@ -176,4 +176,99 @@
   .stock-cards td { overflow-wrap: anywhere; }
   .stock-cards td:first-child { grid-column: 1 / -1; background: #f1f5f9; font-weight: 600; }
   .stock-cards td[data-field]::before { content: attr(data-field); display: block; margin-bottom: 3px; font-size: 12px; color: #475569; font-weight: 500; }
+}
+
+@font-face {
+  font-family: SoleSinhala;
+  src: url('@fontsource-variable/noto-sans-sinhala/files/noto-sans-sinhala-sinhala-wght-normal.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0D80-0DFF;
+}
+@font-face {
+  font-family: SoleTamil;
+  src: url('@fontsource-variable/noto-sans-tamil/files/noto-sans-tamil-tamil-wght-normal.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0B80-0BFF;
+}
+.receipt-total { border-block: 2px solid currentColor; padding-block: 5px; gap: 6px; }
+.box-size { font-size: 1.2em; }
+@media print {
+  #sole-paper .label-sheet-print .box-price,
+  #sole-paper .label-sheet-print .box-size { font-size: 10px; font-weight: 800; }
+  #sole-paper .receipt-total { color: #000; }
+}
+@media screen {
+  .language-picker {
+    display: block;
+    background: #f6faf9;
+    color: #193e45;
+    border: 1px solid #bdcecb;
+    border-radius: 9px;
+    min-height: 44px;
+    padding-inline: 10px;
+    margin-bottom: 12px;
+    font-size: 14px;
+    font-weight: 550;
+    width: 100%;
+    max-width: 200px;
+  }
+  .counter-rail {
+    background: #102f38;
+    color: #f2f8f6;
+    border: none;
+    overflow-y: auto;
+  }
+  .counter-rail > div { border-color: #31525a; }
+  .counter-rail > div:first-child { min-height: 54px; padding-inline: 14px; }
+  .counter-rail > div:first-child > span,
+  .counter-rail > div:last-child .font-semibold { color: white; }
+  .counter-rail > div:last-child label,
+  .counter-rail .capitalize { color: #bed4d6; }
+  .counter-rail nav, #mobile-navigation nav { min-height: 100px; }
+  .counter-rail nav button, #mobile-navigation nav button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+    padding-block: 7px;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .counter-rail nav button { color: #deebed; border-radius: 10px; }
+  .counter-rail nav button svg { color: #91c4c4; width: 17px; height: 17px; }
+  .counter-rail nav button:hover { background: #244750; }
+  .counter-rail nav button[aria-current] { background: #bcf3df; color: #103739; font-weight: 700; }
+  .counter-rail nav button[aria-current] svg { color: #0c5a51; }
+  .counter-rail select, .counter-rail button[aria-label] {
+    color: #fff;
+    background: #1e414b;
+    border-color: #44636b;
+    min-height: 44px;
+    margin-bottom: 0;
+  }
+  .counter-rail select:disabled { opacity: 1; }
+  .register-screen > section { background: #f0f5f5; min-width: 0; }
+  .register-screen > section button.group { box-shadow: 0 2px 5px #0a2e3610; }
+  .register-screen > section button.group:hover { box-shadow: 0 4px 12px #0a2e361c; }
+  .register-screen > aside { min-width: 0; box-shadow: -4px 0 16px #102f3806; }
+  .register-screen .basket-total { background: #f4faf8; }
+  .register-screen .basket-total button { white-space: normal; }
+  .recent-pairs { scrollbar-width: thin; }
+  .recent-pairs button { overflow-wrap: anywhere; }
+  :is(button, a, select, input, textarea, summary, [tabindex]):focus-visible {
+    outline: 3px solid #176dc5;
+    outline-offset: -3px;
+    box-shadow: 0 0 0 2px white;
+  }
+  html:is([lang="si"], [lang="ta"]) :is(button, label, h1, h2) {
+    letter-spacing: normal;
+    line-height: 1.55;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  html:is([lang="si"], [lang="ta"]) .register-screen button { min-width: 0; }
+}
+@media screen and (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }

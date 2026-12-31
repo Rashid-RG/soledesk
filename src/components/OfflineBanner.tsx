@@ -1,8 +1,10 @@
+import { useLanguage } from '../i18n/language';
 import React from 'react';
 import { WifiOff } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
 
 export const OfflineBanner: React.FC = () => {
+  const {tr} = useLanguage();
   const { isOnline } = usePOS();
   if (isOnline) return null;
 
@@ -14,7 +16,7 @@ export const OfflineBanner: React.FC = () => {
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
       <span>
-        Offline · Saving on this counter
+        {tr('Offline · Saving on this counter')}
       </span>
     </div>
   );

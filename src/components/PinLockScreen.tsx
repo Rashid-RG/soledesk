@@ -1,3 +1,4 @@
+import { useLanguage, LanguagePicker } from '../i18n/language';
 import React, { useEffect, useRef, useState } from 'react';
 import { appVersion } from '../updates/runtime';
 import { Delete, Lock, ShieldCheck, User } from 'lucide-react';
@@ -18,6 +19,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   onReset,
   onUnlock,
 }) => {
+  const {tr} = useLanguage();
   const [selectedOpId, setSelectedOpId] = useState<string>(
     settings.activeOperatorId || operators[0]?.id || '',
   );
@@ -60,6 +62,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (checking || e.repeat) return;
+      if ((e.target as HTMLElement)?.tagName === 'SELECT') return;
       if (e.key >= '0' && e.key <= '9') {
         appendDigit(e.key);
       } else if (e.key === 'Backspace') {
@@ -88,12 +91,12 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#F6F7F9] flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[#F6F7F9] flex items-start justify-center p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="Staff PIN login"
     >
-      <div className="w-full max-w-3xl bg-white border border-[#E2E6EC] rounded-2xl shadow-lg overflow-hidden grid grid-cols-1 md:grid-cols-[1fr_320px]">
+      <div className="my-auto w-full max-w-3xl bg-white border border-[#E2E6EC] rounded-2xl shadow-lg overflow-hidden grid grid-cols-1 md:grid-cols-[1fr_320px]">
         {/* Left: Shop Brand & Operator Selector */}
         <div className="p-7 flex flex-col justify-between gap-6 border-b md:border-b-0 md:border-r border-[#E2E6EC]">
           <div className="space-y-4">
@@ -111,12 +114,13 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
               )}
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#6B7280]">
                 <Lock className="w-3.5 h-3.5 text-[#0F766E]" />
-                Counter Locked
+                {tr("Counter Locked")}
               </span>
             </div>
 
             <div>
-              <h1 className="text-lg font-bold text-[#111827]">Sign in to open register</h1>
+              <LanguagePicker />
+              <h1 className="text-lg font-bold text-[#111827]">{tr("Sign in to open register")}</h1>
               <p className="text-xs text-slate-500">SoleDesk {appVersion}</p>
               {new URLSearchParams(window.location.search).get('update') === 'interrupted' &&
                 <p role="alert" className="text-amber-800 text-sm">The update did not finish. Your working version is still active.</p>}
@@ -127,7 +131,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
 
             <div className="space-y-2 pt-1">
               <div className="text-[11px] font-semibold text-[#6B7280] uppercase tracking-wider">
-                Select Staff Member
+                {tr("Select Staff Member")}
               </div>
               <div className="grid grid-cols-1 gap-2">
                 {operators.map((op) => {
@@ -166,7 +170,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
                             {op.name}
                           </div>
                           <div className="text-xs text-[#6B7280] capitalize">
-                            {op.id === settings.ownerOperatorId ? 'Owner' : op.role}
+                            {op.id === settings.ownerOperatorId ? tr('Owner') : tr(op.role === 'manager' ? 'Manager' : 'Cashier')}
                             {branch ? ` · ${branch.code}` : ''}
                           </div>
                         </div>
@@ -176,7 +180,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
                           op.role === 'manager' ? 'text-[#0F766E]' : 'text-[#6B7280]'
                         }`}
                       >
-                        {op.id === settings.ownerOperatorId ? 'Owner' : op.role === 'manager' ? 'Manager' : 'Cashier'}
+                        {tr(op.id === settings.ownerOperatorId ? 'Owner' : op.role === 'manager' ? 'Manager' : 'Cashier')}
                       </span>
                     </button>
                   );
@@ -187,7 +191,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
 
           <div className="text-[11px] text-[#9CA3AF] flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F1F3F5]">
             <div className="flex items-center gap-3">
-              {onReset && <button type="button" disabled={checking} className="text-teal-800 font-semibold text-sm" onClick={onReset}>Forgot owner PIN?</button>}
+              {onReset && <button type="button" disabled={checking} className="text-teal-800 font-semibold text-sm" onClick={onReset}>{tr("Forgot owner PIN?")}</button>}
               <span>Powered by {settings.companyName || 'RS Nextward'}</span>
             </div>
           </div>
@@ -197,14 +201,14 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
         <div className="p-6 bg-[#F9FAFB] flex flex-col justify-center gap-4">
           <div className="text-center">
             <div className="text-xs font-medium text-[#6B7280]">
-              Enter PIN for <span className="text-[#111827] font-semibold">{selectedOp?.name}</span>
+              {tr("Enter PIN for")} <span className="text-[#111827] font-semibold">{selectedOp?.name}</span>
             </div>
             <div
               className="mt-3 h-12 rounded-xl bg-white border border-[#E2E6EC] flex items-center justify-center gap-2.5"
               aria-live="polite"
             >
               {pin.length === 0 ? (
-                <span className="text-xs text-[#9CA3AF]">Enter 4+ digit PIN</span>
+                <span className="text-xs text-[#9CA3AF]">{tr("Enter 4+ digit PIN")}</span>
               ) : (
                 Array.from({ length: pin.length }).map((_, i) => (
                   <span key={i} className="w-3 h-3 rounded-full bg-[#111827]" />
@@ -239,7 +243,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
               }}
               className="h-14 rounded-xl bg-white border border-[#E2E6EC] text-xs font-semibold text-[#6B7280] hover:bg-[#EEF1F5] disabled:opacity-40"
             >
-              Clear
+              {tr("Clear")}
             </button>
             <button
               type="button"
@@ -266,7 +270,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
             onClick={() => submitPin(pin)}
             className="min-h-[48px] w-full rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E] disabled:opacity-40 transition-colors"
           >
-            {checking ? 'Checking…' : 'Unlock Counter'}
+            {checking ? tr('Checking…') : tr('Unlock Counter')}
           </button>
         </div>
       </div>

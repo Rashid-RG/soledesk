@@ -1,3 +1,4 @@
+import { useLanguage } from '../i18n/language';
 import { WarrantyPanel } from '../components/CustomerCare';
 import { openClaims } from '../domain/customers';
 import { receiptTime, receiptStatus } from '../domain/receipt';
@@ -33,6 +34,7 @@ const RETURN_REASONS: ReturnReason[] = [
 ];
 
 export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) => {
+  const {tr} = useLanguage();
   const { db, processExchange, voidSale, pushToast } = usePOS();
   const sym = db.settings.currencySymbol;
   const scale = db.settings.primarySizeScale;
@@ -137,7 +139,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
-            Exchanges & Store Credit
+            {tr("Exchanges & Store Credit")}
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
             Swap shoe sizes atomically, quarantine damaged returns, and manage credit vouchers.
@@ -587,7 +589,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
             <thead>
               <tr className="border-b border-[#E2E6EC] bg-[#F6F7F9] text-xs font-semibold text-[#4B5563]">
                 <th className="px-5 py-3">Credit Code</th>
-                <th className="px-5 py-3">Customer</th>
+                <th className="px-5 py-3">{tr("Customer")}</th>
                 <th className="px-5 py-3 text-right">Original</th>
                 <th className="px-5 py-3 text-right">Remaining</th>
                 <th className="px-5 py-3">Status</th>

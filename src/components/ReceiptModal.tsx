@@ -1,3 +1,4 @@
+import { useLanguage } from '../i18n/language';
 import React, { useState } from 'react';
 import { Check, Copy, MessageCircle, Printer, X } from 'lucide-react';
 import type { Sale, StoreSettings } from '../types/pos';
@@ -29,6 +30,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   onNewSale,
   onPaperTest,
 }) => {
+  const {tr} = useLanguage();
   const [copyError, setCopyError] = useState(false);
   const [copied, setCopied] = useState(false);
   const [whatsappPhone, setWhatsappPhone] = useState(sale.customerPhone ?? '');
@@ -84,7 +86,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         <div className="no-print flex flex-wrap gap-1 items-center justify-between px-3 sm:px-5 py-2 border-b border-[#E2E6EC]">
           <div>
             <h2 className="text-base font-semibold text-[#111827]">
-              {!onNewSale ? 'Receipt copy' : isTaxInvoice ? 'Tax Invoice Ready' : 'Sale Completed'}
+              {!onNewSale ? 'Receipt copy' : isTaxInvoice ? 'Tax Invoice Ready' : tr('Sale Completed')}
             </h2>
             <p className="text-xs text-[#6B7280] font-numeric">
               {sale.receiptNo}
@@ -122,7 +124,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           <span>{units} {units === 1 ? 'item' : 'items'} · <strong>{formatMoney(sale.grandTotalCents, sym)}</strong></span>
           {sale.status !== 'COMPLETED' ? <strong>{receiptStatus(sale)}</strong> :
             <>{onAccount > 0 && <span>On account · {formatMoney(onAccount, sym)}</span>}
-              {change > 0 && <strong>{onNewSale ? 'Give change' : 'Change returned'} · {formatMoney(change, sym)}</strong>}</>}
+              {change > 0 && <strong>{onNewSale ? tr('Give change') : 'Change returned'} · {formatMoney(change, sym)}</strong>}</>}
         </div>
         <div className="overflow-y-auto px-2 py-3 sm:px-6 bg-[#F6F7F9]">
           <div
@@ -279,7 +281,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 </span>
                 <span>{formatMoney(sale.taxCents, sym)}</span>
               </div>
-              <div className="flex justify-between text-sm font-bold pt-1 border-t border-[#E2E6EC]">
+              <div className="receipt-total flex justify-between text-sm font-bold">
                 <span>Total ({currency})</span>
                 <span>{formatMoney(sale.grandTotalCents, sym)}</span>
               </div>
@@ -309,7 +311,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                     <div className="flex justify-between"><span>Cash Received</span><span>{formatMoney(t.receivedCents, sym)}</span></div>
                   )}
                   {(t.changeCents ?? 0) > 0 && (
-                    <div className="flex justify-between text-[#6B7280]">
+                    <div className="flex justify-between font-bold text-black">
                       <span>Change Returned</span>
                       <span>{formatMoney(t.changeCents ?? 0, sym)}</span>
                     </div>
@@ -370,7 +372,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 className="min-h-[44px] px-2 sm:px-4 inline-flex items-center gap-2 rounded-lg border border-[#E2E6EC] bg-white text-sm font-medium text-[#111827] hover:bg-[#F6F7F9] transition-colors whitespace-nowrap shrink-0"
               >
                 <Printer className="hidden sm:inline w-4 h-4" />
-                Print {paperMode.toUpperCase()}
+                {tr('Print')} {paperMode.toUpperCase()}
               </button>
               <button
                 type="button"
@@ -378,7 +380,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 className="min-h-[44px] px-2 sm:px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-sm font-medium text-[#4B5563] hover:bg-[#F6F7F9] transition-colors whitespace-nowrap shrink-0"
               >
                 {copied ? <Check className="w-4 h-4 text-[#15803D]" /> : <Copy className="hidden sm:inline w-4 h-4" />}
-                {copied ? 'Copied' : 'Copy Text'}
+                {copied ? 'Copied' : tr('Copy Text')}
               </button>
             </div>
             <button
@@ -386,7 +388,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               onClick={onNewSale ?? onClose}
               className="min-h-[44px] px-2 sm:px-5 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E] transition-colors whitespace-nowrap shrink-0"
             >
-              {onNewSale ? 'New Sale' : 'Done'}
+              {onNewSale ? tr('New Sale') : tr('Done')}
             </button>
           </div>
         </div>

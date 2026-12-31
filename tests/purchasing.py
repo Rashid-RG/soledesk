@@ -64,6 +64,17 @@ def drill(page, click, visible, state):
     assert value(code) == 1
     click(re.compile('^Suppliers'))
     visible('ORDERED')
+    click('New PO')
+    search = field('Find order items')
+    search.fill(shoe['barcode'])
+    search.press('Enter')
+    page.wait_for_function("sku=>document.activeElement.getAttribute('aria-label')==='Order quantity for '+sku", arg=code)
+    assert not field('Order quantity for ' + code).input_value()
+    page.get_by_role('dialog').get_by_role('button', name='Cancel', exact=True).click()
+    field('This branch').check()
+    field('Partially received').check()
+    visible('No matching purchase orders.')
+    click('Clear filters')
     assert state()['purchaseOrders'][0]['totalCostCents'] == 630150
     click('Receive Shipment')
     qty = field('Receive quantity for ' + code)
@@ -76,6 +87,9 @@ def drill(page, click, visible, state):
     capture('delivery')
     click('Post to Stock Ledger')
     visible('PARTIAL')
+    field('Partially received').check()
+    assert page.get_by_role('progressbar').get_attribute('value') == '2'
+    click('Clear filters')
     assert value(code) == 3
     click('Receive Shipment')
     field('Delivery note or unique reference').fill('gl-001')

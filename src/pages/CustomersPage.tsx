@@ -1,3 +1,4 @@
+import { useLanguage } from '../i18n/language';
 import { satellite, duplicatePhones } from '../domain/branches';
 import { useShopDay } from '../hooks/useShopDay';
 import { Marketing, Promotions } from '../components/CustomerCare';
@@ -23,6 +24,7 @@ import { buildCustomersCsv, downloadCsv } from '../domain/csv';
 type SettlementMethod = Exclude<TenderMethod, 'CREDIT' | 'STORE_CREDIT'>;
 
 export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({openReceipt}) => {
+  const {tr} = useLanguage();
   const { db, activeOperator, saveCustomerAction, deleteCustomer, recordCreditPayment, pushToast } = usePOS();
   const remote=satellite(db.settings);
   const duplicates=useMemo(()=>db.settings.network ? duplicatePhones(db) : new Set<string>(),[db]);
@@ -44,6 +46,9 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
   const [preferences, setPreferences] = useState('');
   const [consent, setConsent] = useState(false);
   const [days, setDays] = useState('');
+  const normalizedPhone = showModal && contactNumber(db, phone);
+  const sharedPhone = normalizedPhone && db.customers.some(customer =>
+    customer.id !== editingId && contactNumber(db, customer.phone) === normalizedPhone);
   const [original, setOriginal] = useState<Customer>();
   const [saving, setSaving] = useState(false);
   const [overdueOnly, setOverdueOnly] = useState(false);
@@ -233,7 +238,7 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
-            Customers & Loyalty
+            {tr("Customers & Loyalty")}
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
             Find a customer, review purchases and manage account balances.
@@ -247,7 +252,7 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
               className="min-h-[42px] px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
             >
               <Download className="w-4 h-4" />
-              Export CSV
+              {tr("Export CSV")}
             </button>
           )}
           <button
@@ -256,7 +261,7 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
             className="min-h-[42px] px-4 inline-flex items-center gap-2 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E]"
           >
             <Plus className="w-4 h-4" />
-            Add Customer
+            {tr("Add Customer")}
           </button>
         </div>
       </div>
@@ -274,7 +279,7 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search by phone or name…"
+                placeholder={tr('Search by phone or name…')}
                 aria-label="Search customers"
                 className="w-full min-h-[40px] pl-9 pr-3 text-sm rounded-lg border border-[#E2E6EC] bg-[#F6F7F9]"
               />
@@ -347,7 +352,7 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                     className="min-h-[40px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] text-xs font-medium text-[#4B5563] hover:bg-[#F6F7F9]"
                   >
                     <Pencil className="w-3.5 h-3.5" />
-                    Edit
+                    {tr("Edit")}
                   </button>
                   {isManager && !db.settings.network && (
                     <button
@@ -418,7 +423,7 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                   className="min-h-[38px] px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1F2937] disabled:opacity-40"
                 >
                   <Banknote className="w-3.5 h-3.5" />
-                  Record Payment
+                  {tr("Record Payment")}
                 </button>
               </div>
 
@@ -550,7 +555,7 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
           >
             <div className="flex items-center justify-between px-6 py-4 border-b border-[#E2E6EC]">
               <h2 className="text-base font-semibold text-[#111827]">
-                {editingId ? 'Edit Customer Profile' : 'New Customer Profile'}
+                {tr(editingId ? 'Edit Customer Profile' : 'New Customer Profile')}
               </h2>
               <button
                 type="button"
@@ -562,9 +567,10 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
               </button>
             </div>
             <div className="p-6 space-y-4 text-xs">
+              {!editingId && <p className="text-teal-900">{tr('Only name and phone are required. Add fit and account details when needed.')}</p>}
               <div>
-                <label className="block font-medium text-[#4B5563] mb-1">Full Name</label>
-                <input
+                <label className="block font-medium text-[#4B5563] mb-1" htmlFor="customer-profile-0">{tr('Full Name')}</label>
+                <input id="customer-profile-0"
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
@@ -572,8 +578,8 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#4B5563] mb-1">Phone (for lookup & WhatsApp)</label>
-                <input
+                <label className="block font-medium text-[#4B5563] mb-1" htmlFor="customer-profile-1">{tr('Phone (for lookup & WhatsApp)')}</label>
+                <input id="customer-profile-1"
                   required
                   type="tel"
                   value={phone}
@@ -582,9 +588,12 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                   className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
                 />
               </div>
+              {sharedPhone && <p role="alert" className="text-amber-900 bg-amber-50 p-3 rounded-lg">
+                {tr('This number is already on file. Check the existing profile before saving.')}
+              </p>}
               <div>
-                <label className="block font-medium text-[#4B5563] mb-1">Email (optional)</label>
-                <input
+                <label className="block font-medium text-[#4B5563] mb-1" htmlFor="customer-profile-2">{tr('Email (optional)')}</label>
+                <input id="customer-profile-2"
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -593,8 +602,8 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-medium text-[#4B5563] mb-1">Buyer TIN (B2B Tax Invoice)</label>
-                  <input
+                  <label className="block font-medium text-[#4B5563] mb-1" htmlFor="customer-profile-3">Buyer TIN (B2B Tax Invoice)</label>
+                  <input id="customer-profile-3"
                     value={tinNumber}
                     onChange={(e) => setTinNumber(e.target.value)}
                     placeholder="Optional 9-digit TIN"
@@ -602,8 +611,8 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-[#4B5563] mb-1">Address (optional)</label>
-                  <input
+                  <label className="block font-medium text-[#4B5563] mb-1" htmlFor="customer-profile-4">{tr('Address (optional)')}</label>
+                  <input id="customer-profile-4"
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
                     placeholder="Colombo"
@@ -613,20 +622,20 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
               </div>
               <label className="flex gap-2 items-start">
                 <input type="checkbox" disabled={remote} checked={consent} onChange={e => setConsent(e.target.checked)}/>
-                Customer agreed to receive WhatsApp offers at this number
+                {tr('Customer agreed to receive WhatsApp offers at this number')}
               </label>
-              <label className="block">Preferred box size
+              <label className="block">{tr('Preferred box size')}
                 <input maxLength={40} value={boxSize} onChange={e => setBoxSize(e.target.value)} placeholder="UK 6½, US W 8 or 7/8"
                   className="w-full mt-1 min-h-10 px-3 rounded-lg border border-slate-200"/>
               </label>
-              <label className="block">Brand, colour or style preferences
+              <label className="block">{tr('Brand, colour or style preferences')}
                 <input maxLength={160} value={preferences} onChange={e => setPreferences(e.target.value)}
                   className="w-full mt-1 min-h-10 px-3 rounded-lg border border-slate-200"/>
               </label>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-medium text-[#4B5563] mb-1">Preferred EU Size</label>
-                  <input
+                  <label className="block font-medium text-[#4B5563] mb-1" htmlFor="customer-profile-5">Preferred EU Size</label>
+                  <input id="customer-profile-5"
                     type="number" min="15" max="60" step="any"
                     value={euSize}
                     onChange={(e) => setEuSize(e.target.value)}
@@ -634,8 +643,8 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-[#4B5563] mb-1">Preferred Width</label>
-                  <select
+                  <label className="block font-medium text-[#4B5563] mb-1" htmlFor="customer-profile-6">Preferred Width</label>
+                  <select id="customer-profile-6"
                     value={width}
                     onChange={(e) => setWidth(e.target.value as ShoeWidth)}
                     className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white"
@@ -667,8 +676,8 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                   placeholder="Leave blank for no due date" className="w-full mt-1 min-h-10 px-3 rounded-lg border border-slate-200"/>
               </label>
               <div>
-                <label className="block font-medium text-[#4B5563] mb-1">Fit Notes</label>
-                <textarea
+                <label className="block font-medium text-[#4B5563] mb-1" htmlFor="customer-profile-7">Fit Notes</label>
+                <textarea id="customer-profile-7"
                   rows={2}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
@@ -676,19 +685,19 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                 />
               </div>
             </div>
-            <div className="flex justify-end gap-2 px-6 py-4 border-t border-[#E2E6EC] bg-[#F6F7F9]">
+            <div className="sticky bottom-0 flex justify-end gap-2 px-4 py-3 border-t border-[#E2E6EC] bg-[#F6F7F9]">
               <button
                 type="button"
                 onClick={() => setShowModal(false)}
                 className="min-h-[40px] px-4 rounded-lg border border-[#E2E6EC] bg-white font-medium"
               >
-                Cancel
+                {tr("Cancel")}
               </button>
               <button
                 type="submit" disabled={saving}
                 className="min-h-[40px] px-5 rounded-lg bg-[#0F766E] text-white font-semibold"
               >
-                Save Customer
+                {tr("Save Customer")}
               </button>
             </div>
           </form>
@@ -747,9 +756,9 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                   onChange={(e) => setPayMethod(e.target.value as SettlementMethod)}
                   className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white"
                 >
-                  <option value="CASH">Cash</option>
-                  <option value="BANK_TRANSFER">Bank Transfer</option>
-                  <option value="CARD">Card</option>
+                  <option value="CASH">{tr("Cash")}</option>
+                  <option value="BANK_TRANSFER">{tr("Bank Transfer")}</option>
+                  <option value="CARD">{tr("Card")}</option>
                   {hasMerchant(db.settings.lankaQrMerchantId, db.settings.lankaQrBankCode) && (
                     <option value="QR">LankaQR</option>
                   )}
@@ -786,7 +795,7 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
                 onClick={() => setPayingCustomer(null)}
                 className="min-h-[40px] px-4 rounded-lg border border-[#E2E6EC] bg-white font-medium"
               >
-                Cancel
+                {tr("Cancel")}
               </button>
               <button
                 type="submit"

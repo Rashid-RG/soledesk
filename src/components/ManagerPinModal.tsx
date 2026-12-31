@@ -1,3 +1,4 @@
+import { useLanguage } from '../i18n/language';
 import React, { useRef, useState } from 'react';
 import { ShieldCheck, X } from 'lucide-react';
 
@@ -18,6 +19,7 @@ export const ManagerPinModal: React.FC<ManagerPinModalProps> = ({
   onApproved,
   onClose,
 }) => {
+  const {tr} = useLanguage();
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
@@ -74,7 +76,7 @@ export const ManagerPinModal: React.FC<ManagerPinModalProps> = ({
 
         <div>
           <label htmlFor="mgr-pin-input" className="block text-xs font-medium text-[#4B5563] mb-1">
-            {pinLabel}
+            {tr(pinLabel)}
           </label>
           <input
             id="mgr-pin-input"
@@ -104,14 +106,14 @@ export const ManagerPinModal: React.FC<ManagerPinModalProps> = ({
             disabled={checking} onClick={onClose}
             className="min-h-[40px] px-4 rounded-lg border border-[#E2E6EC] text-xs font-medium text-[#4B5563]"
           >
-            Cancel
+            {tr("Cancel")}
           </button>
           <button
             type="submit"
             disabled={pin.length < 4 || checking}
             className="min-h-[40px] px-5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D645E] disabled:opacity-40"
           >
-            {checking ? 'Checking…' : 'Approve'}
+            {tr(checking ? 'Checking…' : 'Approve')}
           </button>
         </div>
       </form>

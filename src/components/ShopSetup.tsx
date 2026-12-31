@@ -1,3 +1,4 @@
+import { useLanguage, LanguagePicker } from '../i18n/language';
 import type {StoreSettings} from '../types/pos';
 import React, { useRef, useState } from 'react';
 import { issuer } from '../storage/licensing';
@@ -10,6 +11,7 @@ import { commitSnapshot, RegisterChangedError, type StoredRegister } from '../st
 const field = 'mt-1.5 block min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-base font-normal outline-none focus:border-teal-700 focus:ring-2 focus:ring-teal-100';
 
 export function ShopSetup({ onCreated, onRecover }: { onRecover: () => void; onCreated: (store: StoredRegister) => void }) {
+  const {tr} = useLanguage();
   const [shop, setShop] = useState('');
   const [owner, setOwner] = useState('');
   const [pin, setPin] = useState('');
@@ -58,49 +60,50 @@ export function ShopSetup({ onCreated, onRecover }: { onRecover: () => void; onC
               {issuer ? 'Send the request from Settings → License to your publisher. Keep your key private.' : 'Ask your publisher for a licensed TEST installer before activation.'}</li>
           </ol>
           <button type="button" disabled={saving} className="mt-4 md:mt-auto text-left font-semibold text-sm underline underline-offset-4" onClick={onRecover}>
-            Recover an existing shop
+            {tr("Recover an existing shop")}
           </button>
           <p className="mt-2 text-xs text-teal-100">Replacing a counter? Restore a protected backup instead of creating another shop.</p>
           <p className="mt-6 hidden md:block text-xs text-teal-200">RS Nextward · {appVersion}</p>
         </div>
         <div className="p-6 sm:p-9">
-        <h1 className="text-2xl font-bold tracking-tight">Set up your shop</h1>
-        <p className="mt-2 text-sm text-slate-600">Start with one empty branch on this device. You can add staff, tax details and payment methods later in Settings.</p>
+        <LanguagePicker />
+        <h1 className="text-2xl font-bold tracking-tight">{tr("Set up your shop")}</h1>
+        <p className="mt-2 text-sm text-slate-600">{tr("Start with one empty branch on this device. You can add staff, tax details and payment methods later in Settings.")}</p>
         <fieldset disabled={saving} className="mt-6 space-y-4 text-sm font-medium">
-          <label className="block">Shop name
+          <label className="block">{tr("Shop name")}
             <input className={field} required maxLength={100} autoComplete="organization"
               value={shop} onChange={e => setShop(e.target.value)} />
           </label>
-          <label className="block">Owner name
+          <label className="block">{tr("Owner name")}
             <input className={field} required maxLength={80} autoComplete="name"
               value={owner} onChange={e => setOwner(e.target.value)} />
           </label>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <details className="rounded-lg bg-teal-50 p-3 text-sm text-teal-950">
+          <details className="rounded-lg bg-teal-50 p-3 text-sm text-teal-950">
             <summary className="cursor-pointer">Sri Lanka · LKR · Colombo · {scale.replace('_',' ')} · {paper.toUpperCase()}</summary>
             <div className="grid grid-cols-2 gap-3 mt-3">
-              <label>Default sizes<select className={field} value={scale} onChange={e=>setScale(e.target.value as typeof scale)}>
+              <label>{tr("Default sizes")}<select className={field} value={scale} onChange={e=>setScale(e.target.value as typeof scale)}>
                 <option>EU</option><option>UK</option><option value="US_M">US men</option><option value="US_W">US women</option>
               </select></label>
-              <label>Receipt paper<select className={field} value={paper} onChange={e=>setPaper(e.target.value as typeof paper)}>
+              <label>{tr("Receipt paper")}<select className={field} value={paper} onChange={e=>setPaper(e.target.value as typeof paper)}>
                 <option>80mm</option><option>58mm</option><option value="a4">A4</option>
               </select></label>
             </div>
             <p className="mt-2 font-normal">Original box labels such as UK 6½ and 7/8 stay on the product. Check tax settings with the owner before trading.</p>
           </details>
-          <label>Owner PIN
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <label>{tr("Owner PIN")}
               <input className={field} type="password" required inputMode="numeric" maxLength={8}
                 autoComplete="new-password" value={pin} onChange={e => setPin(e.target.value)} />
             </label>
-            <label>Confirm PIN
+            <label>{tr("Confirm PIN")}
               <input className={field} type="password" required inputMode="numeric" maxLength={8}
                 autoComplete="new-password" value={confirmation} onChange={e => setConfirmation(e.target.value)} />
             </label>
           </div>
-          <p className="text-xs font-normal text-slate-600">Use 6 to 8 digits. Keep this PIN private. You’ll need it to sign in and manage staff.</p>
-          {error && <p role="alert" className="text-red-700">{error}</p>}
+          <p className="text-xs font-normal text-slate-600">{tr("Use 6 to 8 digits. Keep this PIN private. You’ll need it to sign in and manage staff.")}</p>
+          {error && <p role="alert" className="text-red-700">{tr(error)}</p>}
           <button type="submit" className="min-h-12 w-full rounded-lg bg-teal-700 text-white font-semibold hover:bg-teal-800 disabled:opacity-60">
-            {saving ? 'Saving shop…' : 'Create shop'}
+            {saving ? 'Saving shop…' : tr('Create shop')}
           </button>
         </fieldset>
         </div>

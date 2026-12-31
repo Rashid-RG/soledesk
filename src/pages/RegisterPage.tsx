@@ -1,3 +1,5 @@
+import { recentPairs } from '../domain/counterShortcuts';
+import { useLanguage } from '../i18n/language';
 import { satellite, duplicatePhones } from '../domain/branches';
 import { useShopDay } from '../hooks/useShopDay';
 import { contactNumber, eligibleOffers, tier } from '../domain/customers';
@@ -79,9 +81,11 @@ function renderCardSilhouette(style: ShoeStyle) {
   );
 }
 
-export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) => void; paused: boolean }) => {
+export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () => void; navigate: (page: NavPage) => void; paused: boolean }) => {
+  const {tr} = useLanguage();
   const {
     db,
+    activeOperator,
     writing,
     isLocked,
     activeStore,
@@ -155,6 +159,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
   );
 
   const index = useMemo(() => indexRegister(db.styles, db.variants), [db.styles, db.variants]);
+  const recent = useMemo(() => recentPairs(db.sales, activeStore.id, index), [db.sales, activeStore.id, index]);
   const results = useMemo(() => findProducts(index, searchQuery, category, availableOnly),
     [index, searchQuery, category, availableOnly]);
   const resetFilters = () => { setSearchQuery(''); setCategory('All'); setAvailableOnly(false); };
@@ -301,7 +306,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
 
   if (pending?.checkout && !showTender) {
     return <div role="alert" className="mx-auto mt-12 max-w-lg rounded-xl border bg-white p-6 space-y-4">
-      <h1 className="text-xl font-bold">Check interrupted payment</h1>
+      <h1 className="text-xl font-bold">{tr("Check interrupted payment")}</h1>
       <p>{new Date(pending.createdAt).toLocaleString()} · {formatMoney(pending.checkout.totalCents, sym)}</p>
       <p>This checkout has no completed invoice here. Check the cash drawer and terminal history first. If payment is uncertain, stop and ask the manager.
         Record any money already received without charging the customer again.</p>
@@ -310,7 +315,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
         setReviewing(true);
         resumeHeldSale(pending.id);
         setShowTender(true);
-      }}>Review payment</button>
+      }}>{tr("Review payment")}</button>
     </div>;
   }
   return (
@@ -327,13 +332,13 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
             <button className={'shrink-0 rounded-lg px-3 min-h-[44px] font-semibold ' +
               (activeShift ? 'bg-teal-50 text-teal-900' : 'bg-amber-100 text-amber-950')}
               onClick={() => activeShift ? navigate('reports') : setOpening(!opening)}>
-              {activeShift ? 'Shift open · ' + activeStore.code : 'Open shift'}
+              {activeShift ? tr('Shift open') + ' · ' + activeStore.code : tr('Open shift')}
             </button>
             <span role="status" className="flex-1 min-w-0 line-clamp-2 text-slate-600">
               {lastAdded && cart.some(item => item.variantId === lastAdded.id)
-                ? 'Added · ' + lastAdded.text : activeShift ? 'Ready to sell' : 'Open the drawer before taking payment'}
+                ? tr('Added') + ' · ' + lastAdded.text : activeShift ? tr('Ready to sell') : tr('Open the drawer before taking payment')}
             </span>
-            {!activeShift && <button className="font-semibold text-teal-800 min-h-[44px]" onClick={() => navigate('reports')}>Shift history</button>}
+            {!activeShift && <button className="font-semibold text-teal-800 min-h-[44px]" onClick={() => navigate('reports')}>{tr("Shift history")}</button>}
           </div>
           {opening && !activeShift && (
             <form className="flex flex-wrap items-end gap-2 rounded-lg bg-amber-50 p-3 text-xs"
@@ -346,12 +351,12 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                 finally { setStarting(false); }
               }}>
               <label className="flex-1 min-w-[120px] font-medium">
-                Starting cash · {activeStore.code} ({db.settings.currencyCode})
+                {tr('Starting cash')} · {activeStore.code} ({db.settings.currencyCode})
                 <input required autoFocus inputMode="decimal" value={float} placeholder="0.00"
                   onChange={e => setFloat(e.target.value)} className="mt-1 w-full rounded-lg border bg-white px-3 min-h-[44px]" />
               </label>
-              <button disabled={starting || writing} className="bg-teal-700 text-white rounded-lg min-h-[44px] px-4 font-semibold">Start shift</button>
-              <button type="button" disabled={starting} onClick={() => setOpening(false)} className="px-2 min-h-[44px]">Cancel</button>
+              <button disabled={starting || writing} className="bg-teal-700 text-white rounded-lg min-h-[44px] px-4 font-semibold">{tr("Start shift")}</button>
+              <button type="button" disabled={starting} onClick={() => setOpening(false)} className="px-2 min-h-[44px]">{tr("Cancel")}</button>
             </form>
           )}
           <div className="flex flex-wrap items-center gap-3">
@@ -362,12 +367,12 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search style, colour, size or scan (F2)"
+                placeholder={tr('Search style, colour, size or scan (F2)')}
                 onKeyDown={e => { if (e.key === 'Escape') resetFilters(); }}
-                aria-label="Search footwear catalog or scan barcode"
+                aria-label={tr('Search footwear catalog or scan barcode')}
                 className="w-full min-h-[44px] pl-10 pr-10 text-sm rounded-lg border border-[#E2E6EC] bg-[#F6F7F9] focus:bg-white text-[#111827] placeholder:text-[#6B7280]"
               />
-              {searchQuery ? <button type="button" aria-label="Clear search" onClick={() => {
+              {searchQuery ? <button type="button" aria-label={tr('Clear search')} onClick={() => {
                 setSearchQuery(''); searchRef.current?.focus();
               }} className="absolute right-0 inset-y-0 w-11 grid place-items-center"><X size={16}/></button> :
                 <ScanBarcode className="w-4 h-4 text-[#6B7280] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />}
@@ -386,33 +391,59 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
           </div>
 
           {!!db.styles.length && <div className="flex items-center flex-wrap gap-2 text-xs">
-            <select aria-label="Product category" value={category} onChange={e => setCategory(e.target.value as typeof category)}
+            <select aria-label={tr('Product category')} value={category} onChange={e => setCategory(e.target.value as typeof category)}
               className="flex-1 min-w-0 max-w-[175px] border border-slate-200 rounded-lg px-2 min-h-[44px]">
-              {categories.map(cat => <option key={cat} value={cat}>{cat === 'All' ? 'All categories' : cat}</option>)}
+              {categories.map(cat => <option key={cat} value={cat}>{cat === 'All' ? tr('All categories') : cat}</option>)}
             </select>
-            <select aria-label="Size guide" value={displayScale} onChange={e => setDisplayScale(e.target.value as SizeScale)}
+            <select aria-label={tr('Size guide')} value={displayScale} onChange={e => setDisplayScale(e.target.value as SizeScale)}
               className="rounded-lg border border-slate-200 min-h-[44px] px-2">
               {(['EU','UK','US_M','US_W'] as SizeScale[]).map(s => <option key={s} value={s}>{SCALE_LABELS[s]} guide</option>)}
             </select>
             <button aria-pressed={availableOnly} onClick={() => setAvailableOnly(!availableOnly)}
-              className={'rounded-lg px-3 font-semibold min-h-[44px] ' + (availableOnly ? 'bg-teal-700 text-white' : 'bg-slate-100')}>In stock</button>
-            <span className="ml-auto text-slate-600 hidden sm:block">{results.length} styles</span>
+              className={'rounded-lg px-3 font-semibold min-h-[44px] ' + (availableOnly ? 'bg-teal-700 text-white' : 'bg-slate-100')}>{tr("In stock")}</button>
+            <span className="ml-auto text-slate-600 hidden sm:block">{results.length} {tr('styles')}</span>
           </div>}
         </div>
 
         {/* Product Grid */}
         <div ref={grid} className="flex-1 overflow-y-auto p-3 sm:p-4">
+          {!!recent.length && !searchQuery && category === 'All' && !availableOnly && (
+            <section className="mb-4" aria-label={tr('Recent sales')}>
+              <h2 className="text-xs font-semibold mb-2 text-slate-600">{tr('Recent sales')}</h2>
+              <div className="recent-pairs flex gap-2 overflow-x-auto pb-1">
+                {recent.map(item => {
+                  const style = index.catalog.get(item.styleId)!.style;
+                  return <button key={item.id} type="button" onClick={() => add(item)}
+                    className="shrink-0 max-w-[90%] text-left bg-white rounded-lg border border-teal-200 px-3 py-2 hover:bg-teal-50">
+                    <strong className="block text-sm">{style.name} · {formatMoney(item.priceOverrideCents ?? style.retailPriceCents, sym)}</strong>
+                    <span className="text-xs text-teal-900">{item.colorway} · {formatVariantBadge(item.euSize, item.width, displayScale, item.sizeLabel, style.productType)} · {item.sku}</span>
+                  </button>;
+                })}
+              </div>
+            </section>
+          )}
           {results.length === 0 ? (
             <div className="min-h-full flex flex-col items-center justify-center text-center py-5">
               <Footprints className="w-10 h-10 text-[#9CA3AF] mb-3" />
-              <p className="text-sm font-medium text-[#111827]">{db.styles.length ? 'No matching products' : 'Your catalog is empty'}</p>
+              <p className="text-sm font-medium text-[#111827]">{db.styles.length ? tr('No matching products') : tr('Your catalog is empty')}</p>
               <p className="text-xs text-[#6B7280] mt-1">
-                {db.styles.length ? 'Try another search term or scan a barcode.' :
-                  'Open Inventory to add your first product and its stock.'}
+                {db.styles.length ? tr('Try another search term or scan a barcode.') :
+                  tr('Open Inventory to add your first product and its stock.')}
               </p>
+              {!db.styles.length && activeOperator.role === 'manager' && activeOperator.id === db.settings.ownerOperatorId && (
+                <div className="mt-4 rounded-xl bg-white border border-slate-200 px-5 py-4 text-left text-sm">
+                  <h2 className="font-bold text-teal-900">{tr('First sale')}</h2>
+                  <ol className="list-decimal pl-5 mt-1 space-y-1">
+                    <li><button className="text-teal-800 underline min-h-11" onClick={openTrial}>
+                      {tr('Protect your records')} · {tr('Shop trial')}</button></li>
+                    <li>{tr('Set the box size and opening stock')}</li>
+                    <li>{activeShift ? tr('Shift open') : tr('Count the drawer and start a shift')}</li>
+                  </ol>
+                </div>
+              )}
               <button className="mt-4 px-4 min-h-[44px] bg-teal-700 text-white font-semibold rounded-lg"
                 onClick={() => db.styles.length ? resetFilters() : navigate('inventory')}>
-                {db.styles.length ? 'Clear filters' : 'Go to inventory'}
+                {db.styles.length ? tr('Clear filters') : tr('Go to inventory')}
               </button>
             </div>
           ) : (
@@ -458,14 +489,14 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                           {style.name}
                         </h3>
                         <p className="text-[11px] text-[#6B7280] mt-1">
-                          {style.brand} · {style.category} · {style.colorways.length} colors
+                          {style.brand} · {style.category} · {style.colorways.length} {tr('colors')}
                         </p>
                       </div>
 
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-baseline justify-between gap-2">
                           <span className="text-[15px] font-bold font-numeric text-[#111827]">
-                            {result.pricesVary ? 'See prices' : formatMoney(result.price, sym)}
+                            {result.pricesVary ? tr('See prices') : formatMoney(result.price, sym)}
                           </span>
                           <span
                             className={`text-xs font-medium font-numeric shrink-0 ${
@@ -476,7 +507,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                                   : 'text-[#15803D]'
                             }`}
                           >
-                            {result.total} {filtered ? 'matching' : isFootwear ? 'pairs' : 'in stock'}
+                            {result.total} {filtered ? tr('matching') : isFootwear ? tr('pairs') : tr('In stock')}
                           </span>
                         </div>
                         <div className="pt-1.5 border-t border-[#F1F3F5] text-[11px] text-[#4B5563] font-numeric truncate">
@@ -491,7 +522,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                 );
               })}
               {results.length>visibleStyles && <button className="col-span-full bg-white text-teal-800 font-semibold border rounded-xl p-3"
-                onClick={()=>setVisibleStyles(n=>n+48)}>Show more styles · {results.length-visibleStyles} remaining</button>}
+                onClick={()=>setVisibleStyles(n=>n+48)}>{tr('Show more styles')} · {results.length-visibleStyles} {tr('remaining')}</button>}
             </div>
           )}
         </div>
@@ -502,7 +533,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
         <div className="lg:hidden shrink-0 bg-white border-t border-[#E2E6EC] px-4 py-3 flex items-center justify-between gap-3">
           <div>
             <div className="text-[11px] text-[#6B7280] font-numeric">
-              {totals.totalPairs} {totals.totalPairs === 1 ? 'item' : 'items'} in basket
+              {totals.totalPairs} {totals.totalPairs === 1 ? tr('item') : tr('items')} {tr('in basket')}
             </div>
             <div className="text-base font-bold font-numeric text-[#111827]">
               {formatMoney(totals.grandTotalCents, sym)}
@@ -513,7 +544,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
             onClick={() => setMobileShowBasket(true)}
             className="min-h-[44px] px-5 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E] whitespace-nowrap"
           >
-            View Basket
+            {tr("View Basket")}
           </button>
         </div>
       )}
@@ -531,10 +562,10 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
             onClick={() => setMobileShowBasket(false)}
             className="min-h-[36px] px-2 text-xs font-semibold text-[#0F766E]"
           >
-            ← Back to Catalog
+            {tr("← Back to Catalog")}
           </button>
           <span className="text-xs font-medium text-[#4B5563] font-numeric">
-            {totals.totalPairs} {totals.totalPairs === 1 ? 'item' : 'items'}
+            {totals.totalPairs} {totals.totalPairs === 1 ? tr('item') : tr('items')}
           </span>
         </div>
         {/* Customer Bar */}
@@ -557,7 +588,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
               className="flex-1 min-h-[44px] px-3 flex items-center gap-2 rounded-lg border border-dashed border-[#CBD5E1] text-xs font-medium text-[#4B5563] hover:border-[#0F766E] hover:text-[#0F766E] transition-colors"
             >
               <UserPlus className="w-4 h-4 shrink-0" />
-              Attach customer by phone
+              {tr("Attach customer by phone")}
             </button>
           )}
 
@@ -583,9 +614,9 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
             <div className="h-full flex flex-col items-center justify-center text-center py-10 px-2 space-y-4">
               <div className="space-y-1.5">
                 <ShoppingBag className="w-9 h-9 text-[#CBD5E1] mx-auto" />
-                <p className="text-sm font-medium text-[#111827]">Basket is empty</p>
+                <p className="text-sm font-medium text-[#111827]">{tr("Basket is empty")}</p>
                 <p className="text-xs text-[#6B7280] max-w-[240px]">
-                  Scan a barcode or tap any product card to select size, color, or finish.
+                  {tr('Scan a barcode or tap any product card to select size, color, or finish.')}
                 </p>
               </div>
               <div className="w-full max-w-[260px] space-y-2 pt-2">
@@ -595,7 +626,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                   className="w-full min-h-[38px] px-3 flex items-center justify-center gap-2 rounded-lg border border-[#E2E6EC] bg-[#F6F7F9] text-xs font-medium text-[#111827] hover:border-[#0F766E] hover:text-[#0F766E] transition-colors"
                 >
                   <ScanBarcode className="w-3.5 h-3.5" />
-                  Scan Barcode / Search (F2)
+                  {tr("Scan Barcode / Search (F2)")}
                 </button>
                 <button
                   type="button"
@@ -603,7 +634,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                   className="w-full min-h-[38px] px-3 flex items-center justify-center gap-2 rounded-lg border border-[#E2E6EC] bg-white text-xs font-medium text-[#4B5563] hover:bg-[#F6F7F9] transition-colors"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
-                  Lookup Customer by Phone
+                  {tr("Lookup Customer by Phone")}
                 </button>
                 {db.heldSales.length > 0 && (
                   <button
@@ -617,9 +648,9 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                 )}
               </div>
               <div className="text-[11px] text-[#6B7280] pt-2 border-t border-[#F1F3F5] w-full max-w-[260px]">
-                {activeStore.code} · {activeStore.registerId} · Shift{' '}
+                {activeStore.code} · {activeStore.registerId} · {tr('Shift')}{' '}
                 <span className={activeShift ? 'text-[#15803D] font-semibold' : 'text-[#B45309] font-semibold'}>
-                  {activeShift ? 'Open' : 'Closed'}
+                  {activeShift ? tr('Open') : tr('Closed')}
                 </span>
               </div>
             </div>
@@ -705,7 +736,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                 className="min-h-[34px] px-2.5 inline-flex items-center gap-1.5 rounded-md border border-[#E2E6EC] bg-white text-xs font-medium text-[#4B5563] hover:border-[#0F766E] hover:text-[#0F766E]"
               >
                 <Tag className="w-3.5 h-3.5" />
-                {cartDiscount ? 'Edit Discount' : 'Discount'}
+                {cartDiscount ? tr('Edit Discount') : tr('Discount')}
               </button>
               {selectedCustomer && maxRedeemablePts > 0 && (
                 <button
@@ -730,14 +761,14 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                 className="min-h-[34px] px-2.5 inline-flex items-center gap-1.5 rounded-md border border-[#E2E6EC] bg-white text-xs font-medium text-[#4B5563] hover:bg-[#EEF1F5] ml-auto"
               >
                 <PauseCircle className="w-3.5 h-3.5" />
-                Hold (F8)
+                {tr("Hold (F8)")}
               </button>
             </div>
           )}
 
           {cart.length > 0 && (available.length > 0 || cartDiscount?.promotionId) && (
             <div className="flex items-center gap-2 text-xs font-semibold text-teal-800">
-              <label htmlFor="basket-offer">Offer</label>
+              <label htmlFor="basket-offer">{tr("Offer")}</label>
               <select id="basket-offer" className="min-w-0 flex-1 bg-white rounded-md border border-teal-200 p-2"
                 value={cartDiscount?.promotionId ?? ''}
                 onChange={e => {
@@ -745,7 +776,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                   if (!offer) setCartDiscount(null);
                   else applyDiscount({type:'PERCENT', value:offer.bps, promotionId:offer.id});
                 }}>
-                <option value="">{cartDiscount && !cartDiscount.promotionId ? 'Manual discount' : 'No offer'}</option>
+                <option value="">{cartDiscount && !cartDiscount.promotionId ? 'Manual discount' : tr('No offer')}</option>
                 {cartDiscount?.promotionId && !available.some(p => p.id === cartDiscount.promotionId) &&
                   <option disabled value={cartDiscount.promotionId}>Unavailable · remove offer</option>}
                 {available.map(p => <option key={p.id} value={p.id}>{p.title} · {p.bps / 100}% off</option>)}
@@ -769,26 +800,26 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                 value={discRaw}
                 onChange={(e) => setDiscRaw(e.target.value)}
                 placeholder={discType === 'PERCENT' ? '10' : '15.00'}
-                aria-label="Discount value"
+                aria-label={tr('Discount value')}
                 className="flex-1 min-h-[36px] px-2.5 text-xs font-numeric rounded border border-[#E2E6EC]"
               />
               <button
                 type="submit"
                 className="min-h-[36px] px-3 rounded bg-[#111827] text-white text-xs font-medium"
               >
-                Apply
+                {tr("Apply")}
               </button>
             </form>
           )}
 
           <div className="space-y-1.5 text-xs">
             <div className="flex justify-between text-[#4B5563]">
-              <span>Subtotal ({totals.totalPairs} {totals.totalPairs === 1 ? 'item' : 'items'})</span>
+              <span>{tr('Subtotal')} ({totals.totalPairs} {totals.totalPairs === 1 ? tr('item') : tr('items')})</span>
               <span className="font-numeric">{formatMoney(totals.subtotalCents, sym)}</span>
             </div>
             {totals.cartDiscountCents > 0 && (
               <div className="flex justify-between text-[#15803D]">
-                <span>Cart Discount</span>
+                <span>{tr("Cart Discount")}</span>
                 <span className="font-numeric">-{formatMoney(totals.cartDiscountCents, sym)}</span>
               </div>
             )}
@@ -806,7 +837,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
               <span className="font-numeric">{formatMoney(totals.taxCents, sym)}</span>
             </div>
             <div className="flex justify-between items-baseline pt-2 border-t border-[#E2E6EC]">
-              <span className="text-sm font-semibold text-[#111827]">Total</span>
+              <span className="text-sm font-semibold text-[#111827]">{tr("Total")}</span>
               <span className="text-2xl font-bold font-numeric text-[#111827]">
                 {formatMoney(totals.grandTotalCents, sym)}
               </span>
@@ -825,7 +856,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
               disabled={cart.length === 0}
               className="min-h-[52px] px-4 rounded-lg border border-[#E2E6EC] bg-white text-xs font-medium text-[#4B5563] hover:bg-[#EEF1F5] disabled:opacity-40"
             >
-              Clear
+              {tr("Clear")}
             </button>
             <button
               type="button"
@@ -833,7 +864,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
               onClick={charge}
               className="min-h-[52px] px-5 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E] disabled:opacity-40 transition-colors active:scale-[0.99]"
             >
-              {activeShift || !cart.length ? 'Charge ' + formatMoney(totals.grandTotalCents, sym) + ' (F9)' : 'Open shift to charge'}
+              {activeShift || !cart.length ? tr('Charge') + ' ' + formatMoney(totals.grandTotalCents, sym) + ' (F9)' : tr('Open shift to charge')}
             </button>
           </div>
           {cartNote && (
@@ -914,7 +945,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                 autoFocus
                 value={customerSearch}
                 onChange={(e) => setCustomerSearch(e.target.value)}
-                placeholder="Search by phone or name…"
+                placeholder={tr('Search by phone or name…')}
                 className="w-full min-h-[44px] px-3 text-sm rounded-lg border border-[#E2E6EC] bg-[#F6F7F9]"
               />
               <div className="max-h-72 overflow-y-auto divide-y divide-[#F1F3F5]">
@@ -955,7 +986,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
         >
           <div className="w-full max-w-md rounded-xl bg-white border border-[#E2E6EC] shadow-xl overflow-hidden">
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#E2E6EC]">
-              <h2 className="text-base font-semibold text-[#111827]">Held Baskets</h2>
+              <h2 className="text-base font-semibold text-[#111827]">{tr("Held Baskets")}</h2>
               <button
                 type="button"
                 onClick={() => setShowHeldDrawer(false)}
@@ -986,7 +1017,7 @@ export const RegisterPage = ({ navigate, paused }: { navigate: (page: NavPage) =
                         }}
                         className="min-h-[36px] px-3 rounded-lg bg-[#0F766E] text-white text-xs font-medium"
                       >
-                        Resume
+                        {tr("Resume")}
                       </button>
                       <button
                         type="button"

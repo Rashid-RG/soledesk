@@ -1,3 +1,4 @@
+import { useLanguage } from '../i18n/language';
 import React, { useMemo, useState } from 'react';
 import { X, Footprints, ShoppingBag, Package } from 'lucide-react';
 import type { ShoeStyle, ShoeVariant, SizeScale } from '../types/pos';
@@ -27,6 +28,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
   titlePrefix,
   allowOutOfStock = false,
 }) => {
+  const {tr} = useLanguage();
   const isFootwear = (style.productType ?? 'FOOTWEAR') === 'FOOTWEAR';
   const [selectedColor, setSelectedColor] = useState(initialVariant?.colorway ?? style.colorways[0] ?? '');
   const [scale, setScale] = useState<SizeScale>(initialScale);
@@ -104,7 +106,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
         {/* Colorway & Size Scale Controls */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-[#F6F7F9] border-b border-[#E2E6EC]">
           <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-xs font-medium text-[#6B7280] mr-1">Colorway</span>
+            <span className="text-xs font-medium text-[#6B7280] mr-1">{tr("Colorway")}</span>
             {style.colorways.map((color) => (
               <button
                 key={color} aria-pressed={selectedColor === color}
@@ -150,11 +152,11 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
               {isFootwear ? 'pairs' : 'units'} available in {selectedColor}
             </span>
             <span className="flex items-center gap-3">
-              <span>Green: In Stock</span>
+              <span>{tr("Green: In Stock")}</span>
               <span aria-hidden="true">·</span>
-              <span>Amber: Low</span>
+              <span>{tr("Amber: Low")}</span>
               <span aria-hidden="true">·</span>
-              <span>Muted: Out</span>
+              <span>{tr("Muted: Out")}</span>
             </span>
           </div>
 

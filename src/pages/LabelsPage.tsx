@@ -1,3 +1,4 @@
+import { useLanguage } from '../i18n/language';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Printer, Trash2 } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
@@ -11,6 +12,7 @@ interface LabelsPageProps {
 }
 
 export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
+  const {tr} = useLanguage();
   const { db, activeOperator, updateSettings } = usePOS();
   const sheet = React.useRef<HTMLDivElement>(null);
   const sym = db.settings.currencySymbol;
@@ -97,7 +99,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
       <div className="no-print flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
-            Barcode Labels & Hang Tags
+            {tr("Barcode Labels & Hang Tags")}
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
             Generate offline Code-128 stickers for shoe boxes, handbags, backpacks, and accessories.
@@ -110,7 +112,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
           className="min-h-[42px] px-5 inline-flex items-center gap-2 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E] disabled:opacity-40"
         >
           <Printer className="w-4 h-4" />
-          Print {expandedLabels.length} Label{expandedLabels.length === 1 ? '' : 's'}
+          {tr("Print")} {expandedLabels.length} Label{expandedLabels.length === 1 ? '' : 's'}
         </button>
       </div>
 
@@ -188,7 +190,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
                   onChange={(e) => setShowPrice(e.target.checked)}
                   className="w-4 h-4 accent-[#0F766E]"
                 />
-                Show price
+                {tr("Show price")}
               </label>
             </div>
 
@@ -205,7 +207,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
                 onClick={() => {setQueue([]);setBatch(0);setError('');}}
                 className="min-h-[44px] px-3 rounded-lg border border-[#E2E6EC] text-xs font-medium text-[#DC2626] hover:bg-[#FEF2F2]"
               >
-                Clear
+                {tr("Clear")}
               </button>
             </div>
           </div>

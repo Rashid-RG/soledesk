@@ -61,6 +61,13 @@ def check(page):
     assert sum(v['stockQty'] for v in before['variants'] if v['sku'].startswith('FIT-')) == 8
     assert len(before['variants']) == len(before['movements']) == 12
     add('Island sandal', 'ISL', 'Tan', '6, 6.5, 7/8', '2', 'UK')
+    search = page.get_by_label('Filter inventory')
+    search.fill('island tan UK 6½')
+    page.get_by_role('button', name='Edit Island sandal').wait_for()
+    assert not page.get_by_role('button', name='Edit First shoe').count()
+    click('Out of stock')
+    visible('No matching products')
+    click('Clear filters')
     click('Edit First shoe')
     form = page.get_by_role('dialog')
     assert form.get_by_label('SKU Prefix Code').is_editable() is False

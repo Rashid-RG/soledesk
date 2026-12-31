@@ -28,14 +28,14 @@ export function BoxLabel({v,s,preset,sym,showPrice}:{
           </div>
         </div>
         {showPrice && (
-          <div className="text-base font-bold font-numeric text-[#111827] shrink-0">
+          <div className="box-price text-base font-bold font-numeric text-[#111827] shrink-0">
             {formatMoney(v.priceOverrideCents ?? s.retailPriceCents, sym)}
           </div>
         )}
       </div>
 
       <div className="mt-2 py-1 border-y border-dashed border-[#CBD5E1] text-[10px] font-numeric font-semibold text-[#111827] text-center break-all">
-        {box(v)} · {v.sku}
+        <strong className="box-size">{box(v)}</strong> · {v.sku}
       </div>
 
       <div className="mt-2">

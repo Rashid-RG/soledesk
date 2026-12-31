@@ -2,6 +2,10 @@
 
 SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for footwear and lifestyle retail counters (with Sri Lanka LKR, VAT/SSCL Tax Invoice, LankaQR, Koko/Mintpay, and WhatsApp receipt support).
 
+## Phase 7L · Cashier experience and shop setup
+
+**0.7.11-test.1 · TEST only.** The [counter guide](PHASE-7L.md) covers the guided first sale, offline English, Sinhala and Tamil controls, repeat pairs, LKR cash suggestions, inventory filters and purchase order scanning. Use disposable data. Physical shop acceptance, language review and commercial signing remain open.
+
 ## Phase 7K · Shop trials and commercial launch review
 
 **0.7.10-test.1 · TEST only.** Follow the [shop trial and launch review](PHASE-7K.md). Open **SoleDesk-Device-Check.html** in the extracted TEST package to print and scan sample receipts and box labels without opening a register. In the app, **Settings → Shop trial** shows setup checks and a recovery rehearsal that leaves current records intact.

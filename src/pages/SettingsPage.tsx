@@ -1,3 +1,4 @@
+import { useLanguage } from '../i18n/language';
 import { TrialPanel } from '../components/TrialPanel';
 import { BranchPanel } from '../components/BranchPanel';
 import { satellite } from '../domain/branches';
@@ -39,7 +40,8 @@ import { ReceiptModal } from '../components/ReceiptModal';
 
 type SettingsTab = 'trial' | 'branches' | 'tax' | 'categories' | 'staff' | 'app' | 'license';
 
-export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boolean }> = ({ openBackups, openLicense }) => {
+export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTab = 'branches' }) => {
+  const {tr} = useLanguage();
   const {
     db,
     branchSync,
@@ -58,7 +60,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
 
   const companyLogoInputRef = useRef<HTMLInputElement>(null);
   const branchLogoInputRef = useRef<HTMLInputElement>(null);
-  const [tab, setTab] = useState<SettingsTab>(openLicense ? 'license' : openBackups ? 'app' : 'branches');
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [previewReceipt, setPreviewReceipt] = useState<Sale | null>(null);
 
   // Branch editor modal state
@@ -329,7 +331,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
                 : 'text-[#4B5563] hover:text-[#111827] hover:bg-[#F6F7F9]'
             }`}
           >
-            {t.label}
+            {tr(t.label)}
           </button>
         ))}
       </div>
@@ -523,7 +525,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
                         disabled={satellite(db.settings)} onClick={() => setEditingBranch(branch)}
                         className="min-h-[34px] px-2.5 rounded-lg border border-[#E2E6EC] text-xs font-medium text-[#4B5563] hover:bg-[#F6F7F9]"
                       >
-                        Edit
+                        {tr("Edit")}
                       </button>
                       {!db.settings.network && db.settings.stores.length > 1 && (
                         <button
@@ -1137,7 +1139,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
                 onClick={() => setEditingBranch(null)}
                 className="min-h-[40px] px-4 rounded-lg border border-[#E2E6EC] bg-white text-xs font-medium"
               >
-                Cancel
+                {tr("Cancel")}
               </button>
               <button
                 type="submit"
@@ -1227,8 +1229,8 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
                   }
                   className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white"
                 >
-                  <option value="cashier">Cashier</option>
-                  <option value="manager">Manager</option>
+                  <option value="cashier">{tr("Cashier")}</option>
+                  <option value="manager">{tr("Manager")}</option>
                 </select>
               </div>
               <div>
@@ -1287,7 +1289,7 @@ export const SettingsPage: React.FC<{ openBackups?: boolean; openLicense?: boole
                 onClick={() => { setOperatorPinDraft(''); setConfirmStaffPin(''); setEditingOperator(null); }}
                 className="min-h-[38px] px-4 rounded-lg border border-[#E2E6EC]"
               >
-                Cancel
+                {tr("Cancel")}
               </button>
               <button
                 type="submit"

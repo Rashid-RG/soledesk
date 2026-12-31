@@ -1,3 +1,4 @@
+import { useLanguage } from '../i18n/language';
 import React, { useMemo, useState } from 'react';
 import {
   Ban,
@@ -23,6 +24,7 @@ import type { Sale, SaleStatus, TenderMethod } from '../types/pos';
 import { ReceiptModal } from '../components/ReceiptModal';
 
 export const SalesHistoryPage: React.FC = () => {
+  const {tr} = useLanguage();
   const { db, activeOperator, voidSale, pushToast } = usePOS();
   const sym = db.settings.currencySymbol;
 
@@ -80,7 +82,7 @@ export const SalesHistoryPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
-            Sales History & Reprint Center
+            {tr("Sales History & Reprint Center")}
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
             Search any invoice, reprint 80mm / 58mm / A4 Tax Invoices, resend via WhatsApp, or void with manager approval.
@@ -93,7 +95,7 @@ export const SalesHistoryPage: React.FC = () => {
             className="min-h-[42px] px-4 inline-flex items-center gap-2 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
           >
             <Download className="w-4 h-4" />
-            Export CSV
+            {tr("Export CSV")}
           </button>
         )}
       </div>
@@ -171,14 +173,14 @@ export const SalesHistoryPage: React.FC = () => {
           className="min-h-[40px] px-3 text-xs font-medium rounded-lg border border-[#E2E6EC] bg-white"
         >
           <option value="ALL">All Tenders</option>
-          <option value="CASH">Cash</option>
-          <option value="CARD">Card</option>
+          <option value="CASH">{tr("Cash")}</option>
+          <option value="CARD">{tr("Card")}</option>
           <option value="QR">LankaQR</option>
           <option value="KOKO">Koko (3×)</option>
           <option value="MINTPAY">Mintpay</option>
-          <option value="BANK_TRANSFER">Bank Transfer</option>
+          <option value="BANK_TRANSFER">{tr("Bank Transfer")}</option>
           <option value="CREDIT">Credit Account</option>
-          <option value="STORE_CREDIT">Store Credit</option>
+          <option value="STORE_CREDIT">{tr("Store Credit")}</option>
         </select>
       </div>
 
@@ -196,9 +198,9 @@ export const SalesHistoryPage: React.FC = () => {
                 <tr className="border-b border-[#E2E6EC] bg-[#F9FAFB] text-xs font-semibold text-[#4B5563]">
                   <th className="px-4 py-3">Invoice</th>
                   <th className="px-4 py-3">Date & Branch</th>
-                  <th className="px-4 py-3">Customer</th>
-                  <th className="px-4 py-3">Payment</th>
-                  <th className="px-4 py-3 text-right">Total</th>
+                  <th className="px-4 py-3">{tr("Customer")}</th>
+                  <th className="px-4 py-3">{tr("Payment")}</th>
+                  <th className="px-4 py-3 text-right">{tr("Total")}</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
@@ -260,7 +262,7 @@ export const SalesHistoryPage: React.FC = () => {
                             className="min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-lg border border-[#E2E6EC] bg-white text-xs font-medium text-[#111827] hover:bg-[#F6F7F9]"
                           >
                             <Printer className="w-3.5 h-3.5" />
-                            Reprint
+                            {tr("Reprint")}
                           </button>
                           <a
                             href={waHref}
@@ -282,7 +284,7 @@ export const SalesHistoryPage: React.FC = () => {
                               className="min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-lg border border-[#FECACA] bg-white text-xs font-medium text-[#DC2626] hover:bg-[#FEF2F2]"
                             >
                               <Ban className="w-3.5 h-3.5" />
-                              Void
+                              {tr("Void")}
                             </button>
                           )}
                         </div>
@@ -319,7 +321,7 @@ export const SalesHistoryPage: React.FC = () => {
           >
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h2 className="text-base font-bold text-[#111827]">Void {voidingSale.receiptNo}</h2>
+                <h2 className="text-base font-bold text-[#111827]">{tr("Void")} {voidingSale.receiptNo}</h2>
                 <p className="text-xs text-[#6B7280] mt-0.5">
                   Restores sold units to the branch stock ledger and reverses any customer credit owed.
                 </p>
@@ -361,7 +363,7 @@ export const SalesHistoryPage: React.FC = () => {
                 onClick={() => setVoidingSale(null)}
                 className="min-h-[38px] px-4 rounded-lg border border-[#E2E6EC] font-medium"
               >
-                Cancel
+                {tr("Cancel")}
               </button>
               <button
                 type="submit"

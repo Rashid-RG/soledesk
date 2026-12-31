@@ -1,3 +1,5 @@
+import { matchesBox } from '../domain/registerSearch';
+import { useLanguage } from '../i18n/language';
 import { BranchLookup } from '../components/BranchPanel';
 import { box } from '../domain/stockPlan';
 import { satellite } from '../domain/branches';
@@ -48,6 +50,7 @@ interface InventoryPageProps {
 const MATERIAL_OPTIONS: VariantOption[] = ['Leather', 'Canvas', 'Nylon', 'Synthetic', 'Classic', 'Unisex'];
 
 export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForStyle }) => {
+  const {tr: translate} = useLanguage();
   const {
     db,
     activeOperator,
@@ -135,23 +138,19 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
     return map;
   }, [db.variants]);
 
+  const [soldOutOnly, setSoldOutOnly] = useState(false);
   const filteredStyles = useMemo(() => {
     const q = query.trim().toLowerCase();
     return db.styles.filter((s) => {
       const vars = variantsByStyle.get(s.id) ?? [];
-      const hasLow = vars.some((v) => v.stockQty <= v.reorderPoint);
-      if (lowStockOnly && !hasLow) return false;
-      if (!q) return true;
-      return (
-        s.name.toLowerCase().includes(q) ||
-        s.brand.toLowerCase().includes(q) ||
-        s.styleCode.toLowerCase().includes(q) ||
-        s.category.toLowerCase().includes(q) ||
-        vars.some(v => v.sku.toLowerCase().includes(q) || v.barcode.includes(q) ||
-          v.colorway.toLowerCase().includes(q) || (v.sizeLabel ?? 'EU ' + v.euSize).toLowerCase().includes(q))
-      );
+      if (!vars.length) return !lowStockOnly && !soldOutOnly &&
+        [s.name, s.brand, s.styleCode, s.category].some(value => value.toLowerCase().includes(q));
+      return vars.some(v => (!lowStockOnly || v.stockQty <= v.reorderPoint) &&
+        (!soldOutOnly || v.stockQty === 0) &&
+        (matchesBox(v, s, q) || [s.name, s.brand, s.styleCode, s.category, v.sku, v.barcode, v.colorway, v.sizeLabel]
+          .some(value => value?.toLowerCase().includes(q))));
     });
-  }, [db.styles, variantsByStyle, query, lowStockOnly]);
+  }, [db.styles, variantsByStyle, query, lowStockOnly, soldOutOnly]);
 
   const totalUnits = db.variants.reduce((s, v) => s + v.stockQty, 0);
   const activeStyles = new Set(db.styles.filter(s=>s.active).map(s=>s.id));
@@ -370,7 +369,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
-            Inventory & Product Variants
+            {translate("Inventory & Product Variants")}
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
             Manage footwear size matrices plus bags, handbags, wallets, and accessory variants.
@@ -385,7 +384,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                 tab === 'catalog' ? 'bg-[#0F766E] text-white' : 'text-[#4B5563] hover:bg-[#F6F7F9]'
               }`}
             >
-              Catalog ({db.styles.length})
+              {translate('Catalog')} ({db.styles.length})
             </button>
             <button
               type="button"
@@ -394,7 +393,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                 tab === 'ledger' ? 'bg-[#0F766E] text-white' : 'text-[#4B5563] hover:bg-[#F6F7F9]'
               }`}
             >
-              Stock Ledger ({db.movements.length})
+              {translate('Stock Ledger')} ({db.movements.length})
             </button>
             <button
               type="button"
@@ -403,7 +402,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                 tab === 'transfers' ? 'bg-[#0F766E] text-white' : 'text-[#4B5563] hover:bg-[#F6F7F9]'
               }`}
             >
-              Transfers ({(db.stockTransfers ?? []).length})
+              {translate('Transfers')} ({(db.stockTransfers ?? []).length})
             </button>
           </div>
           {isManager && destinations.length > 0 && (
@@ -429,7 +428,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
               className="min-h-[42px] px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
             >
               <Download className="w-4 h-4" />
-              Export CSV
+              {translate("Export CSV")}
             </button>
           )}
           <button disabled={remote || !isManager}
@@ -444,7 +443,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
             className="min-h-[42px] px-4 inline-flex items-center gap-2 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E]"
           >
             <Plus className="w-4 h-4" />
-            Add Product
+            {translate("Add Product")}
           </button>
         </div>
       </div>
@@ -476,7 +475,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
       {remote && <p className="text-xs text-slate-600">The main register manages catalogue changes and prices. Stock counts and receiving apply here.</p>}
       {isManager && <nav aria-label="Inventory tools"  className="stock-row">
         {([['plan','Stock planner'],['count','Stock count'],['bulk','Bulk edit']] as const).filter(([key])=>!remote || key!=='bulk').map(([key,label])=>
-          <button key={key} aria-pressed={tab===key} className={tab===key?'stock-primary':'stock-button'} onClick={()=>setTab(key)}>{label}</button>)}
+          <button key={key} aria-pressed={tab===key} className={tab===key?'stock-primary':'stock-button'} onClick={()=>setTab(key)}>{translate(label)}</button>)}
       </nav>}
       {isManager && tab === 'plan' ? <StockPlanner/> :
        isManager && tab === 'count' ? <StockCount key={db.auditLogs.find(a=>a.stockCount)?.id}/> :
@@ -602,7 +601,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                                   }
                                   className="min-h-[32px] px-2.5 rounded-lg border border-[#FECACA] text-[#DC2626] font-medium hover:bg-[#FEF2F2]"
                                 >
-                                  Cancel
+                                  {translate("Cancel")}
                                 </button>}
                               </>
                             )}
@@ -680,14 +679,15 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter by product, colour, size, SKU or barcode…"
-            aria-label="Filter inventory"
+            placeholder={translate('Filter by product, colour, size, SKU or barcode…')}
+            aria-label={translate('Filter inventory')}
             className="w-full min-h-[42px] pl-9 pr-3 text-sm rounded-lg border border-[#E2E6EC] bg-white"
           />
         </div>
         <button
           type="button"
-          onClick={() => setLowStockOnly((v) => !v)}
+          aria-pressed={lowStockOnly}
+          onClick={() => { setSoldOutOnly(false); setLowStockOnly(v => !v); }}
           className={`min-h-[42px] px-4 inline-flex items-center gap-2 rounded-lg border text-xs font-semibold transition-colors ${
             lowStockOnly
               ? 'bg-[#FFFBEB] border-[#FCD34D] text-[#92400E]'
@@ -695,9 +695,14 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
           }`}
         >
           <SlidersHorizontal className="w-4 h-4" />
-          Low Stock Only ({lowSkuCount})
+          {translate('Low Stock Only')} ({lowSkuCount})
         </button>
+        <button className={soldOutOnly ? 'stock-primary' : 'stock-button'} aria-pressed={soldOutOnly}
+          onClick={() => { setLowStockOnly(false); setSoldOutOnly(v => !v); }}>{translate('Out of stock')}</button>
+        {(query || soldOutOnly || lowStockOnly) && <button className="min-h-11 underline text-sm text-teal-800"
+          onClick={() => { setQuery(''); setSoldOutOnly(false); setLowStockOnly(false); }}>{translate('Clear filters')}</button>}
       </div>
+      {!filteredStyles.length && <p role="status">{translate('No matching products')}</p>}
 
       {/* Expandable Styles Table */}
       <div className="space-y-3">
@@ -755,7 +760,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                     </div>
                   </div>
                   <div className="text-right">
-                    <div className="text-[#6B7280]">On Hand</div>
+                    <div className="text-[#6B7280]">{translate("On Hand")}</div>
                     <div className="font-numeric font-bold text-[#111827]">
                       {units} {isFootwear ? 'pairs' : 'units'}
                     </div>
@@ -784,7 +789,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                       className="min-h-[34px] px-2.5 inline-flex items-center gap-1 rounded-lg border border-[#E2E6EC] text-xs font-medium text-[#4B5563] hover:border-[#0F766E] hover:text-[#0F766E]"
                     >
                       <Pencil className="w-3.5 h-3.5" />
-                      Edit
+                      {translate("Edit")}
                     </button>
                     <button
                       type="button"
@@ -792,7 +797,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                       className="min-h-[34px] px-2.5 inline-flex items-center gap-1 rounded-lg border border-[#E2E6EC] text-xs font-medium text-[#4B5563] hover:border-[#0F766E] hover:text-[#0F766E]"
                     >
                       <Printer className="w-3.5 h-3.5" />
-                      Labels
+                      {translate("Labels")}
                     </button>
                     <button disabled={remote || !isManager}
                       type="button"
@@ -975,7 +980,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                 onClick={() => setAdjusting(null)}
                 className="min-h-[40px] px-4 rounded-lg border border-[#E2E6EC] text-xs font-medium text-[#4B5563]"
               >
-                Cancel
+                {translate("Cancel")}
               </button>
               <button
                 type="submit"
@@ -1213,7 +1218,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                 onClick={() => setShowAddStyle(false)}
                 className="min-h-[40px] px-4 rounded-lg border border-[#E2E6EC] bg-white text-xs font-medium"
               >
-                Cancel
+                {translate("Cancel")}
               </button>
               <button disabled={saving}
                 type="submit"
@@ -1366,7 +1371,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                 onClick={() => setShowTransferModal(false)}
                 className="min-h-[40px] px-4 rounded-lg border border-[#E2E6EC] bg-white font-medium"
               >
-                Cancel
+                {translate("Cancel")}
               </button>
               <button
                 type="submit"

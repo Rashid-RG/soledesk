@@ -1,3 +1,4 @@
+import { useLanguage } from '../i18n/language';
 import React, { useState } from 'react';
 import { PackageCheck, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
@@ -10,11 +11,16 @@ import { StockPlanner } from '../components/StockPlanner';
 import { useStockPost } from '../components/StockCommon';
 
 export const SuppliersPage: React.FC = () => {
+  const {tr} = useLanguage();
   const {db,activeStore}=usePOS();
   const {save,error,busy,setError}=useStockPost();
   const [filter,setFilter]=useState('');
   const [outstanding,setOutstanding]=useState(false);
-  const orders=db.purchaseOrders.filter(po=>(!outstanding || po.status==='ORDERED' || po.status==='PARTIAL') &&
+  const [localOnly,setLocalOnly]=useState(false);
+  const [partialOnly,setPartialOnly]=useState(false);
+  const orders=db.purchaseOrders.filter(po=>
+    (!localOnly || atBranch(db,po.storeId)) && (!partialOnly || po.status==='PARTIAL') &&
+    (!outstanding || po.status==='ORDERED' || po.status==='PARTIAL') &&
     [po.poNumber,po.supplierName,po.notes,...po.lines.map(l=>l.sku)].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
   const exportOrder=(po:PurchaseOrder)=>downloadCsv(po.poNumber+'.csv',stockCsv([
     ['Order','Supplier','Branch','Expected','Style','SKU','Colour','Box size','Width','Ordered','Received','Outstanding','Unit cost '+db.settings.currencyCode,'Notes'],
@@ -80,7 +86,7 @@ export const SuppliersPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
-            Suppliers & Purchase Orders
+            {tr("Suppliers & Purchase Orders")}
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
             Track low-stock size curves, issue replenishment POs, and receive shipments straight into inventory.
@@ -90,9 +96,9 @@ export const SuppliersPage: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-[#E2E6EC] rounded-lg">
             {[
-              { id: 'pos' as const, label: `Purchase Orders (${db.purchaseOrders.length})` },
-              { id: 'alerts' as const, label: 'Reorder alerts' },
-              { id: 'suppliers' as const, label: `Suppliers (${db.suppliers.length})` },
+              { id: 'pos' as const, label: tr('Purchase Orders') + ` (${db.purchaseOrders.length})` },
+              { id: 'alerts' as const, label: tr('Reorder alerts') },
+              { id: 'suppliers' as const, label: tr('Suppliers') + ` (${db.suppliers.length})` },
             ].map((t) => (
               <button
                 key={t.id}
@@ -113,17 +119,21 @@ export const SuppliersPage: React.FC = () => {
             className="min-h-[42px] px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1F2937] whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            New PO
+            {tr("New PO")}
           </button>
         </div>
       </div>
 
       {tab === 'pos' && (
         <div className="space-y-4">
-          {!db.suppliers.length && <button className="stock-primary" onClick={openNewSupplier}>Add your first supplier</button>}
+          {!db.suppliers.length && <button className="stock-primary" onClick={openNewSupplier}>{tr("Add your first supplier")}</button>}
           <div className="stock-row">
-            <input className="stock-input min-w-0 flex-1" aria-label="Find purchase orders" placeholder="PO number, supplier or SKU" value={filter} onChange={e=>setFilter(e.target.value)}/>
-            <label><input type="checkbox" checked={outstanding} onChange={e=>setOutstanding(e.target.checked)}/> Awaiting delivery</label>
+            <input className="stock-input min-w-0 flex-1" aria-label={tr('Find purchase orders')} placeholder={tr('PO number, supplier or SKU')} value={filter} onChange={e=>setFilter(e.target.value)}/>
+            <label><input type="checkbox" checked={outstanding} onChange={e=>setOutstanding(e.target.checked)}/> {tr("Awaiting delivery")}</label>
+            <label><input type="checkbox" checked={localOnly} onChange={e=>setLocalOnly(e.target.checked)}/> {tr('This branch')}</label>
+            <label><input type="checkbox" checked={partialOnly} onChange={e=>setPartialOnly(e.target.checked)}/> {tr('Partially received')}</label>
+            {(filter || localOnly || partialOnly || outstanding) && <button className="stock-button"
+              onClick={() => {setFilter('');setLocalOnly(false);setPartialOnly(false);setOutstanding(false);}}>{tr('Clear filters')}</button>}
           </div>
           {!orders.length && <p>No matching purchase orders.</p>}
           {orders.map((po) => {
@@ -153,6 +163,8 @@ export const SuppliersPage: React.FC = () => {
                       </span>
                     </div>
                     <p className="text-xs text-[#6B7280] mt-0.5">
+                      {canReceive && totalOrdered > 0 && <progress className="block h-2 my-2 w-full accent-teal-700"
+                        aria-label={po.poNumber} value={totalReceived} max={totalOrdered}/>}
                       {branch} · {po.supplierName} · Expected {po.expectedDate} · {totalReceived}/{totalOrdered} units received
                     </p>
                   </div>
@@ -180,7 +192,7 @@ export const SuppliersPage: React.FC = () => {
                         className="min-h-[44px] px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D645E]"
                       >
                         <PackageCheck className="w-4 h-4" />
-                        Receive Shipment
+                        {tr("Receive Shipment")}
                       </button>
                     )}
                   </div>
@@ -286,8 +298,8 @@ export const SuppliersPage: React.FC = () => {
              {error && <p className="stock-warning" role="alert">{error}</p>}
             <label className="stock-label">Lead time in days<input type="number" required min={0} max={365} step={1} value={supLead} onChange={(e) => setSupLead(e.target.value)} placeholder="Lead time (days)" className="stock-input" /></label>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setShowAddSupplier(false)} className="min-h-[44px] px-4 rounded-lg border border-[#E2E6EC]">Cancel</button>
-              <button type="submit" className="min-h-[44px] px-4 rounded-lg bg-[#0F766E] text-white font-semibold">Save Supplier</button>
+              <button type="button" onClick={() => setShowAddSupplier(false)} className="min-h-[44px] px-4 rounded-lg border border-[#E2E6EC]">{tr("Cancel")}</button>
+              <button type="submit" className="min-h-[44px] px-4 rounded-lg bg-[#0F766E] text-white font-semibold">{tr("Save Supplier")}</button>
             </div>
           </form>
         </div>
