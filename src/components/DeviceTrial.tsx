@@ -15,7 +15,7 @@ const config:StoreSettings={...registerDefaults,storeName:branch.name,storeAddre
 const variant={colorway:'Tan',width:'Standard' as const,euSize:0,sizeLabel:'UK 7/8',sku:'TEST-78',barcode:'78000780'};
 const style={name:'TEST sandal',brand:'SoleDesk',retailPriceCents:100000};
 const createdAt=config.updatedAt;
-const sale:Sale={id:'sample',receiptNo:'TEST-7001',createdAt,receipt:snapshotReceipt(config,branch,createdAt),
+const sale:Sale={id:'sample',receiptNo:'TEST-7001',createdAt,
   cashierId:'sample',cashierName:'Test operator',status:'COMPLETED',storeId:branch.id,storeName:branch.name,
   invoiceType:'SIMPLIFIED',shiftId:null,syncStatus:'SYNCED',taxCents:0,subtotalCents:200000,grandTotalCents:200000,
   itemDiscountCents:0,cartDiscountCents:0,loyaltyDiscountCents:0,loyaltyPointsEarned:0,loyaltyPointsRedeemed:0,customerId:null,
@@ -28,7 +28,9 @@ type Paper=StoreSettings['receiptWidth'];
 type Label=StoreSettings['labelPreset'];
 
 // Shared by the owner panel and the offline HTML. No register, printer queue or customer data access.
-export function DeviceTrial({paper='80mm',label='50x30'}:{paper?:Paper;label?:Label}) {
+export function DeviceTrial({paper='80mm',label='50x30',shopName}:{paper?:Paper;label?:Label;shopName?:string}) {
+  const [sampleName,setSampleName]=useState('');
+  const sampleSettings={...config,receiptWidth:paper,shopName:shopName || sampleName.trim() || undefined};
   const [preview,show]=useState(false);
   const [receipt,setReceipt]=useState<Paper>();
   const [preset,setPreset]=useState(label);
@@ -80,6 +82,11 @@ export function DeviceTrial({paper='80mm',label='50x30'}:{paper?:Paper;label?:La
       <div className={card}>
         <h2 className="text-lg font-semibold">1 · Print two samples</h2>
         <p>Use test paper, 100% scale and no browser headers. Nothing is sold or posted.</p>
+        {shopName===undefined && <label className="block">Shop name for this sample only
+          <input className="block w-full mt-1 rounded-lg border p-3" maxLength={100} autoComplete="off"
+            placeholder="e.g. Ceylon Step Footwear" value={sampleName}
+            onChange={e=>{setSampleName(e.target.value);setReceipt(undefined);reset();}}/>
+        </label>}
         <div className="flex gap-2 flex-wrap">
           <button className={button} onClick={()=>show(true)}>Open receipt</button>
           <select className="px-2 border rounded-lg" aria-label="Test label size" value={preset}
@@ -93,7 +100,7 @@ export function DeviceTrial({paper='80mm',label='50x30'}:{paper?:Paper;label?:La
         </div>
         <div className="hidden"><div ref={sheet}><BoxLabel s={style} v={variant} preset={preset} sym="Rs. " showPrice/></div></div>
         <label className="flex items-start gap-2"><input type="checkbox" disabled={!receipt || !printed} checked={edges}
-          onChange={e=>setEdges(e.target.checked)}/>Both prints have clear edges. I see Rs. 500 change and UK 7/8 on the box label.</label>
+          onChange={e=>{setEdges(e.target.checked);e.currentTarget.blur();}}/>Both prints have clear edges. I see Rs. 500 change and UK 7/8 on the box label.</label>
       </div>
       <div className={card}>
         <h2 className="text-lg font-semibold">2 · Scan each sample twice</h2>
@@ -131,7 +138,8 @@ export function DeviceTrial({paper='80mm',label='50x30'}:{paper?:Paper;label?:La
         </div>
       </div>
     </section>
-    {preview && <ReceiptModal sale={sale} settings={{...config,receiptWidth:paper}} onClose={()=>show(false)}
+    {preview && <ReceiptModal sale={{...sale,receipt:snapshotReceipt(sampleSettings,branch,createdAt)}}
+      settings={sampleSettings} onClose={()=>show(false)}
       onPaperTest={mode=>{reset();setReceipt(mode);}}/>}
   </>;
 }

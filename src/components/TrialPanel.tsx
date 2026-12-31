@@ -89,6 +89,6 @@ export function TrialPanel({go}:{go:(tab:Tab)=>void}) {
       </section>
       <RecoveryDrill/>
     </div>
-    <div className="min-w-0"><DeviceTrial paper={s.receiptWidth} label={s.labelPreset}/></div>
+    <div className="min-w-0"><DeviceTrial shopName={s.shopName?.trim() || s.storeName} paper={s.receiptWidth} label={s.labelPreset}/></div>
   </div>;
 }

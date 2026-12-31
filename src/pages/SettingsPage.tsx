@@ -224,6 +224,10 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
 
   const handleSaveShopName = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!shopNameInput.trim()) {
+      pushToast('Enter the registered shop name to print on receipts.', 'error');
+      return;
+    }
     updateSettings({ shopName: shopNameInput.trim() });
   };
 
@@ -424,16 +428,18 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                   htmlFor="shop-name-input"
                   className="block text-xs font-medium text-[#4B5563] mb-1"
                 >
-                  Shop / Business Name (printed on receipts & sidebar)
+                  Registered shop name (receipt heading and sidebar)
                 </label>
                 <input
                   id="shop-name-input"
+                  required
                   type="text"
                   value={shopNameInput}
                   onChange={(e) => setShopNameInput(e.target.value)}
                   placeholder="e.g. Ceylon Step Footwear"
                   className="w-full min-h-[40px] px-3 text-sm rounded-lg border border-[#E2E6EC] bg-white text-[#111827]"
                 />
+                <p className="text-xs text-slate-600 mt-1">Save before printing a test receipt. Reprints keep the name saved at checkout.</p>
               </div>
               <button
                 type="submit"

@@ -265,7 +265,7 @@ def run(pw, directory, url):
         for mode, width, height in [('58MM',58,260),('80MM',80,260),('A4',210,297)]:
             btn(re.compile('^' + mode + '$', re.I))
             btn(re.compile('Print ' + mode, re.I))
-            verify_paper(p, width, height, receipt, ['TEST Shoes','2,000.00','2,500.00','500.00','Change Returned'])
+            verify_paper(p, width, height, receipt, ['TEST Shoes','2,000.00','2,500.00','500.00','Change Returned','Powered by RS Nextward'])
         btn('New Sale')
         btn('Labels')
         p.locator('#label-style-select').select_option(product['styleId'])

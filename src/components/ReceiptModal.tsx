@@ -39,6 +39,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const sym = info?.currencySymbol ?? settings.currencySymbol;
   const currency = info?.currencyCode ?? settings.currencyCode;
   const branch = info?.branch;
+  // Use the name saved at checkout. A renamed shop must not change a reprint.
+  const branchName = sale.storeName?.trim() || branch?.name?.trim();
+  const shopName = info?.shopName?.trim() || branchName || 'Original invoice';
+  const showBranch = branchName && branchName.toLowerCase() !== shopName.toLowerCase();
   const waText = formatWhatsAppReceipt(sale, settings);
   const isTaxInvoice = sale.invoiceType === 'TAX_INVOICE';
   const isLkr = currency === 'LKR' || sym.trim().startsWith('Rs');
@@ -138,11 +142,17 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             }`}
           >
             <div className="text-center pb-3 border-b border-dashed border-[#CBD5E1]">
+              <div className="font-sans font-bold text-lg leading-tight [overflow-wrap:anywhere]">
+                {shopName}
+              </div>
+              {showBranch && (
+                <div className="text-xs font-medium font-sans [overflow-wrap:anywhere]">{branchName}</div>
+              )}
               {logoUrl && (
                 <img
                   src={logoUrl}
-                  alt={sale.storeName ?? branch?.name ?? 'Original invoice'}
-                  className={`mx-auto mb-2 object-contain ${
+                  alt=""
+                  className={`mx-auto my-2 object-contain ${
                     paperMode === '58mm'
                       ? 'max-h-10 max-w-[140px] receipt-logo-thermal'
                       : paperMode === 'a4'
@@ -152,25 +162,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 />
               )}
               {isTaxInvoice && (
-                <div className="text-[11px] font-bold font-sans tracking-[0.18em] uppercase text-[#0F766E] mb-1">
+                <div className="text-[11px] font-bold font-sans tracking-[0.18em] uppercase text-[#0F766E] my-1">
                   TAX INVOICE
                 </div>
               )}
-              {(() => {
-                const branchTitle = sale.storeName ?? branch?.name ?? 'Original invoice';
-                const shopTitle = info?.shopName?.trim();
-                const showDistinct = Boolean(
-                  shopTitle && shopTitle.toLowerCase() !== branchTitle.toLowerCase(),
-                );
-                return showDistinct ? (
-                  <>
-                    <div className="text-base font-bold font-sans tracking-tight">{shopTitle}</div>
-                    <div className="text-xs font-medium font-sans text-[#374151]">{branchTitle}</div>
-                  </>
-                ) : (
-                  <div className="text-base font-bold font-sans tracking-tight">{branchTitle}</div>
-                );
-              })()}
               <div className="text-[11px] text-[#4B5563] mt-0.5">
                 {branch?.address}
               </div>
@@ -331,6 +326,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               <BarcodeSvg value={sale.receiptNo} height={36} className="w-48 mx-auto" />
               <p className="text-[10px] text-[#6B7280] mt-2 font-sans">
                 {info?.footer ?? 'Legacy invoice · original shop settings unavailable'}
+              </p>
+              <p className="mt-2 font-sans text-[10px] text-black">
+                Powered by <strong className="text-xs font-extrabold tracking-tight">RS Nextward</strong>
               </p>
             </div>
           </div>
