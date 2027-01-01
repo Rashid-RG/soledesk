@@ -10,7 +10,7 @@ import { PurchaseEditor, ReceiveEditor } from '../components/PurchaseEditor';
 import { StockPlanner } from '../components/StockPlanner';
 import { useStockPost } from '../components/StockCommon';
 
-export const SuppliersPage: React.FC = () => {
+export const SuppliersPage = ({openDelivery}:{openDelivery:(id:string)=>void}) => {
   const {tr} = useLanguage();
   const {db,activeStore}=usePOS();
   const {save,error,busy,setError}=useStockPost();
@@ -164,6 +164,7 @@ export const SuppliersPage: React.FC = () => {
                       {canReceive && totalOrdered > 0 && <progress className="block h-2 my-2 w-full accent-teal-700"
                         aria-label={po.poNumber} value={totalReceived} max={totalOrdered}/>}
                       {branch} · {po.supplierName} · Expected {po.expectedDate} · {totalReceived}/{totalOrdered} units received
+                      {canReceive && <strong className="block mt-1 text-teal-800">{totalOrdered-totalReceived} units outstanding</strong>}
                     </p>
                   </div>
 
@@ -197,7 +198,12 @@ export const SuppliersPage: React.FC = () => {
                 </div>
                 <div className="px-5 pb-4 border-t border-[#F1F3F5] pt-3 flex flex-wrap gap-2 text-[11px] font-numeric text-[#4B5563]">
                   {po.notes && <p className="w-full">{po.notes}</p>}
-                  {db.auditLogs.filter(a=>a.delivery && a.referenceId===po.id).map(a=><p key={a.id} className="w-full text-teal-800">{a.detail} · {a.operatorName}</p>)}
+                  {db.auditLogs.filter(a=>a.delivery && a.referenceId===po.id).map(a=>
+                    <div key={a.id} className="stock-row justify-between w-full text-teal-800">
+                      <span>{a.detail} · {a.operatorName}</span>
+                      {a.delivery?.storeId===activeStore.id && <button className="stock-button"
+                        onClick={()=>openDelivery(a.id)}>Labels for {a.delivery.reference}</button>}
+                    </div>)}
                   {po.lines.map((l) => (
                     <span
                       key={l.variantId}

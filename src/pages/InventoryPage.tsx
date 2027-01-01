@@ -88,8 +88,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
   const [lowStockOnly, setLowStockOnly] = useState(false);
   const [expandedStyleId, setExpandedStyleId] = useState<string | null>(db.styles[0]?.id ?? null);
   const [adjusting, setAdjusting] = useState<ShoeVariant | null>(null);
-  const [adjDelta, setAdjDelta] = useState('1');
-  const [adjNote, setAdjNote] = useState('Cycle count correction');
+  const [adjDelta, setAdjDelta] = useState('');
+  const [adjNote, setAdjNote] = useState('');
   const [showAddStyle, setShowAddStyle] = useState(false);
   const [editingStyleId, setEditingStyleId] = useState<string | null>(null);
 
@@ -139,26 +139,36 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
   }, [db.variants]);
 
   const [soldOutOnly, setSoldOutOnly] = useState(false);
+  const [styleLimit, setStyleLimit] = useState(40);
+  React.useEffect(() => {setStyleLimit(40);}, [query, lowStockOnly, soldOutOnly]);
+  const [matchesOnly, setMatchesOnly] = useState(true);
+  const filtering = !!query.trim() || lowStockOnly || soldOutOnly;
+  const matchesFilter = (s:ShoeStyle, v:ShoeVariant) => {
+    const q = query.trim().toLowerCase();
+    return (!lowStockOnly || v.stockQty <= v.reorderPoint) && (!soldOutOnly || v.stockQty === 0) &&
+      (matchesBox(v,s,q) || [v.sku,v.barcode].some(value => value?.toLowerCase() === q));
+  };
   const filteredStyles = useMemo(() => {
     const q = query.trim().toLowerCase();
     return db.styles.filter((s) => {
       const vars = variantsByStyle.get(s.id) ?? [];
       if (!vars.length) return !lowStockOnly && !soldOutOnly &&
         [s.name, s.brand, s.styleCode, s.category].some(value => value.toLowerCase().includes(q));
-      return vars.some(v => (!lowStockOnly || v.stockQty <= v.reorderPoint) &&
-        (!soldOutOnly || v.stockQty === 0) &&
-        (matchesBox(v, s, q) || [s.name, s.brand, s.styleCode, s.category, v.sku, v.barcode, v.colorway, v.sizeLabel]
-          .some(value => value?.toLowerCase().includes(q))));
+      return vars.some(v => matchesFilter(s,v));
     });
   }, [db.styles, variantsByStyle, query, lowStockOnly, soldOutOnly]);
 
-  const totalUnits = db.variants.reduce((s, v) => s + v.stockQty, 0);
-  const activeStyles = new Set(db.styles.filter(s=>s.active).map(s=>s.id));
-  const lowSkuCount = db.variants.filter(v=>activeStyles.has(v.styleId) && v.stockQty<=v.reorderPoint).length;
-  const totalCostValue = db.variants.reduce((sum, v) => {
-    const st = db.styles.find((s) => s.id === v.styleId);
-    return sum + v.stockQty * (st?.costPriceCents ?? 0);
-  }, 0);
+  const {totalUnits,lowSkuCount,totalCostValue} = useMemo(() => {
+    const styles = new Map(db.styles.map(s => [s.id,s]));
+    let totalUnits = 0, lowSkuCount = 0, totalCostValue = 0;
+    for (const v of db.variants) {
+      const style = styles.get(v.styleId);
+      totalUnits += v.stockQty;
+      if (style?.active && v.stockQty <= v.reorderPoint) lowSkuCount++;
+      totalCostValue += v.stockQty * (style?.costPriceCents ?? 0);
+    }
+    return {totalUnits,lowSkuCount,totalCostValue};
+  }, [db.styles, db.variants]);
 
   const handleProductTypeChange = (type: ProductType) => {
     setNewProductType(type);
@@ -696,16 +706,23 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
         {(query || soldOutOnly || lowStockOnly) && <button className="min-h-11 underline text-sm text-teal-800"
           onClick={() => { setQuery(''); setSoldOutOnly(false); setLowStockOnly(false); }}>{translate('Clear filters')}</button>}
       </div>
+      {filtering && filteredStyles.length > 0 && <div className="stock-row justify-between">
+        <span className="stock-muted">{filteredStyles.length} matching styles · Totals include all sizes</span>
+        <label className="stock-row"><input type="checkbox" checked={matchesOnly}
+          onChange={e=>setMatchesOnly(e.target.checked)} />Show matching boxes only</label>
+      </div>}
       {!filteredStyles.length && <p role="status">{translate('No matching products')}</p>}
 
       {/* Expandable Styles Table */}
       <div className="space-y-3">
-        {filteredStyles.map((style) => {
+        {filteredStyles.slice(0,styleLimit).map((style) => {
           const isFootwear = (style.productType ?? 'FOOTWEAR') === 'FOOTWEAR';
           const vars = variantsByStyle.get(style.id) ?? [];
           const units = vars.reduce((s, v) => s + v.stockQty, 0);
           const low = vars.filter((v) => v.stockQty <= v.reorderPoint).length;
-          const isOpen = expandedStyleId === style.id;
+          const isOpen = expandedStyleId === style.id || (filtering && filteredStyles.length === 1 && expandedStyleId !== null);
+          const matched = filtering ? vars.filter(v=>matchesFilter(style,v)) : vars;
+          const restricted = filtering && matchesOnly;
           const sizeCols = sizeColumns(style, scale, vars);
 
           return (
@@ -713,7 +730,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
               <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-4 hover:bg-[#F9FAFB]">
                 <button
                   type="button"
-                  onClick={() => setExpandedStyleId(isOpen ? null : style.id)}
+                  aria-expanded={isOpen} onClick={() => setExpandedStyleId(isOpen ? null : style.id)}
                   className="flex items-center gap-3 text-left flex-1 min-w-[240px]"
                 >
                   {isOpen ? (
@@ -833,7 +850,11 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                       })}
                     </div>
                   )}
-                  {style.colorways.map((color) => (
+                  {restricted ? <div className="box-matches">{matched.map(v=>
+                    <button type="button" key={v.id} onClick={()=>{setAdjusting(v);setAdjDelta('');setAdjNote('');}}>
+                      <span>{v.colorway} · {box(v)} · {v.width}<small>{v.sku}</small></span>
+                      <strong>{v.stockQty} left</strong>
+                    </button>)}</div> : style.colorways.map((color) => (
                     <div key={color} className="space-y-2 min-w-[520px]">
                       <div className="text-xs font-semibold text-[#111827]">{color}</div>
                       <table className="w-full text-xs border-collapse bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
@@ -874,7 +895,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                                           type="button"
                                           onClick={() => {
                                             setAdjusting(v);
-                                            setAdjDelta('1');
+                                            setAdjDelta(''); setAdjNote('');
                                           }}
                                           title={`Adjust ${v.sku}`}
                                           className={`w-full min-h-[38px] rounded font-numeric font-semibold transition-colors ${
@@ -902,6 +923,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
           );
         })}
       </div>
+      {filteredStyles.length>styleLimit && <button className="stock-button w-full"
+        onClick={()=>setStyleLimit(n=>n+40)}>More products · {filteredStyles.length-styleLimit} left</button>}
       </>
       )}
 
@@ -917,6 +940,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
             onSubmit={(e) => {
               e.preventDefault();
               const delta = Number(adjDelta);
+              if (!adjNote.trim()) { pushToast('Enter the reason for this stock change.', 'warn'); return; }
               if (!Number.isSafeInteger(delta) || delta === 0 || adjusting.stockQty + delta < 0 ||
                   !Number.isSafeInteger(adjusting.stockQty + delta)) {
                 pushToast('Use a whole-number change that leaves a valid count.', 'warn');
@@ -932,7 +956,9 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
               <div>
                 <h2 className="text-base font-semibold text-[#111827]">Adjust Stock Count</h2>
                 <p className="text-xs font-numeric text-[#6B7280] mt-0.5">
-                  {adjusting.sku} · Current: {adjusting.stockQty}
+                  {adjusting.sku} · {adjusting.colorway} · {box(adjusting)} · {adjusting.width}
+                  <strong className="block mt-2">Current: {adjusting.stockQty}
+                    {adjDelta && Number.isSafeInteger(+adjDelta) && ' → After change: ' + (adjusting.stockQty + Number(adjDelta))}</strong>
                 </p>
               </div>
               <button
@@ -961,7 +987,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                 Audit Reason
               </label>
               <input
-                id="adj-note"
+                id="adj-note" required maxLength={160}
                 type="text"
                 value={adjNote}
                 onChange={(e) => setAdjNote(e.target.value)}
@@ -977,8 +1003,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
                 {translate("Cancel")}
               </button>
               <button
-                type="submit"
-                className="min-h-[40px] px-4 rounded-lg bg-[#0F766E] text-white text-xs font-semibold"
+                type="submit" disabled={!adjNote.trim() || !Number(adjDelta)}
+                className="stock-primary"
               >
                 Post Adjustment
               </button>

@@ -80,6 +80,18 @@ def drill(page, click, visible, state):
     qty = field('Receive quantity for ' + code)
     assert not qty.input_value()
     field('Delivery note or unique reference').fill('GL-001')
+    delivery = field('Scan delivery box')
+    for item in [shoe['barcode'], code.lower()]:
+        delivery.fill(item)
+        delivery.press('Enter')
+    assert qty.input_value() == '2' and value(code) == 1
+    click('Undo last scan')
+    assert qty.input_value() == '1'
+    delivery.fill('wrong-code')
+    delivery.press('Enter')
+    assert qty.input_value() == '1'
+    assert page.get_by_role('button', name='Review receipt').is_disabled()
+    click('Clear scan')
     qty.fill('4')
     assert page.get_by_role('button', name='Review receipt').is_disabled()
     qty.fill('2')
@@ -104,6 +116,12 @@ def drill(page, click, visible, state):
     click('Post to Stock Ledger')
     visible('RECEIVED')
     assert value(code) == 4
+    click('Labels for GL-001')
+    visible('Print 2 Labels')
+    click(re.compile('^Suppliers'))
+    click('Labels for GL-002')
+    visible('Print 1 Label')
+    click(re.compile('^Suppliers'))
     click('Labels')
     page.get_by_role('combobox', name='Goods received').select_option(index=2)
     click('Load delivery labels')
@@ -119,6 +137,16 @@ def drill(page, click, visible, state):
         scan.fill(shoe['barcode'])
         scan.press('Enter')
     assert field('Count ' + code).input_value() == '2'
+    click('Undo last scan')
+    assert field('Count ' + code).input_value() == '1'
+    click('Differences 1')
+    field('Count ' + code).fill('0')
+    assert field('Count ' + code).input_value() == '0'
+    click(re.compile('^Uncounted '))
+    assert not field('Count ' + code).count()
+    click('Differences 1')
+    field('Count ' + code).fill('2')
+    assert value(code) == 4
     click('Review differences')
     field('Reason for differences').fill('Shelf recount')
     page.set_viewport_size({'width': 390, 'height': 844})

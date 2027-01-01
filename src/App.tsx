@@ -105,6 +105,7 @@ const POSShell: React.FC = () => {
   const [activePage, setActivePage] = useState<NavPage>('register');
   const [settingsTab, setSettingsTab] = useState<'branches' | 'trial' | 'app' | 'license'>('branches');
   const [exchangeSale, setExchangeSale] = useState<string>();
+  const [labelDelivery, setLabelDelivery] = useState<string>();
   const [labelStyleId, setLabelStyleId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [pendingGate, setPendingGate] = useState<{
@@ -134,6 +135,7 @@ const POSShell: React.FC = () => {
     }
     setSettingsTab('branches');
     setExchangeSale(undefined);
+    setLabelDelivery(undefined);
     setActivePage(page);
     setDrawerOpen(false);
   };
@@ -143,6 +145,7 @@ const POSShell: React.FC = () => {
     setDrawerOpen(false);
     if (activeOperator.role !== 'manager') return;
     setExchangeSale(undefined);
+    setLabelDelivery(undefined);
     switchStore(nextBranchId);
   };
 
@@ -196,17 +199,19 @@ const POSShell: React.FC = () => {
             {activePage === 'inventory' && (
               <InventoryPage key={activeStore.id}
                 onOpenLabelsForStyle={(styleId) => {
+                  setLabelDelivery(undefined);
                   setLabelStyleId(styleId);
                   setActivePage('labels');
                 }}
               />
             )}
-            {activePage === 'labels' && <LabelsPage key={activeStore.id} initialStyleId={labelStyleId} />}
+            {activePage === 'labels' && <LabelsPage key={activeStore.id} initialStyleId={labelStyleId} initialDelivery={labelDelivery} />}
             {activePage === 'customers' && <CustomersPage openReceipt={id => {
               navigate('exchanges');
               setExchangeSale(id);
             }} />}
-            {activeOperator.role === 'manager' && activePage === 'suppliers' && <SuppliersPage key={activeStore.id} />}
+            {activeOperator.role === 'manager' && activePage === 'suppliers' && <SuppliersPage key={activeStore.id}
+              openDelivery={id=>{setLabelStyleId(null);setLabelDelivery(id);setActivePage('labels');}} />}
             {owner && activePage === 'business' && <BusinessPage navigate={navigate} />}
             {activePage === 'reports' && <ReportsPage key={activeStore.id} />}
             {owner && activePage === 'settings' && <SettingsPage key={activeStore.id} initialTab={settingsTab} />}

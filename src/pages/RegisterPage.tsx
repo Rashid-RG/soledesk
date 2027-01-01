@@ -3,7 +3,7 @@ import { useLanguage } from '../i18n/language';
 import { satellite, duplicatePhones } from '../domain/branches';
 import { useShopDay } from '../hooks/useShopDay';
 import { contactNumber, eligibleOffers, tier } from '../domain/customers';
-import { findProducts, indexRegister } from '../domain/registerSearch';
+import { findProducts, indexRegister, quickPair } from '../domain/registerSearch';
 import { rateText } from '../domain/receipt';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -162,6 +162,14 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
   const recent = useMemo(() => recentPairs(db.sales, activeStore.id, index), [db.sales, activeStore.id, index]);
   const results = useMemo(() => findProducts(index, searchQuery, category, availableOnly),
     [index, searchQuery, category, availableOnly]);
+  const quick = quickPair(index, results, searchQuery);
+  const reserved = useMemo(() => new Map(cart.map(item => [item.variantId, item.qty])), [cart]);
+  const [editingQty, setEditingQty] = useState<string>();
+  const [rawQty, setRawQty] = useState('');
+  const quantityLine = cart.find(line => line.variantId === editingQty);
+  const stockById = useMemo(() => new Map(db.variants.map(v => [v.id, v.stockQty])), [db.variants]);
+  const maxQty = editingQty ? stockById.get(editingQty) ?? 0 : 0;
+  const validQty = /^\d+$/.test(rawQty) && Number.isSafeInteger(+rawQty) && +rawQty > 0 && +rawQty <= maxQty;
   const resetFilters = () => { setSearchQuery(''); setCategory('All'); setAvailableOnly(false); };
   const pick = (result: typeof results[number]) => {
     setInitialVariant(result.filtered ? result.first : undefined);
@@ -185,7 +193,7 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
   useEffect(() => { if (!cart.length) setLastAdded(undefined); }, [cart.length]);
 
   const pending = db.heldSales.find(h => h.checkout);
-  const shortcutsEnabled = !paused && !writing && !opening && !isLocked && !pending && !matrixStyle && !showTender &&
+  const shortcutsEnabled = !paused && !editingQty && !writing && !opening && !isLocked && !pending && !matrixStyle && !showTender &&
     !completedSale && !showCustomerPicker && !showDiscountForm && !showHeldDrawer;
   const charge = async () => {
     if (!activeShift) {
@@ -413,6 +421,15 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
 
         {/* Product Grid */}
         <div ref={grid} className="flex-1 overflow-y-auto p-3 sm:p-4">
+          {quick && shortcutsEnabled && (
+            <button type="button" className="quick-pair" onClick={() => add(quick)}
+              disabled={(reserved.get(quick.id) ?? 0) >= quick.stockQty}>
+              <span><strong>{results[0].style.name} · {quick.colorway}</strong>
+                <small>{formatVariantBadge(quick.euSize, quick.width, displayScale, quick.sizeLabel, results[0].style.productType)} · {quick.sku}</small>
+              </span>
+              <b><Plus size={16}/>{tr('Quick add')} · {formatMoney(results[0].price, sym)}</b>
+            </button>
+          )}
           {!!recent.length && !searchQuery && category === 'All' && !availableOnly && (
             <section className="mb-4" aria-label={tr('Recent sales')}>
               <h2 className="text-xs font-semibold mb-2 text-slate-600">{tr('Recent sales')}</h2>
@@ -697,11 +714,13 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
-                        <span className="w-8 text-center text-xs font-bold font-numeric text-[#111827]">
+                        <button type="button" className="qty-button" aria-label={'Set quantity for ' + item.sku}
+                          onClick={() => {setEditingQty(item.variantId); setRawQty(String(item.qty));}}>
                           {item.qty}
-                        </span>
+                        </button>
                         <button
                           type="button"
+                          disabled={item.qty >= (stockById.get(item.variantId) ?? 0)}
                           onClick={() => updateCartQty(item.variantId, item.qty + 1)}
                           aria-label={`Increase quantity for ${item.styleName}`}
                           className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#4B5563] hover:text-[#111827]"
@@ -718,7 +737,7 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
                           type="button"
                           onClick={() => removeFromCart(item.variantId)}
                           aria-label={`Remove ${item.styleName}`}
-                          className="p-2 rounded-lg text-[#6B7280] hover:text-[#DC2626] hover:bg-[#FEF2F2]"
+                          className="min-w-[44px] min-h-[44px] grid place-items-center rounded-lg text-[#6B7280] hover:text-[#DC2626] hover:bg-[#FEF2F2]"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -886,6 +905,29 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
       </aside>
 
       {/* Modals */}
+      {quantityLine && (
+        <dialog className="quantity-dialog" ref={el => { if (el && !el.open) el.showModal(); }}
+          aria-label="Basket quantity" onCancel={() => setEditingQty(undefined)}>
+          <form className="space-y-4" onSubmit={e => {
+            e.preventDefault();
+            if (!validQty) return;
+            updateCartQty(quantityLine.variantId, +rawQty);
+            setEditingQty(undefined);
+          }}>
+            <h2 className="stock-title">{quantityLine.styleName}</h2>
+            <p>{quantityLine.colorway} · {formatVariantBadge(quantityLine.euSize, quantityLine.width, displayScale, quantityLine.sizeLabel, quantityLine.productType)}
+              <small className="block">{quantityLine.sku}</small></p>
+            <label className="stock-label">{tr('Quantity')} · {maxQty} {tr('available')}
+              <input inputMode="numeric" className="stock-input" value={rawQty} autoFocus
+                onFocus={e=>e.currentTarget.select()} onChange={e=>setRawQty(e.target.value)} /></label>
+            {!validQty && <p role="alert" className="stock-warning">Enter a whole number from 1 to {maxQty}.</p>}
+            <div className="stock-row justify-end">
+              <button type="button" className="stock-button" onClick={()=>setEditingQty(undefined)}>{tr('Cancel')}</button>
+              <button className="stock-primary" disabled={!validQty}>{tr('Update quantity')}</button>
+            </div>
+          </form>
+        </dialog>
+      )}
       {matrixStyle && (
         <SizeMatrixModal
           style={matrixStyle}
@@ -893,6 +935,7 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
           currencySymbol={sym}
           initialScale={displayScale}
           initialVariant={initialVariant}
+          reserved={reserved}
           onClose={() => setMatrixStyle(null)}
           onSelectVariant={add}
         />

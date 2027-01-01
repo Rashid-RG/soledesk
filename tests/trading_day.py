@@ -34,7 +34,7 @@ def inventory():
     return json.loads(subprocess.check_output(['node', '--import', 'tsx', '--input-type=module', '-e', script]))
 
 
-def verify_paper(page, width, height, barcode, expected, pages=1):
+def verify_paper(page, width, height, barcode, expected, pages=1, copies_per_page=None):
     page.locator('#sole-paper').wait_for(state='attached')
     pdf = page.pdf(width=f'{width}mm', height=f'{height}mm', prefer_css_page_size=True)
     page.evaluate("window.dispatchEvent(new Event('afterprint'))")
@@ -45,6 +45,8 @@ def verify_paper(page, width, height, barcode, expected, pages=1):
             assert phrase in text, (phrase, text[:400])
         assert 'Open backups' not in text and 'New Sale' not in text
         for pg in doc:
+            if copies_per_page is not None:
+                assert pg.get_text().count(barcode) == copies_per_page, pg.number
             assert abs(pg.rect.width * 25.4 / 72 - width) < 1, pg.rect
             assert abs(pg.rect.height * 25.4 / 72 - height) < 1, pg.rect
             pix = pg.get_pixmap(dpi=203, colorspace=pymupdf.csGRAY)
@@ -203,6 +205,12 @@ def run(pw, directory, url):
             p.clock.install()
         p.reload()
         login()
+        if '--workflows' in sys.argv:
+            from workflows import check
+            ctx.set_offline(True)
+            check(p, btn, visible, db, charge, complete, product, verify_paper)
+            assert not errors, errors
+            return
         if '--navigation' in sys.argv:
             from navigation import check
             ctx.set_offline(True)

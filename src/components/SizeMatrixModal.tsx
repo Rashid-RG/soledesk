@@ -11,6 +11,7 @@ interface SizeMatrixModalProps {
   currencySymbol: string;
   initialScale: SizeScale;
   initialVariant?: ShoeVariant;
+  reserved?: ReadonlyMap<string, number>;
   onClose: () => void;
   onSelectVariant: (variant: ShoeVariant) => void;
   titlePrefix?: string;
@@ -23,6 +24,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
   currencySymbol,
   initialScale,
   initialVariant,
+  reserved,
   onClose,
   onSelectVariant,
   titlePrefix,
@@ -30,15 +32,20 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
 }) => {
   const {tr} = useLanguage();
   const isFootwear = (style.productType ?? 'FOOTWEAR') === 'FOOTWEAR';
-  const [selectedColor, setSelectedColor] = useState(initialVariant?.colorway ?? style.colorways[0] ?? '');
   const [scale, setScale] = useState<SizeScale>(initialScale);
-
-  const styleVariants = useMemo(
-    () => variants.filter((v) => v.styleId === style.id && v.colorway === selectedColor),
-    [variants, style.id, selectedColor],
-  );
-
-  const columns = sizeColumns(style, scale, styleVariants);
+  const [wanted, setWanted] = useState('');
+  const [widthFilter, setWidthFilter] = useState('');
+  const boxes = useMemo(() => variants.filter(v => v.styleId === style.id), [variants, style.id]);
+  const remaining = (v: ShoeVariant) => Math.max(0, v.stockQty - (reserved?.get(v.id) ?? 0));
+  const [selectedColor, setSelectedColor] = useState(() => initialVariant?.colorway ??
+    boxes.find(v => remaining(v) > 0)?.colorway ?? style.colorways[0] ?? '');
+  const allColumns = sizeColumns(style, scale, boxes);
+  const filter = allColumns.find(col => col.label === wanted);
+  const matches = (v: ShoeVariant) => (!filter || filter.matches(v)) && (!widthFilter || v.width === widthFilter);
+  const stock = new Map<string, number>();
+  for (const v of boxes) if (matches(v)) stock.set(v.colorway, (stock.get(v.colorway) ?? 0) + remaining(v));
+  const styleVariants = boxes.filter(v => v.colorway === selectedColor && matches(v));
+  const columns = filter ? [filter] : allColumns;
   const sizeLabels = columns.map(c => c.label);
 
   const lookupLabel = (label: string, width: ShoeVariant['width']) =>
@@ -46,7 +53,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
 
   const price = styleVariants[0]?.priceOverrideCents ?? style.retailPriceCents;
   const pricesVary = styleVariants.some(v => (v.priceOverrideCents ?? style.retailPriceCents) !== price);
-  const totalInColor = styleVariants.reduce((sum, v) => sum + v.stockQty, 0);
+  const totalInColor = stock.get(selectedColor) ?? 0;
 
   return (
     <div
@@ -55,7 +62,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
       aria-modal="true"
       aria-label={`${style.name} ${isFootwear ? 'size matrix' : 'variant matrix'}`}
     >
-      <div className="w-full max-w-3xl rounded-xl bg-white border border-[#E2E6EC] shadow-xl max-h-[94dvh] overflow-y-auto">
+      <div className="pair-picker w-full max-w-3xl rounded-xl bg-white border border-[#E2E6EC] shadow-xl max-h-[94dvh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 sticky top-0 z-10 bg-white px-4 py-3 border-b border-[#E2E6EC]">
           <div className="flex items-center gap-4 min-w-0">
@@ -103,13 +110,30 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
           </button>
         </div>
 
+        {isFootwear && (
+          <div className="pair-filters">
+            <label>{tr('Box size')}
+              <select value={wanted} onChange={e=>setWanted(e.target.value)}>
+                <option value="">{tr('All sizes')}</option>
+                {allColumns.map(col=><option key={col.label} value={col.label}>{col.label} {col.guide}</option>)}
+              </select>
+            </label>
+            <label>{tr('Width')}
+              <select value={widthFilter} onChange={e=>setWidthFilter(e.target.value)}>
+                <option value="">{tr('All widths')}</option>
+                {style.widths.map(w=><option key={w}>{w}</option>)}
+              </select>
+            </label>
+            {(wanted || widthFilter) && <button className="stock-button" onClick={()=>{setWanted('');setWidthFilter('');}}>{tr('Clear filters')}</button>}
+          </div>
+        )}
         {/* Colorway & Size Scale Controls */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-[#F6F7F9] border-b border-[#E2E6EC]">
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-xs font-medium text-[#6B7280] mr-1">{tr("Colorway")}</span>
             {style.colorways.map((color) => (
               <button
-                key={color} aria-pressed={selectedColor === color}
+                key={color} aria-label={color} aria-description={(stock.get(color) ?? 0) + " available"} aria-pressed={selectedColor === color}
                 type="button"
                 onClick={() => setSelectedColor(color)}
                 className={`min-h-[44px] px-3 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
@@ -118,7 +142,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                     : 'bg-white text-[#4B5563] border-[#E2E6EC] hover:border-[#9CA3AF]'
                 }`}
               >
-                {color}
+                {color} <span className="colour-qty">{stock.get(color) ?? 0}</span>
               </button>
             ))}
           </div>
@@ -160,9 +184,10 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
             </span>
           </div>
 
+          {!totalInColor && !allowOutOfStock && <p className="stock-warning mb-3">No units left in this colour for the selected options. Check another colour or size.</p>}
           {isFootwear ? (
             <div className="space-y-3 ">
-              {style.widths.map((width) => (
+              {style.widths.filter(w=>!widthFilter || widthFilter === w).map((width) => (
                 <div key={width} className="grid sm:grid-cols-[100px_1fr] items-center gap-2">
                   <div className="text-left">
                     <div className="text-sm font-semibold text-[#111827]">{width}</div>
@@ -184,8 +209,9 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                           />
                         );
                       }
-                      const isOut = variant.stockQty <= 0;
-                      const isLow = variant.stockQty > 0 && variant.stockQty <= variant.reorderPoint;
+                      const left = remaining(variant);
+                      const isOut = left <= 0;
+                      const isLow = left > 0 && left <= variant.reorderPoint;
                       const disabled = isOut && !allowOutOfStock;
                       return (
                         <button
@@ -194,7 +220,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                           disabled={disabled}
                           onClick={() => onSelectVariant(variant)}
                           title={variant.sku}
-                          aria-label={`${style.name} ${selectedColor} ${col.label} ${col.guide} ${variant.stockQty} left · ${width}`}
+                          aria-label={`${style.name} ${selectedColor} ${col.label} ${col.guide} ${left} left · ${width}`}
                           className={`${initialVariant?.id === variant.id ? 'ring-2 ring-teal-600 ring-offset-1' : ''} min-h-[58px] flex flex-col items-center justify-center rounded-lg border transition-all active:scale-[0.97] ${
                             disabled
                               ? 'bg-[#F6F7F9] border-[#E2E6EC] text-[#9CA3AF] cursor-not-allowed'
@@ -212,7 +238,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                               disabled ? 'text-[#9CA3AF]' : isLow ? 'text-[#B45309]' : 'text-[#15803D]'
                             }`}
                           >
-                            {isOut ? '0' : `${variant.stockQty} left`}
+                            {isOut ? (reserved?.has(variant.id) ? 'In basket' : 'Sold out') : `${left} left`}
                           </span>
                           {pricesVary && <span className="my-1 text-[11px] break-all">
                             {formatMoney(variant.priceOverrideCents ?? style.retailPriceCents, currencySymbol)}
@@ -236,8 +262,9 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                     {sizeLabels.map((lbl) => {
                       const variant = lookupLabel(lbl, finish);
                       if (!variant) return null;
-                      const isOut = variant.stockQty <= 0;
-                      const isLow = variant.stockQty > 0 && variant.stockQty <= variant.reorderPoint;
+                      const left = remaining(variant);
+                      const isOut = left <= 0;
+                      const isLow = left > 0 && left <= variant.reorderPoint;
                       const disabled = isOut && !allowOutOfStock;
                       return (
                         <button
@@ -245,7 +272,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                           type="button"
                           disabled={disabled}
                           onClick={() => onSelectVariant(variant)}
-                          aria-label={`${style.name} ${selectedColor} ${lbl} ${finish}, ${variant.stockQty} in stock`}
+                          aria-label={`${style.name} ${selectedColor} ${lbl} ${finish}, ${left} in stock`}
                           className={`${initialVariant?.id === variant.id ? 'ring-2 ring-teal-600 ring-offset-1' : ''} min-h-[64px] min-w-0 break-all px-4 flex flex-col items-center justify-center rounded-lg border transition-all active:scale-[0.97] ${
                             disabled
                               ? 'bg-[#F6F7F9] border-[#E2E6EC] text-[#9CA3AF] cursor-not-allowed'
@@ -263,7 +290,7 @@ export const SizeMatrixModal: React.FC<SizeMatrixModalProps> = ({
                               disabled ? 'text-[#9CA3AF]' : isLow ? 'text-[#B45309]' : 'text-[#15803D]'
                             }`}
                           >
-                            {isOut ? 'Out of stock' : `${variant.stockQty} in stock`}
+                            {isOut ? 'Out of stock' : `${left} in stock`}
                           </span>
                           {pricesVary && <span className="my-1 text-[11px] break-all">
                             {formatMoney(variant.priceOverrideCents ?? style.retailPriceCents, currencySymbol)}

@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./counter.css";
+@import "./workflows.css";
 
 @theme {
   --font-display: "Plus Jakarta Sans", SoleSinhala, SoleTamil, system-ui, -apple-system, sans-serif;

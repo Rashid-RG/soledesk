@@ -5,24 +5,30 @@ import { usePOS } from '../context/POSContext';
 import { printDocument } from '../domain/print';
 import { BoxLabel } from '../components/BoxLabel';
 import { formatVariantBadge } from '../domain/posMath';
+import { labelBatch, labelsPerSheet, type LabelEntry } from '../domain/counterWorkflow';
 import { codeKey, unsafeVariants, whole } from '../domain/stockPlan';
 
 interface LabelsPageProps {
   initialStyleId?: string | null;
+  initialDelivery?: string;
 }
 
-export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
+export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId, initialDelivery }) => {
   const {tr} = useLanguage();
   const { db, activeOperator, updateSettings } = usePOS();
   const sheet = React.useRef<HTMLDivElement>(null);
   const sym = db.settings.currencySymbol;
   const products=useMemo(()=>db.styles.filter(s=>s.active),[db.styles]);
   const byStyle=useMemo(()=>new Map(products.map(s=>[s.id,s])),[products]);
-  const [styleId, setStyleId] = useState(initialStyleId ?? products[0]?.id ?? '');
   const [error,setError]=useState('');
   const [scan,setScan]=useState('');
   const [batch,setBatch]=useState(0);
-  const [receipt,setReceipt]=useState('');
+  const [queueLimit,setQueueLimit]=useState(60);
+  const [receipt,setReceipt]=useState(initialDelivery ?? '');
+  const [position,setPosition]=useState(0);
+  const [skuFilter,setSkuFilter]=useState('');
+  const proof=React.useRef<HTMLDivElement>(null);
+  const preview=React.useRef<HTMLElement>(null);
   const deliveries=db.auditLogs.filter(a=>a.delivery?.storeId===db.settings.activeStoreId);
   const blocked=useMemo(()=>unsafeVariants(db),[db]);
   const variants=useMemo(()=>new Map(db.variants.map(v=>[v.id,v])),[db.variants]);
@@ -33,7 +39,17 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
   };
   const [preset, setPreset] = useState<'50x30' | '60x40' | 'a4_grid'>(db.settings.labelPreset);
   const [showPrice, setShowPrice] = useState(true);
-  const [queue, setQueue] = useState<Array<{ variantId: string; copies: number }>>([]);
+  function deliveryItems(id:string) {
+    const row=deliveries.find(a=>a.id===id);
+    if (!row?.delivery || new Set(row.delivery.items.map(i=>i.variantId)).size!==row.delivery.items.length ||
+      row.delivery.items.some(i=>variants.get(i.variantId)?.sku!==i.sku || !printable(i.variantId) || !whole(i.qty) || !i.qty)) return [];
+    return row.delivery.items.map(i=>({variantId:i.variantId,copies:i.qty}));
+  }
+  const [queue,setQueue]=useState<LabelEntry[]>(()=>initialDelivery ? deliveryItems(initialDelivery) : []);
+  const [styleId, setStyleId] = useState(() => initialStyleId ?? variants.get(queue[0]?.variantId)?.styleId ?? products[0]?.id ?? '');
+  const [source,setSource]=useState(initialDelivery ?? '');
+  const origin=deliveries.find(a=>a.id===source)?.delivery;
+  const rewind=()=>{setBatch(0);setPosition(0);setSource('');setError('');};
 
   useEffect(() => {
     if (initialStyleId) {
@@ -47,52 +63,42 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
     [db.variants, activeStyle],
   );
 
-  const total=queue.reduce((n,q)=>n+q.copies,0);
-  const perBatch=preset==='a4_grid'?54:50;
-  const batches=Math.ceil(total/perBatch);
-  const page=Math.min(batch,Math.max(0,batches-1));
-  const ready=whole(total) && total>0 && queue.every(q=>printable(q.variantId) && whole(q.copies) && q.copies>0);
-  function replace(items:typeof queue) {
+  const {total,batches,page,start,end,labels,valid}=useMemo(()=>labelBatch(queue,preset,batch),[queue,preset,batch]);
+  const ready=valid && queue.every(q=>printable(q.variantId));
+  const expandedLabels=ready ? labels : [];
+  const selected=Math.min(position, Math.max(0,expandedLabels.length-1));
+  const selectedPage=Math.floor(selected/labelsPerSheet);
+  const sheetCount=Math.ceil(expandedLabels.length/labelsPerSheet);
+  const visibleVariants=styleVariants.filter(v=>!skuFilter.trim() ||
+    codeKey([v.sku,v.barcode,v.colorway,v.sizeLabel || 'EU '+v.euSize,v.width].join(' ')).includes(codeKey(skuFilter)));
+  function label(item:typeof labels[number]) {
+    const v=variants.get(item.variantId)!;
+    return <BoxLabel key={item.key} v={v} s={byStyle.get(v.styleId)!} preset={preset} sym={sym} showPrice={showPrice}/>;
+  }
+  function replace(items:typeof queue,delivery='') {
     if (!items.length || items.some(q=>!printable(q.variantId) || !whole(q.copies) || q.copies<1)) {
       setError('No printable batch. Check quantities, archived items, missing or duplicate codes.'); return;
     }
     if(queue.length && !window.confirm('Replace the current print queue?')) return;
-    setBatch(0); setQueue(items); setError('');
+    rewind();setSource(delivery);setQueue(items);setQueueLimit(60);
+    setStyleId(variants.get(items[0].variantId)!.styleId);
+    setSkuFilter('');
   }
   function addVariantToQueue(variantId:string) {
     if (!printable(variantId)) {setError('Check the SKU and barcode in Inventory before printing.');return;}
-    setError('');
+    rewind();
     setQueue(prev=>prev.some(q=>q.variantId===variantId)?
       prev.map(q=>q.variantId===variantId?{...q,copies:q.copies+1}:q):[...prev,{variantId,copies:1}]);
   }
   function loadDelivery() {
-    const row=deliveries.find(a=>a.id===receipt);
-    if (!row?.delivery || row.delivery.items.some(i=>variants.get(i.variantId)?.sku!==i.sku)) {
-      setError('Check delivery items against current SKUs.');return;
-    }
-    replace(row.delivery.items.map(i=>({variantId:i.variantId,copies:i.qty})));
+    const items=deliveryItems(receipt);
+    if (!items.length) {setError('Check delivery items against current SKUs. Nothing loaded.');return;}
+    replace(items,receipt);
   }
-  // Render one bounded batch, even when a shop loads thousands of boxes.
-  const expandedLabels=useMemo(()=>{
-    const out:{key:string;variantId:string}[]=[];
-    if (!ready) return out;
-    let start=0;
-    for (const q of queue) {
-      const end=start+q.copies;
-      for(let i=Math.max(start,page*perBatch);i<Math.min(end,(page+1)*perBatch);i++)
-        out.push({key:String(i),variantId:q.variantId});
-      start=end;
-    }
-    return out;
-  },[queue,ready,page,perBatch]);
-
-  const handlePrint = () => {
-    if(!ready) return;
-    if (activeOperator.id === db.settings.ownerOperatorId && preset !== db.settings.labelPreset) {
-      updateSettings({ labelPreset: preset });
-    }
-    if (sheet.current) printDocument(sheet.current, preset);
-  };
+  function printBatch(single=false) {
+    const target=single?proof.current:sheet.current;
+    if (ready && target) printDocument(target,preset);
+  }
 
   return (
     <div className="workspace-page p-3 sm:p-6 max-w-7xl mx-auto space-y-6">
@@ -108,7 +114,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
         <button
           type="button"
           disabled={expandedLabels.length === 0}
-          onClick={handlePrint}
+          onClick={()=>printBatch()}
           className="min-h-[42px] px-5 inline-flex items-center gap-2 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D645E] disabled:opacity-40"
         >
           <Printer className="w-4 h-4" />
@@ -116,12 +122,19 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
         </button>
       </div>
 
+      {source && !queue.length && <p role="alert" className="stock-warning">Delivery labels unavailable. Check the original SKUs in Inventory.</p>}
       {error && <p role="alert" className="stock-warning">{error}</p>}
       {queue.length>0 && !ready && <p role="alert" className="stock-warning">Check copies and item codes before printing.</p>}
-      {batches>1 && ready && <div className="stock-row">
-        <button className="stock-button" disabled={!page} onClick={()=>setBatch(page-1)}>Previous batch</button>
+      {ready && <div className="batch-bar">
+        <div><b>Labels {start+1}–{end} of {total}</b>
+          <small>{origin && 'Delivery '+origin.reference+' · '}{preset==='a4_grid'?sheetCount+' A4 sheet'+(sheetCount===1?'':'s')+' · 18 per sheet':'Thermal roll · '+preset.replace('x','×')+' mm'}</small>
+        </div>
+        <button className="stock-button" onClick={()=>preview.current?.scrollIntoView({block:'start'})}>View preview</button>
+        {batches>1 && <div className="stock-row">
+        <button className="stock-button" disabled={!page} onClick={()=>{setPosition(0);setBatch(page-1);}}>Previous batch</button>
         <b>Batch {page+1} of {batches} · Print each batch separately</b>
-        <button className="stock-button" disabled={page+1>=batches} onClick={()=>setBatch(page+1)}>Next batch</button>
+        <button className="stock-button" disabled={page+1>=batches} onClick={()=>{setPosition(0);setBatch(page+1);}}>Next batch</button>
+        </div>}
       </div>}
       <div className="grid grid-cols-1 lg:grid-cols-[340px_minmax(0,1fr)] gap-6 items-start">
         {/* Left Controls */}
@@ -130,6 +143,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
             e.preventDefault();
             const hit=db.variants.filter(v=>[v.barcode,v.sku].some(c=>codeKey(c)===codeKey(scan)));
             if(hit.length!==1){setError('Scan a unique SKU or barcode. Nothing added.');return;}
+            if(printable(hit[0].id)){setStyleId(hit[0].styleId);setSkuFilter('');}
             addVariantToQueue(hit[0].id);setScan('');
           }}>
             <input className="stock-input flex-1" aria-label="Scan label code" placeholder="Scan or type a SKU" value={scan} onChange={e=>setScan(e.target.value)}/>
@@ -150,7 +164,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
               <select
                 id="label-style-select"
                 value={styleId}
-                onChange={(e) => setStyleId(e.target.value)}
+                onChange={(e) => {setStyleId(e.target.value);setSkuFilter('');}}
                 className="w-full min-h-[40px] px-3 text-sm rounded-lg border border-[#E2E6EC] bg-white"
               >
                 {products.map((s) => (
@@ -162,7 +176,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F6F7F9] border border-[#E2E6EC] rounded-lg">
+              <div className="view-switch label-presets">
                 {(
                   [
                     { id: '50x30', label: '50×30mm' },
@@ -173,16 +187,16 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => {setPreset(p.id);setBatch(0);}}
-                    className={`min-h-[44px] px-2.5 text-xs font-medium rounded-md whitespace-nowrap ${
-                      preset === p.id ? 'bg-white text-[#111827] shadow-sm' : 'text-[#6B7280]'
-                    }`}
+                    onClick={() => {setPreset(p.id);setBatch(0);setPosition(0);}}
+                    aria-pressed={preset===p.id}
                   >
                     {p.label}
                   </button>
                 ))}
               </div>
 
+              {activeOperator.id===db.settings.ownerOperatorId && preset!==db.settings.labelPreset &&
+                <button className="text-xs font-semibold text-teal-800 underline" onClick={()=>updateSettings({labelPreset:preset})}>Save as default paper</button>}
               <label className="inline-flex items-center gap-1.5 text-xs text-[#4B5563] cursor-pointer">
                 <input
                   type="checkbox"
@@ -194,6 +208,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
               </label>
             </div>
 
+            <p className="stock-muted">Both bulk options include every in-stock size of the selected product.</p>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -204,7 +219,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
               </button>
               <button
                 type="button"
-                onClick={() => {setQueue([]);setBatch(0);setError('');}}
+                onClick={() => {setQueue([]);rewind();}}
                 className="min-h-[44px] px-3 rounded-lg border border-[#E2E6EC] text-xs font-medium text-[#DC2626] hover:bg-[#FEF2F2]"
               >
                 {tr("Clear")}
@@ -217,10 +232,12 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
           </button>
           <div className="border-t border-[#E2E6EC] pt-4 space-y-2">
             <div className="text-xs font-semibold text-[#4B5563]">
-              Tap SKU to add copy ({styleVariants.length} variants)
+              Add a copy · {visibleVariants.length} variants
             </div>
+            <input className="stock-input w-full" aria-label="Filter label sizes" placeholder="Colour, size, width or SKU" value={skuFilter}
+              onChange={e=>setSkuFilter(e.target.value)}/>
             <div className="max-h-60 overflow-y-auto divide-y divide-[#F1F3F5] border border-[#E2E6EC] rounded-lg">
-              {styleVariants.map((v) => (
+              {visibleVariants.map((v) => (
                 <button
                   key={v.id}
                   type="button"
@@ -252,7 +269,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
                 Print Queue ({total} total)
               </div>
               <div className="max-h-48 overflow-y-auto space-y-1.5">
-                {queue.map((q) => {
+                {queue.slice(0,queueLimit).map((q) => {
                   const v = variants.get(q.variantId);
                   if (!v) return null;
                   return (
@@ -272,6 +289,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
                           aria-label={`Copies for ${v.sku}`}
                           onChange={(e) => {
                             const next = Number(e.target.value);
+                            rewind();
                             setQueue((prev) =>
                               prev.map((x) => (x.variantId === q.variantId ? { ...x, copies: next } : x)),
                             );
@@ -280,7 +298,7 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
                         />
                         <button
                           type="button"
-                          onClick={() => setQueue((prev) => prev.filter((x) => x.variantId !== q.variantId))}
+                          onClick={() => {rewind();setQueue(prev=>prev.filter(x=>x.variantId!==q.variantId));}}
                           aria-label={`Remove ${v.sku}`}
                           className="p-1 text-[#6B7280] hover:text-[#DC2626]"
                         >
@@ -290,43 +308,58 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
                     </div>
                   );
                 })}
+                {queue.length>queueLimit && <button className="stock-button" onClick={()=>setQueueLimit(n=>n+60)}>
+                  Show more · {queue.length-queueLimit} SKUs left
+                </button>}
               </div>
             </div>
           )}
         </section>
 
-        {/* Right Live Sheet Preview (print target) */}
-        <section className="print-only bg-white border border-[#E2E6EC] rounded-xl p-6">
-          <div className="no-print flex items-center justify-between mb-4">
-            <h2 className="text-sm font-semibold text-[#111827]">
-              Print Preview — {preset === 'a4_grid' ? 'A4 3-Column Sheet' : `${preset.replace('x', '×')}mm Thermal Roll`}
-            </h2>
-            <span className="text-xs text-[#6B7280] font-numeric">Code-128B · Vector SVG</span>
+        <section ref={preview} className="label-preview stock-panel">
+          <div className="stock-row justify-between">
+            <h2 className="stock-title">Print preview</h2>
+            {ready && <button className="stock-button" onClick={()=>printBatch(true)}>Print one sample</button>}
           </div>
-
-          {expandedLabels.length === 0 ? (
-            <div className="py-16 text-center text-sm text-[#6B7280]">
-              Add shoe sizes from the left list to preview box barcode labels.
+          {!ready ? <p className="stock-muted">Scan a box, pick a size or load a delivery. Check one sample before printing the batch.</p> : <>
+            <div className="label-proof">
+              <div ref={proof} data-paper={preset}>{label(expandedLabels[selected])}</div>
             </div>
-          ) : (
-            <div
-              ref={sheet}
-              className={`grid gap-3 ${
-                preset === 'a4_grid'
-                  ? 'grid-cols-1 xl:grid-cols-2 2xl:grid-cols-3'
-                  : 'grid-cols-1 xl:grid-cols-2'
-              }`}
-            >
-              {expandedLabels.map((item) => {
-                const v = variants.get(item.variantId);
-                const s = v ? byStyle.get(v.styleId) : undefined;
-                if (!v || !s) return null;
-                return (
-                  <BoxLabel key={item.key} v={v} s={s} preset={preset} sym={sym} showPrice={showPrice}/>
-                );
-              })}
+            <div className="stock-row justify-between">
+              <button className="stock-button" disabled={!selected} onClick={()=>setPosition(selected-1)}>Previous label</button>
+              <b>Label {start+selected+1} of {total}</b>
+              <button className="stock-button" disabled={selected+1>=expandedLabels.length} onClick={()=>setPosition(selected+1)}>Next label</button>
             </div>
-          )}
+            {preset==='a4_grid' && <>
+              <div className="stock-row justify-between">
+                <strong>Sheet {selectedPage+1} of {sheetCount} · Select a position to inspect</strong>
+                {sheetCount>1 && <div className="view-switch">
+                  {Array.from({length:sheetCount},(_,i)=><button key={i} aria-pressed={selectedPage===i}
+                    onClick={()=>setPosition(i*labelsPerSheet)}>Sheet {i+1}</button>)}
+                </div>}
+              </div>
+              <div className="label-map">
+                {Array.from({length:labelsPerSheet},(_,n)=>{
+                  const index=selectedPage*labelsPerSheet+n;
+                  const entry=expandedLabels[index];
+                  if(!entry) return <div key={index}/>;
+                  const v=variants.get(entry.variantId)!;
+                  return <button key={index} aria-pressed={index===selected} onClick={()=>setPosition(index)}>
+                    <b>{start+index+1}</b> {v.sku}
+                  </button>;
+                })}
+              </div>
+            </>}
+            <p className="stock-muted">Use actual size in the print dialog. A sample prints one label from the top left. Check the barcode and alignment before printing the full batch.</p>
+            <button className="stock-primary w-full" onClick={()=>printBatch()}>Print batch · {expandedLabels.length} {expandedLabels.length===1?'label':'labels'}</button>
+            {/* Separate the bounded print source from the on-screen controls and sample. */}
+            <div ref={sheet} className="label-source" aria-hidden="true">
+              {preset==='a4_grid' ? Array.from({length:sheetCount},(_,i)=>
+                <div className="label-paper-page" key={i}>
+                  {expandedLabels.slice(i*labelsPerSheet,(i+1)*labelsPerSheet).map(label)}
+                </div>) : expandedLabels.map(label)}
+            </div>
+          </>}
         </section>
       </div>
     </div>
