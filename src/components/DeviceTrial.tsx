@@ -4,6 +4,7 @@ import {snapshotReceipt} from '../domain/receipt';
 import {printDocument} from '../domain/print';
 import {useBarcodeScanner} from '../hooks/useBarcodeScanner';
 import type {Sale,StoreSettings} from '../types/pos';
+import {cleanScan,recordScan,scanReady,wakeMatch} from '../domain/trialReview';
 import {BoxLabel} from './BoxLabel';
 import {ReceiptModal} from './ReceiptModal';
 
@@ -36,42 +37,38 @@ export function DeviceTrial({paper='80mm',label='50x30',shopName}:{paper?:Paper;
   const [preset,setPreset]=useState(label);
   const [printed,setPrinted]=useState(false);
   const [edges,setEdges]=useState(false);
-  const [pair,setPair]=useState({receipt:0,label:0});
-  const [errors,setErrors]=useState(0);
-  const [message,setMessage]=useState('Ready to scan');
-  const [start,arm]=useState<number>();
-  const [elapsed,setElapsed]=useState<number>();
+  const [scans,setScans]=useState(cleanScan);
+  const {errors,message,started:start,seconds:elapsed}=scans;
   const [slept,setSlept]=useState(false);
   const [counted,setCounted]=useState('');
   const [drawer,setDrawer]=useState(false);
   const balanced = /^7,?000(?:\.0{1,2})?$/.test(counted.trim());
   const sheet=useRef<HTMLDivElement>(null);
-  const matched=pair.receipt>=2 && pair.label>=2;
-  const reject=()=>{setErrors(n=>n+1);setMessage('Unrecognized or interrupted scan. Check keyboard mode and Enter suffix.');};
+  function scan(kind:'receipt'|'label'|'invalid') {
+    const now=Date.now();
+    setScans(old=>recordScan(old,kind,now));
+    setSlept(false);setCounted('');setDrawer(false);
+  }
   useBarcodeScanner(code=>{
-    const kind=code===sale.receiptNo?'receipt':code===variant.barcode?'label':null;
-    if (!kind || (kind==='receipt'?!receipt:!printed)) {reject();return;}
-    setPair(old=>({...old,[kind]:old[kind]+1}));
-    setMessage(kind==='receipt'?'Receipt matched':'Box label matched');
-    if (start!==undefined && kind==='receipt') {
-      const seconds=Math.floor((Date.now()-start)/1000);
-      if (seconds>=30) {setElapsed(seconds);arm(undefined);}
-      else setMessage('Wait at least 30 seconds before scanning after wake.');
-    }
-  },!preview,reject);
+    if (receipt && code===sale.receiptNo) scan('receipt');
+    else if (printed && code===variant.barcode) scan('label');
+    else scan('invalid');
+  },!preview,()=>scan('invalid'));
   function reset() {
     setCounted('');setDrawer(false);
-    arm(undefined);setElapsed(undefined);setEdges(false);setSlept(false);setErrors(0);
-    setPair({receipt:0,label:0});setMessage('Ready to scan');
+    setEdges(false);setSlept(false);setScans(cleanScan);
   }
-  const wakeChecked=matched && edges && slept && !!elapsed && !errors;
+  const wakeChecked=!!receipt && printed && edges && slept && wakeMatch(scans);
   const ready=wakeChecked && balanced && drawer;
+  const scanComplete=!errors && scans.receipt>=2 && scans.label===2;
+  const step=!edges?1:!scanComplete?2:!wakeChecked?3:!ready?4:5;
   function download() {
-    const report={version:__SOLE_VERSION__,recordedAt:new Date().toISOString(),receipt:receipt??null,
-      label:printed?preset:null,scans:pair,unmatched:errors,operatorConfirmedPrint:edges,
-      secondsUntilRescan:elapsed??null,operatorConfirmedSleep:slept,
+    const report={version:typeof __SOLE_VERSION__==='string'?__SOLE_VERSION__:'development',recordedAt:new Date().toISOString(),receipt:receipt??null,
+      label:printed?preset:null,scans:{receipt:scans.receipt,label:scans.label},unmatched:errors,operatorConfirmedPrint:edges,
+      secondsUntilRescan:elapsed??null,operatorConfirmedSleep:wakeChecked,
       drawerBalanced:balanced,operatorConfirmedDrawer:drawer && balanced,
-      scope:'TEST equipment only',result:ready?'Operator checks complete':'Review required'};
+      scope:'TEST equipment only',evidence:'Operator observations and elapsed time',commercialApproval:false,
+      result:ready?'Operator checks complete':'Review required'};
     const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
     const a=document.createElement('a');
     a.href=url;a.download='SoleDesk-counter-check.json';a.click();
@@ -79,6 +76,15 @@ export function DeviceTrial({paper='80mm',label='50x30',shopName}:{paper?:Paper;
   }
   return <>
     <section inert={preview} className="space-y-4 text-sm text-slate-800">
+      <div className="device-progress">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <strong>Equipment check</strong><span>{step-1} of 4 complete</span>
+        </div>
+        <ol>{['Print','Scan','Wake','Drawer'].map((name,i)=>
+          <li key={name} data-done={step>i+1} aria-current={step===i+1?'step':undefined}>{name}</li>)}</ol>
+        <p>{ready?'Save the report before leaving this page.':errors?'Reset and repeat both scans twice.':
+          'Use a separate test drawer. Progress stays on this page until you leave or reload.'}</p>
+      </div>
       <div className={card}>
         <h2 className="text-lg font-semibold">1 · Print two samples</h2>
         <p>Use test paper, 100% scale and no browser headers. Nothing is sold or posted.</p>
@@ -100,24 +106,27 @@ export function DeviceTrial({paper='80mm',label='50x30',shopName}:{paper?:Paper;
         </div>
         <div className="hidden"><div ref={sheet}><BoxLabel s={style} v={variant} preset={preset} sym="Rs. " showPrice/></div></div>
         <label className="flex items-start gap-2"><input type="checkbox" disabled={!receipt || !printed} checked={edges}
-          onChange={e=>{setEdges(e.target.checked);e.currentTarget.blur();}}/>Both prints have clear edges. I see Rs. 500 change and UK 7/8 on the box label.</label>
+          onChange={e=>{if(!e.target.checked)reset();else setEdges(true);e.currentTarget.blur();}}/>Both prints have clear edges. I see Rs. 500 change and UK 7/8 on the box label.</label>
       </div>
       <div className={card}>
         <h2 className="text-lg font-semibold">2 · Scan each sample twice</h2>
-        <p>Set your scanner to keyboard mode with Enter. Check that each scan adds exactly one match.</p>
+        <p>Set the scanner to keyboard mode with Enter. Scan each print exactly twice. An extra, missed or wrong read needs a fresh check.</p>
         <div className="grid grid-cols-3 gap-2 text-center bg-teal-50 p-3 rounded-lg">
-          <span>Receipt · {pair.receipt}</span><span>Label · {pair.label}</span><span>Rejected · {errors}</span>
+          <span>Receipt · {scans.receipt}</span><span>Label · {scans.label}</span><span>Rejected · {errors}</span>
         </div>
         <output aria-live="polite">{message}</output>
         <button className="ml-3 underline" onClick={reset}>Reset checks</button>
       </div>
       <div className={card}>
         <h2 className="text-lg font-semibold">3 · Check after sleep</h2>
-        <p>Start the timer. Put Windows to sleep for at least 30 seconds. Wake it, return here and scan the receipt once.</p>
-        <button className={button} disabled={!matched || !edges || !!start} onClick={e=>{
-          e.currentTarget.blur();setElapsed(undefined);setSlept(false);setCounted('');setDrawer(false);arm(Date.now());
-        }}>{start?'Waiting for receipt scan':'Start timer'}</button>
-        {elapsed && <label className="flex gap-2"><input type="checkbox" checked={slept} onChange={e=>setSlept(e.target.checked)}/>
+        <p>Wait until other business apps are safely closed. Start the timer. Put Windows to sleep for at least 30 seconds. Wake it, return here and scan the receipt once.</p>
+        <button className={button} disabled={!scanReady(scans) || !edges} onClick={e=>{
+          e.currentTarget.blur();
+          setScans({...scans,started:Date.now(),message:'Timer running. Scan the receipt once after wake.'});
+        }}>{start!==undefined?'Waiting for receipt scan':'Start timer'}</button>
+        {wakeMatch(scans) && <label className="flex gap-2"><input type="checkbox" checked={slept} onChange={e=>{
+            setSlept(e.target.checked);setCounted('');setDrawer(false);e.currentTarget.blur();
+          }}/>
           Rescanned after {elapsed} seconds. I confirm the PC slept and one scan added one match.</label>}
       </div>
       <div className={card}>
@@ -129,7 +138,7 @@ export function DeviceTrial({paper='80mm',label='50x30',shopName}:{paper?:Paper;
         </label>
         {counted && <p role="status">{balanced?'Practice drawer balances.':'Count again. Check the starting float and change.'}</p>}
         {balanced && <label className="flex items-start gap-2"><input type="checkbox" checked={drawer}
-          disabled={!wakeChecked} onChange={e=>setDrawer(e.target.checked)}/>
+          disabled={!wakeChecked} onChange={e=>{setDrawer(e.target.checked);e.currentTarget.blur();}}/>
           I opened and closed the test drawer, checked the latch and verified the cash count.</label>}
         <p>The timer measures elapsed time only. The report contains counts and confirmations. It omits scanned text and shop records.</p>
         <div className="flex flex-wrap gap-3 items-center">
@@ -138,7 +147,7 @@ export function DeviceTrial({paper='80mm',label='50x30',shopName}:{paper?:Paper;
         </div>
       </div>
     </section>
-    {preview && <ReceiptModal sale={{...sale,receipt:snapshotReceipt(sampleSettings,branch,createdAt)}}
+    {preview && <ReceiptModal sample sale={{...sale,receipt:snapshotReceipt(sampleSettings,branch,createdAt)}}
       settings={sampleSettings} onClose={()=>show(false)}
       onPaperTest={mode=>{reset();setReceipt(mode);}}/>}
   </>;

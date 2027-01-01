@@ -1,4 +1,5 @@
 """Offline clock and emergency drills. Run trading_day.py --trial with disposable data."""
+import json
 import os
 import re
 from pathlib import Path
@@ -21,7 +22,7 @@ def records(page):
     }""")
 
 
-def check(p,btn,visible,db,scan,code,charge,tender,complete,url,pw):
+def check(p,btn,visible,db,scan,code,charge,tender,complete,url,pw,days=1):
     btn('Reports')
     p.get_by_label('Opening float').fill('3000')
     btn('Open Shift')
@@ -59,11 +60,23 @@ def check(p,btn,visible,db,scan,code,charge,tender,complete,url,pw):
     after=db()
     assert len(after['sales'])==1 and not after['heldSales']
     baseline=p.evaluate('attempts')
-    for i in range(288):
-        p.clock.fast_forward('05:00')
-    assert p.evaluate('attempts')-baseline>=288
-    assert db()==after
-    print('PASS 24 simulated hours, 288 wake probes, one invoice and unchanged stock')
+    for day in range(days):
+        for i in range(288):
+            p.clock.fast_forward('05:00')
+        p.wait_for_function('(n)=>window.attempts>=n',arg=baseline+288)
+        if days>1:
+            # A second interruption after the completed sale must never replay it.
+            p.evaluate("window.blocked=true;document.dispatchEvent(new Event('resume'))")
+            visible('Register temporarily unavailable')
+            retry=p.evaluate('attempts')
+            p.clock.fast_forward(1500)
+            assert p.evaluate('attempts')>retry and db()==after
+            p.evaluate('window.blocked=false')
+            p.clock.fast_forward(3500)
+            p.get_by_text('Register temporarily unavailable',exact=True).wait_for(state='hidden')
+        assert db()==after
+        baseline=p.evaluate('attempts')
+    print('PASS',days*24,'simulated hours,',days*288,'wake probes, one invoice and unchanged stock')
     btn('Reports')
     p.get_by_placeholder(re.compile('Counted cash')).fill('3400')
     btn(re.compile('^Close Register'))
@@ -75,10 +88,10 @@ def check(p,btn,visible,db,scan,code,charge,tender,complete,url,pw):
     p.set_viewport_size({'width':390,'height':844})
     assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
     p.set_viewport_size({'width':1440,'height':920})
-    recover_closed_shift(p,btn,visible,url,pw)
+    recover_closed_shift(p,btn,visible,url,pw,practice=True)
 
 
-def recover_closed_shift(p,btn,visible,url,pw):
+def recover_closed_shift(p,btn,visible,url,pw,practice=False):
     btn('Windows App & Backups')
     btn('Create recovery key')
     key=p.locator('code').inner_text()
@@ -93,6 +106,17 @@ def recover_closed_shift(p,btn,visible,url,pw):
         save.value.save_as(file)
         btn('Shop trial')
         source=records(p)
+        def review():
+            with p.expect_download() as report:
+                btn('Save shift review')
+            result=json.loads(report.value.path().read_text())
+            assert not result['hardwareVerified'] and not result['commercialApproval']
+            assert all(type(v) is bool for v in result['checks'].values())
+            assert all(x not in str(result) for x in [source['sales'][0]['receiptNo'],key,'TEST Shoes'])
+            return result
+        if practice:
+            preview=review()
+            assert preview['result']=='Review required' and not preview['checks']['backup'],preview
         p.get_by_label('Trial backup file').set_input_files(file)
         p.get_by_label('Key for this backup').fill('0'*64)
         btn('Rehearse recovery')
@@ -101,6 +125,12 @@ def recover_closed_shift(p,btn,visible,url,pw):
         btn('Rehearse recovery')
         visible('File rebuilt in memory · Totals verified')
         visible('Business records match this counter.')
+        report=review()
+        if practice:
+            assert all(report['checks'].values()) and report['result']=='Practice records match',report
+            print('PASS split tender, invoice, stock movement, counted drawer and verified backup match')
+        else:
+            assert report['result']=='Review required' and not report['checks']['invoice'],report
         assert records(p)==source
         print('PASS owner setup, mobile panel, wrong key refusal and read-only recovery drill')
         # Stop the source before recovery on a completely separate empty browser.

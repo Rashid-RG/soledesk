@@ -112,3 +112,16 @@
   .settings-page .settings-switch { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
   .settings-page .settings-switch button:last-child { grid-column:1/-1; }
 }
+@media screen {
+  .trial-heading { padding:22px 0; background:#102b40; color:#fff; }
+  .trial-heading p:first-child,.trial-heading summary { color:#9ae9dc; }
+  .device-progress { background:#102b40; color:#fff; padding:16px; border-radius:14px; }
+  .device-progress strong { font-size:17px; }
+  .device-progress ol { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; margin:12px 0; }
+  .device-progress li { padding-top:6px; font-size:13px; font-weight:600; color:#cadbe7; border-top:4px solid #496477; }
+  .device-progress li[data-done=true] { color:#95f0de; border-color:#63d9c4; }
+  .device-progress li[aria-current] { color:white; border-color:white; }
+  .device-progress p { font-size:13px; color:#d3e4ed; }
+  .trial-score { border-radius:8px; color:#085e56; background:#dcf5f0; padding:6px 10px; font-size:13px; }
+  .trial-review ul b { flex:0 0 52px; }
+}

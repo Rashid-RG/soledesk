@@ -4,13 +4,13 @@ import {DeviceTrial} from './DeviceTrial';
 import {field,primary} from './Recovery';
 import {localTime} from './OperationalReview';
 import {recoveryReminders} from '../domain/readiness';
-import type {rehearseRestore} from '../storage/backup';
+import type {Drill} from '../domain/trialReview';
+import {ShiftTrial} from './ShiftTrial';
 
 type Tab='app'|'staff'|'tax'|'branches'|'license';
 
-function RecoveryDrill() {
+function RecoveryDrill({result,setResult}:{result?:Drill;setResult:(result?:Drill)=>void}) {
   const {backup}=usePOS();
-  const [result,setResult]=useState<Awaited<ReturnType<typeof rehearseRestore>>>();
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const [file,setFile]=useState<File>();
@@ -68,6 +68,7 @@ function RecoveryDrill() {
 
 export function TrialPanel({go}:{go:(tab:Tab)=>void}) {
   const {db,backup,licensing}=usePOS();
+  const [result,setResult]=useState<Drill>();
   const s=db.settings;
   const warnings=recoveryReminders(backup.configured,backup.status,backup.checkedAt);
   const items:[Tab,string,string][]=[
@@ -87,7 +88,8 @@ export function TrialPanel({go}:{go:(tab:Tab)=>void}) {
           <span className="text-teal-800 font-semibold">Review ›</span>
         </button>)}
       </section>
-      <div id="drill" tabIndex={-1}><RecoveryDrill/></div>
+      <div id="shift-review" tabIndex={-1}><ShiftTrial drill={result}/></div>
+      <div id="drill" tabIndex={-1}><RecoveryDrill result={result} setResult={setResult}/></div>
     </div>
     <div id="devices" tabIndex={-1} className="min-w-0"><DeviceTrial shopName={s.shopName?.trim() || s.storeName} paper={s.receiptWidth} label={s.labelPreset}/></div>
   </div>;

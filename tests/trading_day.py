@@ -164,7 +164,7 @@ def run(pw, directory, url):
         if '--setup' in sys.argv:
             from setup_day import configure, check
             configure(p)
-        if '--trial' in sys.argv:
+        if '--trial' in sys.argv or '--soak' in sys.argv:
             p.locator('summary').first.click()
             p.get_by_label('Default sizes').select_option('UK')
             p.get_by_label('Receipt paper').select_option('58mm')
@@ -209,7 +209,7 @@ def run(pw, directory, url):
           await Promise.race([navigator.serviceWorker.ready,
             new Promise((_, reject) => setTimeout(() => reject(Error('Offline cache unavailable')), 15000))]);
         }""", data)
-        if '--trial' in sys.argv:
+        if '--trial' in sys.argv or '--soak' in sys.argv:
             p.clock.install()
         p.reload()
         login()
@@ -231,10 +231,10 @@ def run(pw, directory, url):
             check(p,btn,visible,db,scan,code,charge,tender,complete)
             assert not errors, errors
             return
-        if '--trial' in sys.argv:
+        if '--trial' in sys.argv or '--soak' in sys.argv:
             from shop_trial import check
             ctx.set_offline(True)
-            check(p,btn,visible,db,scan,code,charge,tender,complete,url,pw)
+            check(p,btn,visible,db,scan,code,charge,tender,complete,url,pw,days=3 if '--soak' in sys.argv else 1)
             assert not errors, errors
             return
         if '--large' in sys.argv:

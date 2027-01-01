@@ -2,6 +2,10 @@
 
 SoleDesk is an offline-first Progressive Web App (PWA) point-of-sale built for footwear and lifestyle retail counters (with Sri Lanka LKR, VAT/SSCL Tax Invoice, LankaQR, Koko/Mintpay, and WhatsApp receipt support).
 
+## Phase 7S · Regression and Dell trial
+
+**0.7.18-test.1 · TEST evaluation only.** Start with the [Dell trial and release review](PHASE-7S.md). Open the standalone equipment check without installing SoleDesk. Use **Settings → Shop trial** in an isolated TEST profile for the separate split-payment and recovery comparison. Physical acceptance and paid release remain pending.
+
 ## Phase 7M · Release candidate and shop acceptance
 
 **0.7.12-test.1 · TEST only.** The [release review](PHASE-7M.md) covers physical drawer checks, record-by-record backup comparison, faster catalog search and Windows signing verification. Open **SoleDesk-Device-Check.html** from the evaluation package for an offline equipment check. Physical acceptance and commercial signing remain pending.

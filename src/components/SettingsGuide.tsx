@@ -24,6 +24,7 @@ const topics:[SettingsTab,string,string,string][]=[
   ['app','Windows app and updates','install version release rollback upgrade desktop','updates'],
   ['license','License and subscription','plan request renewal expiry pricing activate activation transfer',''],
   ['trial','Test the printer or scanner','paper barcode practice equipment labels device shop trial','devices'],
+  ['trial','Practice shift review','dell shop test split payment drawer rehearsal','shift-review'],
   ['trial','Rehearse recovery','verify backup file drill without replacing records','drill'],
 ];
 
