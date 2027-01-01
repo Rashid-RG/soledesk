@@ -18,6 +18,11 @@ export function ShopSetup({ onCreated, onRecover }: { onRecover: () => void; onC
   const [confirmation, setConfirmation] = useState('');
   const [scale,setScale]=useState<StoreSettings['primarySizeScale']>('EU');
   const [paper,setPaper]=useState<StoreSettings['receiptWidth']>('80mm');
+  const [address,setAddress]=useState('');
+  const [phone,setPhone]=useState('');
+  const pinProblem=newPinError(pin);
+  const identity=!!shop.trim() && !!owner.trim();
+  const secure=!pinProblem && pin===confirmation;
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
@@ -35,6 +40,9 @@ export function ShopSetup({ onCreated, onRecover }: { onRecover: () => void; onC
       const emptyShop = await createShop(shop, owner, pin);
       emptyShop.settings.primarySizeScale=scale;
       emptyShop.settings.receiptWidth=paper;
+      const branch=emptyShop.settings.stores[0];
+      emptyShop.settings.storeAddress=branch.address=address.trim();
+      emptyShop.settings.storePhone=branch.phone=phone.trim();
       onCreated(await commitSnapshot(null, emptyShop));
     } catch (err) {
       setError(err instanceof RegisterChangedError ? 'A shop already exists. Reload to sign in.' :
@@ -45,31 +53,29 @@ export function ShopSetup({ onCreated, onRecover }: { onRecover: () => void; onC
   };
 
   return (
-    <main className="min-h-screen bg-slate-50 px-4 py-6 flex items-center justify-center text-slate-900">
-      <form onSubmit={submit} className="w-full max-w-4xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm md:grid md:grid-cols-[2fr_3fr]">
-        <div className="bg-teal-950 p-6 sm:p-9 text-white flex flex-col">
-          <div className="flex items-center gap-3 text-xl font-bold">
-            <img src="/icon.svg" alt="" className="h-11 w-11" /> SoleDesk
-            <span className="rounded bg-teal-800 px-2 py-1 text-xs text-teal-100">TEST</span>
-          </div>
-          <p className="mt-5 text-sm text-teal-100">{issuer ? TRIAL / DAY + '-day trial · One counter' : 'Evaluation only · No activation'}</p>
-          <ol className="hidden md:block my-8 space-y-5 text-sm text-teal-100">
-            <li><b className="block text-white">1. Create your shop</b>Use sample data only. Sign in with your owner PIN.</li>
-            <li><b className="block text-white">2. Protect your records</b>In Settings → Windows App &amp; Backups, save your recovery key and verify a backup.</li>
-            <li><b className="block text-white">3. {issuer ? 'Activate this counter' : 'Explore the register'}</b>
-              {issuer ? 'Send the request from Settings → License to your publisher. Keep your key private.' : 'Ask your publisher for a licensed TEST installer before activation.'}</li>
+    <main className="welcome-screen">
+      <form className="welcome-card" onSubmit={submit} onChange={()=>setError('')}>
+        <aside>
+          <div className="setup-brand"><img src="/icon.svg" alt=""/><div>SoleDesk<small>RS Nextward</small></div></div>
+          <p className="edition-label">{issuer ? TRIAL / DAY + '-day trial · One counter' : 'Evaluation only · No activation'}</p>
+          <ol className="welcome-guide" aria-label="New shop checklist">
+            <li data-done={identity}><b>{identity?'✓':'1'}</b><span>Shop and owner<small>{identity?shop.trim():'Use the name for your receipts'}</small></span></li>
+            <li><b>2</b><span>Paper and sizes<small>{paper.toUpperCase()} · {scale.replace('_',' ')} · LKR</small></span></li>
+            <li data-done={secure}><b>{secure?'✓':'3'}</b><span>Protect your sign-in<small>{secure?'PINs match':'Use a private owner PIN'}</small></span></li>
           </ol>
-          <button type="button" disabled={saving} className="mt-4 md:mt-auto text-left font-semibold text-sm underline underline-offset-4" onClick={onRecover}>
-            {tr("Recover an existing shop")}
-          </button>
-          <p className="mt-2 text-xs text-teal-100">Replacing a counter? Restore a protected backup instead of creating another shop.</p>
-          <p className="mt-6 hidden md:block text-xs text-teal-200">RS Nextward · {appVersion}</p>
-        </div>
-        <div className="p-6 sm:p-9">
+          <div className="welcome-existing">
+            <strong>Moving to a new counter?</strong>
+            <p>Use your protected backup and recovery key to keep the original shop.</p>
+            <button type="button" disabled={saving} onClick={onRecover}>{tr("Recover an existing shop")}</button>
+          </div>
+          <small>TEST · {appVersion} · Use sample data only</small>
+        </aside>
+        <div className="welcome-form">
         <LanguagePicker />
         <h1 className="text-2xl font-bold tracking-tight">{tr("Set up your shop")}</h1>
         <p className="mt-2 text-sm text-slate-600">{tr("Start with one empty branch on this device. You can add staff, tax details and payment methods later in Settings.")}</p>
-        <fieldset disabled={saving} className="mt-6 space-y-4 text-sm font-medium">
+        <fieldset disabled={saving} className="mt-4 space-y-3 text-sm font-medium min-w-0">
+          <div className="welcome-pair">
           <label className="block">{tr("Shop name")}
             <input className={field} required maxLength={100} autoComplete="organization"
               value={shop} onChange={e => setShop(e.target.value)} />
@@ -78,9 +84,12 @@ export function ShopSetup({ onCreated, onRecover }: { onRecover: () => void; onC
             <input className={field} required maxLength={80} autoComplete="name"
               value={owner} onChange={e => setOwner(e.target.value)} />
           </label>
+          </div>
           <details className="rounded-lg bg-teal-50 p-3 text-sm text-teal-950">
-            <summary className="cursor-pointer">Sri Lanka · LKR · Colombo · {scale.replace('_',' ')} · {paper.toUpperCase()}</summary>
-            <div className="grid grid-cols-2 gap-3 mt-3">
+            <summary className="cursor-pointer">Receipt details · Sri Lanka · LKR · Colombo · {scale.replace('_',' ')} · {paper.toUpperCase()}</summary>
+            <div className="welcome-pair mt-3">
+              <label>Receipt address (optional)<input className={field} maxLength={180} value={address} onChange={e=>setAddress(e.target.value)}/></label>
+              <label>Shop phone (optional)<input className={field} type="tel" maxLength={32} value={phone} onChange={e=>setPhone(e.target.value)}/></label>
               <label>{tr("Default sizes")}<select className={field} value={scale} onChange={e=>setScale(e.target.value as typeof scale)}>
                 <option>EU</option><option>UK</option><option value="US_M">US men</option><option value="US_W">US women</option>
               </select></label>
@@ -101,6 +110,9 @@ export function ShopSetup({ onCreated, onRecover }: { onRecover: () => void; onC
             </label>
           </div>
           <p className="text-xs font-normal text-slate-600">{tr("Use 6 to 8 digits. Keep this PIN private. You’ll need it to sign in and manage staff.")}</p>
+          {!error && pin && pinProblem && pin.length>=6 && <p className="text-xs text-amber-800">{tr(pinProblem)}</p>}
+          {!error && confirmation && !secure && pin!==confirmation && <p className="text-xs text-amber-800">{tr('The PINs do not match.')}</p>}
+          <p className="setup-next">After setup, open <b>Shop trial</b> to protect your records and check your printer.</p>
           {error && <p role="alert" className="text-red-700">{tr(error)}</p>}
           <button type="submit" className="min-h-12 w-full rounded-lg bg-teal-700 text-white font-semibold hover:bg-teal-800 disabled:opacity-60">
             {saving ? 'Saving shop…' : tr('Create shop')}

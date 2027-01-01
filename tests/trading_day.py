@@ -161,6 +161,9 @@ def run(pw, directory, url):
         for label, value in [('Shop name','TEST Shoes'),('Owner name','Test Owner'),
                              ('Owner PIN','492713'),('Confirm PIN','492713')]:
             p.get_by_label(label, exact=True).fill(value)
+        if '--setup' in sys.argv:
+            from setup_day import configure, check
+            configure(p)
         if '--trial' in sys.argv:
             p.locator('summary').first.click()
             p.get_by_label('Default sizes').select_option('UK')
@@ -171,6 +174,11 @@ def run(pw, directory, url):
                 assert p.locator('input[autocomplete="organization"]').input_value() == 'TEST Shoes'
         btn('Create shop')
         visible('Your catalog is empty')
+        if '--setup' in sys.argv:
+            ctx.set_offline(True)
+            check(p, btn, visible, db, login, verify_paper)
+            assert not errors, errors
+            return
         if '--experience' in sys.argv:
             btn('Protect your records · Shop trial')
             visible('Prepare this counter')

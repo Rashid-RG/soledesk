@@ -148,7 +148,7 @@ interface POSContextValue {
   upsertOperator: (operator: OperatorAccount, pin: string, ownerPin: string) => Promise<void>;
   deleteOperator: (operatorId: string, ownerPin: string) => Promise<void>;
   verifyManagerPin: (pin: string) => Promise<void>;
-  updateSettings: (patch: Partial<StoreSettings>) => boolean;
+  updateSettings: (patch: Partial<StoreSettings>) => Promise<boolean>;
   switchStore: (storeId: string) => void;
   upsertStore: (branch: StoreBranch) => Promise<boolean>;
   deleteStore: (storeId: string) => void;
@@ -1568,8 +1568,11 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
   }, [authorizeOwner, activeOperator, commitDb, pushToast]);
 
   const updateSettings = useCallback(
-    (patch: Partial<StoreSettings>) => {
-      const settings = requireOwner();
+    async (patch: Partial<StoreSettings>) => {
+      const start=session.current;
+      let settings:StoreSettings;
+      try { settings=requireOwner(); }
+      catch { pushToast('Sign in as the owner to save settings.', 'warn'); return false; }
       const current = dbRef.current;
       const localFields = ['lankaQrMerchantName','lankaQrMerchantId','lankaQrBankCode','lankaQrCity'];
       if ((satellite(settings) && Object.keys(patch).some(k=>!localFields.includes(k))) || 'network' in patch || 'activeStoreId' in patch || 'stores' in patch) {
@@ -1593,14 +1596,19 @@ function OpenRegister({ initial, created, children }: { initial: StoredRegister;
         pushToast('Finish or clear open and held baskets before changing pricing or tax settings.', 'warn');
         return false;
       }
-      updateDb(prev => ({
-        ...prev,
-        settings: withLocalStaff({ ...prev.settings, ...patch, updatedAt: new Date().toISOString() }, prev.settings),
-      }));
+      try {
+        await writer.transact(prev => {
+          check(start===session.current && prev.settings===settings, 'Check this counter before saving.');
+          return {...prev, settings:withLocalStaff({...prev.settings,...patch,updatedAt:new Date().toISOString()},prev.settings)};
+        });
+      } catch {
+        pushToast('Settings were not saved. Check this counter and retry.', 'error');
+        return false;
+      }
       pushToast('Store settings saved', 'ok');
       return true;
     },
-    [requireOwner, updateDb, pushToast, cart.length],
+    [requireOwner, writer, pushToast, cart.length],
   );
 
   async function transfer(action:TransferAction) {

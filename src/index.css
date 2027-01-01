@@ -2,6 +2,7 @@
 @import "./counter.css";
 @import "./workflows.css";
 @import "./financial.css";
+@import "./settings.css";
 
 @theme {
   --font-display: "Plus Jakarta Sans", SoleSinhala, SoleTamil, system-ui, -apple-system, sans-serif;

@@ -1,4 +1,7 @@
 import { useLanguage } from '../i18n/language';
+import { SettingsGuide,type SettingsTab } from '../components/SettingsGuide';
+import { branchDraft, settingsFields, settingsPatch, type SettingsFields } from '../domain/shopSettings';
+import { checkBranches } from '../domain/transfers';
 import { TrialPanel } from '../components/TrialPanel';
 import { BranchPanel } from '../components/BranchPanel';
 import { satellite } from '../domain/branches';
@@ -15,8 +18,9 @@ import {
   X,
 } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
+import { formatSizeLabel } from '../domain/sizes';
 import { snapshotReceipt } from '../domain/receipt';
-import { calculateLoyaltyPointsEarned, CURRENCY_PRESETS, taxedPrice, parsePaymentCents } from '../domain/posMath';
+import { calculateLoyaltyPointsEarned, CURRENCY_PRESETS, taxedPrice } from '../domain/posMath';
 import { processLogoFileToDataUrl } from '../domain/logoUtils';
 import type {
   InvoiceMode,
@@ -26,6 +30,7 @@ import type {
   ShoeCategory,
   SizeScale,
   StoreBranch,
+  StoreSettings,
   TaxMode,
 } from '../types/pos';
 import { ALL_RETAIL_CATEGORIES } from '../data/shop';
@@ -37,8 +42,6 @@ import { hasMerchant } from '../domain/lankaQr';
 import { newPinError } from '../domain/pinCrypto';
 import { isStarter } from '../domain/staff';
 import { ReceiptModal } from '../components/ReceiptModal';
-
-type SettingsTab = 'trial' | 'branches' | 'tax' | 'categories' | 'staff' | 'app' | 'license';
 
 export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTab = 'branches' }) => {
   const {tr} = useLanguage();
@@ -60,7 +63,17 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
   const companyLogoInputRef = useRef<HTMLInputElement>(null);
   const branchLogoInputRef = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
-  const [previewReceipt, setPreviewReceipt] = useState<Sale | null>(null);
+  const [previewReceipt,setPreviewReceipt]=useState<{sale:Sale;settings:StoreSettings}|null>(null);
+  const [storeFilter,setStoreFilter]=useState('');
+  const [staffFilter,setStaffFilter]=useState('');
+  const [roleFilter,setRoleFilter]=useState('');
+  const [staffBranch,setStaffBranch]=useState('');
+  const branches=db.settings.stores.filter(b=>[b.name,b.code,b.city,b.address,b.phone,b.registerId].join(' ').toLowerCase().includes(storeFilter.trim().toLowerCase()));
+  const operators=db.settings.operators.filter(op=>
+    op.name.toLowerCase().includes(staffFilter.trim().toLowerCase()) &&
+    (!staffBranch || op.assignedStoreId===staffBranch) && (!roleFilter || op.role===roleFilter));
+  const [saving,setSaving]=useState(false);
+  const [draftError,setDraftError]=useState('');
 
   // Branch editor modal state
   const [editingBranch, setEditingBranch] = useState<StoreBranch | null>(null);
@@ -74,96 +87,41 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
   const [operatorPinDraft, setOperatorPinDraft] = useState('');
 
   // Tax & Receipts form state
-  const [shopNameInput, setShopNameInput] = useState(db.settings.shopName ?? '');
-  const [companyName, setCompanyName] = useState(db.settings.companyName);
-  const [currencyCode, setCurrencyCode] = useState(db.settings.currencyCode);
-  const [taxLabel, setTaxLabel] = useState(db.settings.taxLabel);
-  const [taxMode, setTaxMode] = useState<TaxMode>(db.settings.taxMode);
-  const [invoiceMode, setInvoiceMode] = useState<InvoiceMode>(db.settings.invoiceMode ?? 'TAX_INVOICE');
-  const [taxPct, setTaxPct] = useState((db.settings.defaultTaxRateBps / 100).toFixed(2));
-  const [ssclEnabled, setSsclEnabled] = useState(Boolean(db.settings.ssclEnabled));
-  const [ssclPct, setSsclPct] = useState(((db.settings.ssclRateBps ?? 125) / 100).toFixed(2));
-  const [timezone, setTimezone] = useState(db.settings.timezone);
-  const [whatsappCode, setWhatsappCode] = useState(db.settings.whatsappCountryCode);
-  const [loyaltyPtsPer100, setLoyaltyPtsPer100] = useState(
-    String(Number(((db.settings.loyaltyPointsPerUnit ?? 0.01) * 100).toFixed(8))),
-  );
-  const [loyaltyValUnits, setLoyaltyValUnits] = useState(
-    ((db.settings.loyaltyPointValueCents ?? 100) / 100).toFixed(2),
-  );
-  const [scale, setScale] = useState<SizeScale>(db.settings.primarySizeScale);
-  const [receiptWidth, setReceiptWidth] = useState<'80mm' | '58mm' | 'a4'>(db.settings.receiptWidth);
-  const [profilePreview, setProfilePreview] = useState(false);
-  const [regionalDraft, setRegionalDraft] = useState(false);
-  const [receiptFooter, setReceiptFooter] = useState(db.settings.receiptFooter);
-  const [lankaQrMerchantName, setLankaQrMerchantName] = useState(
-    db.settings.lankaQrMerchantName ?? activeStore.name,
-  );
-  const [lankaQrMerchantId, setLankaQrMerchantId] = useState(
-    db.settings.lankaQrMerchantId ?? '',
-  );
-  const [lankaQrBankCode, setLankaQrBankCode] = useState(
-    db.settings.lankaQrBankCode ?? '',
-  );
-  const [lankaQrCity, setLankaQrCity] = useState(
-    db.settings.lankaQrCity ?? activeStore.city ?? 'Colombo',
-  );
-
-  const handleSaveTaxAndReceipts = (e: React.FormEvent) => {
+  const [shopDraft,setShopNameInput]=useState<string>();
+  const shopNameInput=shopDraft ?? db.settings.shopName ?? '';
+  const nameDirty=shopNameInput!==(db.settings.shopName ?? '');
+  const [changes,setChanges]=useState<Partial<SettingsFields>>({});
+  const [profilePreview,setProfilePreview]=useState(false);
+  const [regionalDraft,setRegionalDraft]=useState(false);
+  const savedFields=settingsFields(db.settings,activeStore);
+  const fields={...savedFields,...changes};
+  const {companyName,currencyCode,taxLabel,taxMode,invoiceMode,taxPct,ssclEnabled,ssclPct,timezone,
+    whatsappCode,loyaltyPtsPer100,loyaltyValUnits,scale,receiptWidth,receiptFooter,lankaQrMerchantName,
+    lankaQrMerchantId,lankaQrBankCode,lankaQrCity}=fields;
+  const defaultsDirty=regionalDraft || (Object.keys(changes) as (keyof SettingsFields)[]).some(k=>fields[k]!==savedFields[k]);
+  function change<K extends keyof SettingsFields>(key:K,value:SettingsFields[K]) {
+    setDraftError('');
+    setChanges(old=>({...old,[key]:value}));
+  }
+  function resetDefaults() {
+    setChanges({});setProfilePreview(false);setRegionalDraft(false);setDraftError('');
+  }
+  const handleSaveTaxAndReceipts = async (e: React.FormEvent) => {
     e.preventDefault();
-    const merchant = {
-      lankaQrMerchantName: lankaQrMerchantName.trim() || activeStore.name,
-      lankaQrMerchantId: lankaQrMerchantId.trim(),
-      lankaQrBankCode: lankaQrBankCode.trim(),
-      lankaQrCity: lankaQrCity.trim() || activeStore.city || 'Colombo',
-    };
-    if (satellite(db.settings)) { updateSettings(merchant); return; }
-    const rate = parsePaymentCents(taxPct);
-    const sscl = parsePaymentCents(ssclPct);
-    if (![rate, sscl].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 10000)) {
-      pushToast('Enter tax rates from 0 to 100 with up to two decimal places.', 'error');
-      return;
-    }
-    const preset = CURRENCY_PRESETS.find((c) => c.code === currencyCode) ?? CURRENCY_PRESETS[0];
-    const earnHundredths = parsePaymentCents(loyaltyPtsPer100);
-    const valCents = parsePaymentCents(loyaltyValUnits);
-    if (!Number.isSafeInteger(earnHundredths) || !Number.isSafeInteger(valCents) || valCents < 1) {
-      pushToast('Enter zero or more points and a positive point value, with up to two decimals.', 'error');
-      return;
-    }
-    const saved = updateSettings({
-      ...(regionalDraft && {countryCode: 'LK'}),
-      companyName: companyName.trim() || 'RS Nextward',
-      currencyCode: preset.code,
-      currencySymbol: preset.symbol,
-      taxLabel: taxLabel.trim() || 'VAT',
-      taxMode,
-      invoiceMode,
-      defaultTaxRateBps: rate,
-      ssclEnabled,
-      ssclRateBps: sscl,
-      timezone: timezone.trim() || 'Asia/Colombo',
-      whatsappCountryCode: whatsappCode.replace(/[^\d]/g, '') || '94',
-      loyaltyPointsPerUnit: earnHundredths / 10000,
-      loyaltyPointValueCents: valCents,
-      primarySizeScale: scale,
-      receiptWidth,
-      receiptFooter: receiptFooter.trim(),
-      ...merchant,
-    });
-    if (saved) setRegionalDraft(false);
+    if(saving) return;
+    setSaving(true);
+    try {
+      const patch=settingsPatch(fields,activeStore,regionalDraft,satellite(db.settings));
+      if(await updateSettings(patch)) resetDefaults();
+    } catch(err) {setDraftError((err as Error).message);}
+    finally {setSaving(false);}
+  };
+  const stageSriLanka=()=>{
+    setChanges(old=>({...old,currencyCode:'LKR',timezone:'Asia/Colombo',whatsappCode:'94'}));
+    setRegionalDraft(true);setProfilePreview(false);setDraftError('');
   };
 
-  // Stage regional fields only. Tax, invoice format, levy and loyalty are shop decisions.
-  const stageSriLanka = () => {
-    setCurrencyCode('LKR');
-    setTimezone('Asia/Colombo');
-    setWhatsappCode('94');
-    setRegionalDraft(true);
-    setProfilePreview(false);
-  };
-
-  const toggleCategory = (cat: ShoeCategory) => {
+  const toggleCategory = async (cat: ShoeCategory) => {
     const current = db.settings.enabledCategories ?? ALL_RETAIL_CATEGORIES;
     const exists = current.includes(cat);
     if (exists && current.length <= 1) {
@@ -171,7 +129,9 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
       return;
     }
     const next = exists ? current.filter((c) => c !== cat) : [...current, cat];
-    updateSettings({ enabledCategories: next });
+    setSaving(true);
+    try { await updateSettings({ enabledCategories: next }); }
+    finally { setSaving(false); }
   };
 
   const openNewBranch = () => {
@@ -196,18 +156,14 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
   const handleSaveBranch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingBranch || !editingBranch.name.trim()) return;
-    const code = (editingBranch.code.trim() || editingBranch.name.slice(0, 3))
-      .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '');
-    const prefix = editingBranch.receiptPrefix.trim() || `${code}-`;
-    const saved=await upsertStore({
-      ...editingBranch,
-      receiptFooter: editingBranch.receiptFooter.trim(),
-      code,
-      name: editingBranch.name.trim(),
-      receiptPrefix: prefix.endsWith('-') ? prefix : `${prefix}-`,
-    });
-    if (saved) setEditingBranch(null);
+    if(saving) return;
+    setSaving(true);
+    try {
+      const branch=branchDraft(editingBranch);
+      checkBranches([...db.settings.stores.filter(b=>b.id!==branch.id),branch]);
+      if(await upsertStore(branch)) {setEditingBranch(null);setStoreFilter('');}
+    } catch(err) {pushToast((err as Error).message,'warn');}
+    finally {setSaving(false);}
   };
 
   const handleCompanyLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -225,13 +181,16 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
     }
   };
 
-  const handleSaveShopName = (e: React.FormEvent) => {
+  const handleSaveShopName = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!shopNameInput.trim()) {
       pushToast('Enter the registered shop name to print on receipts.', 'error');
       return;
     }
-    updateSettings({ shopName: shopNameInput.trim() });
+    if(saving) return;
+    setSaving(true);
+    try { if(await updateSettings({ shopName: shopNameInput.trim() })) setShopNameInput(undefined); }
+    finally { setSaving(false); }
   };
 
   const handleBranchLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -240,23 +199,30 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
     if (!file || !editingBranch) return;
     try {
       const dataUrl = await processLogoFileToDataUrl(file);
-      setEditingBranch({ ...editingBranch, logoDataUrl: dataUrl });
+      setEditingBranch(b=>b?.id===editingBranch.id?{...b,logoDataUrl:dataUrl}:b);
       pushToast('Branch logo ready — click Save Branch to apply.', 'ok');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed to upload branch logo.', 'error');
     }
   };
 
-  const handleOpenSampleReceipt = () => {
+  const handleOpenSampleReceipt = (candidate=activeStore) => {
+    const branch=branchDraft(candidate);
+    if(!branch.name || !shopNameInput.trim()) {pushToast('Enter shop and branch names for this preview.','warn');return;}
+    let settings:StoreSettings;
+    try {
+      settings={...db.settings,...(defaultsDirty?settingsPatch(fields,activeStore,regionalDraft,satellite(db.settings)):{}),
+        shopName:shopNameInput.trim(),stores:[...db.settings.stores.filter(b=>b.id!==branch.id),branch]};
+    } catch(err) {pushToast((err as Error).message,'warn');return;}
     const now = new Date().toISOString();
-    const { taxCents, lineTotalCents } = taxedPrice(1890000, db.settings.defaultTaxRateBps, db.settings.taxMode);
+    const { taxCents, lineTotalCents } = taxedPrice(1890000, settings.defaultTaxRateBps, settings.taxMode);
     const sampleSale: Sale = {
       id: 'sample-preview',
-      receipt: snapshotReceipt(db.settings, activeStore, now),
-      storeId: activeStore.id,
-      storeName: activeStore.name,
-      receiptNo: `${activeStore.receiptPrefix || 'CMB-'}PREVIEW-0001`,
-      invoiceType: db.settings.invoiceMode ?? 'TAX_INVOICE',
+      receipt: snapshotReceipt(settings, branch, now),
+      storeId: branch.id,
+      storeName: branch.name,
+      receiptNo: `${branch.receiptPrefix || 'CMB-'}TEST`,
+      invoiceType: settings.invoiceMode ?? 'TAX_INVOICE',
       status: 'COMPLETED',
       items: [
         {
@@ -267,6 +233,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
           styleName: 'Strider Knit Runner',
           colorway: 'Slate Grey',
           euSize: 42,
+          sizeLabel:formatSizeLabel(42,settings.primarySizeScale),
           width: 'Standard',
           sku: 'STR-SLA-42-D',
           qty: 1,
@@ -275,7 +242,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
           discountCents: 0,
           taxCents,
           lineTotalCents,
-          taxRateBps: db.settings.defaultTaxRateBps,
+          taxRateBps: settings.defaultTaxRateBps,
         },
       ],
       subtotalCents: 1890000,
@@ -286,7 +253,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
       grandTotalCents: lineTotalCents,
       tenders: [{ id: 't-sample', method: 'CARD', amountCents: lineTotalCents }],
       customerId: null,
-      loyaltyPointsEarned: calculateLoyaltyPointsEarned(lineTotalCents, db.settings.loyaltyPointsPerUnit),
+      loyaltyPointsEarned: calculateLoyaltyPointsEarned(lineTotalCents, settings.loyaltyPointsPerUnit),
       loyaltyPointsRedeemed: 0,
       cashierId: activeOperator.id,
       cashierName: activeOperator.name,
@@ -294,56 +261,17 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
       syncStatus: 'SYNCED',
       createdAt: now,
     };
-    setPreviewReceipt(sampleSale);
+    setPreviewReceipt({sale:sampleSale,settings});
   };
 
   return (
-    <div className="workspace-page p-6 max-w-6xl mx-auto space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
-            Multi-Store & System Settings
-          </h1>
-          <p className="text-sm text-[#6B7280] mt-0.5">
-            Manage branches, receipts, products, staff and backups.
-          </p>
-        </div>
-
-        <span className="text-xs text-[#6B7280] font-medium pt-1">
-          {db.settings.companyName} · {db.settings.stores.length} branch
-          {db.settings.stores.length === 1 ? '' : 'es'}
-        </span>
-      </div>
-
-      {/* Dedicated Settings Navigation Tabs */}
-      <div className="view-switch">
-        {(
-          [
-            { id: 'branches', label: 'Branches & Stores' },
-            { id: 'trial', label: 'Shop trial' },
-            { id: 'tax', label: 'Sri Lanka Tax & Receipts' },
-            { id: 'categories', label: 'Products & Categories' },
-            { id: 'staff', label: 'Staff' },
-            { id: 'app', label: 'Windows App & Backups' },
-            { id: 'license', label: 'License' },
-          ] as Array<{ id: SettingsTab; label: string }>
-        ).map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setTab(t.id)}
-            aria-pressed={tab === t.id}
-          >
-            {tr(t.label)}
-          </button>
-        ))}
-      </div>
-
+    <div className="workspace-page settings-page p-4 max-w-6xl mx-auto space-y-4">
+      <SettingsGuide tab={tab} go={setTab} dirty={defaultsDirty || nameDirty}/>
       {tab==='trial' && <TrialPanel go={setTab}/>}
       {/* TAB 1: BRANCHES & STORES */}
       {tab === 'branches' && (
         <div className="space-y-6">
-          <BranchPanel/>
+
           {/* Shop Profile & Company Logo Card */}
           <section className="bg-white border border-[#E2E6EC] rounded-xl p-5 space-y-5">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
@@ -372,7 +300,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                   <label className="inline-flex items-center gap-2 pt-1 text-xs font-medium text-[#111827] cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={db.settings.showLogoOnReceipt !== false}
+                      disabled={satellite(db.settings)} checked={db.settings.showLogoOnReceipt !== false}
                       onChange={(e) => updateSettings({ showLogoOnReceipt: e.target.checked })}
                       className="w-4 h-4 accent-[#0F766E]"
                     />
@@ -391,7 +319,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 />
                 <button
                   type="button"
-                  onClick={() => companyLogoInputRef.current?.click()}
+                  disabled={satellite(db.settings)} onClick={() => companyLogoInputRef.current?.click()}
                   className="min-h-[40px] px-4 inline-flex items-center gap-2 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D645E]"
                 >
                   <Upload className="w-3.5 h-3.5" />
@@ -400,7 +328,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 {db.settings.companyLogoDataUrl && (
                   <button
                     type="button"
-                    onClick={() => updateSettings({ companyLogoDataUrl: '' })}
+                    disabled={satellite(db.settings)} onClick={() => updateSettings({ companyLogoDataUrl: '' })}
                     className="min-h-[40px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-[#FECACA] text-[#DC2626] text-xs font-medium hover:bg-[#FEF2F2]"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -409,7 +337,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 )}
                 <button
                   type="button"
-                  onClick={handleOpenSampleReceipt}
+                  onClick={()=>handleOpenSampleReceipt()}
                   className="min-h-[40px] px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-[#111827] text-xs font-medium hover:bg-[#F6F7F9]"
                 >
                   <Printer className="w-3.5 h-3.5" />
@@ -418,8 +346,9 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               </div>
             </div>
 
+            {satellite(db.settings) && <p className="text-sm">Edit shared shop and branch details at the main register.</p>}
             <form
-              onSubmit={handleSaveShopName}
+              inert={saving} onSubmit={handleSaveShopName}
               className="pt-4 border-t border-[#F1F3F5] flex flex-col sm:flex-row sm:items-end gap-3"
             >
               <div className="flex-1 max-w-md">
@@ -430,7 +359,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                   Registered shop name (receipt heading and top bar)
                 </label>
                 <input
-                  id="shop-name-input"
+                  id="shop-name-input" maxLength={100} disabled={satellite(db.settings)}
                   required
                   type="text"
                   value={shopNameInput}
@@ -438,14 +367,15 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                   placeholder="e.g. Ceylon Step Footwear"
                   className="w-full min-h-[40px] px-3 text-sm rounded-lg border border-[#E2E6EC] bg-white text-[#111827]"
                 />
-                <p className="text-xs text-slate-600 mt-1">Save before printing a test receipt. Reprints keep the name saved at checkout.</p>
+                <p className="text-xs text-slate-600 mt-1">Test receipts include unsaved edits. Reprints keep the original shop details.</p>
               </div>
               <button
-                type="submit"
+                disabled={satellite(db.settings) || saving} type="submit"
                 className="min-h-[40px] px-4 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1F2937] shrink-0"
               >
                 Save Shop Name
               </button>
+              {nameDirty && <button type="button" className="stock-button" onClick={()=>setShopNameInput(undefined)}>Reset name</button>}
             </form>
           </section>
 
@@ -467,8 +397,14 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {db.settings.stores.map((branch) => {
+          <div className="settings-filters">
+            <input id="store-list" className="stock-input" type="search" placeholder="Name, code, city, address or phone" aria-label="Find a branch"
+              value={storeFilter} onChange={e=>setStoreFilter(e.target.value)}/>
+            <span>{branches.length} of {db.settings.stores.length} {db.settings.stores.length===1?'branch':'branches'}</span>
+            {storeFilter && <button className="stock-button" onClick={()=>setStoreFilter('')}>Show all branches</button>}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {branches.map((branch) => {
               const isCurrent = branch.id === activeStore.id;
               return (
                 <div
@@ -508,7 +444,10 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F1F3F5]">
+                  <div className="settings-caption">{db.settings.operators.filter(o=>o.assignedStoreId===branch.id).length} assigned staff · {branch.receiptFooter?'Branch footer':'Shop footer'}
+                    <button type="button" className="settings-link" onClick={()=>handleOpenSampleReceipt(branch)}>Preview receipt</button>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F1F3F5]">
                     {isCurrent ? (
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F766E]">
                         <Check className="w-3.5 h-3.5" />
@@ -532,10 +471,10 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                       >
                         {tr("Edit")}
                       </button>
-                      {!db.settings.network && db.settings.stores.length > 1 && (
+                      {!isCurrent && !db.settings.network && db.settings.stores.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => deleteStore(branch.id)}
+                          onClick={() => {if(window.confirm('Remove '+branch.name+' ('+branch.code+')? Only unused branches can be removed.')) deleteStore(branch.id);}}
                           aria-label={`Remove branch ${branch.name}`}
                           className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-[#6B7280] hover:text-[#DC2626] hover:bg-[#FEF2F2]"
                         >
@@ -549,21 +488,29 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
             })}
           </div>
           </div>
+          <div id="connections" tabIndex={-1}><BranchPanel/></div>
         </div>
       )}
 
       {/* TAB 2: SRI LANKA TAX & RECEIPTS */}
       {tab === 'tax' && (
         <form
-          onSubmit={handleSaveTaxAndReceipts}
+          inert={saving} id="regional" tabIndex={-1} onSubmit={handleSaveTaxAndReceipts}
           className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-6"
         >
           {satellite(db.settings) && <p className="text-sm">Set up this register’s LankaQR account below. Change shared tax and receipt defaults at the main register.</p>}
-          <fieldset disabled={satellite(db.settings)} className="space-y-6 disabled:opacity-60">
+          <div className="settings-toolbar">
+            <span><strong>{activeStore.code} · {receiptWidth.toUpperCase()}</strong> · {defaultsDirty?'Draft':'Saved defaults'}</span>
+            <button className="stock-button" type="button" onClick={()=>handleOpenSampleReceipt()}>Preview draft receipt</button>
+            {defaultsDirty && <button type="button" className="stock-button" onClick={resetDefaults}>Discard edits</button>}
+            <button type="submit" className="stock-primary" disabled={saving}>Save changes</button>
+          </div>
+          {draftError && <p className="stock-warning" role="alert">{draftError}</p>}
+          <fieldset disabled={saving || satellite(db.settings)} className="space-y-6 disabled:opacity-60">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#F1F3F5]">
             <div>
               <h2 className="text-base font-semibold text-[#111827]">
-                Regional Tax, Currency & Receipt Defaults
+                Pricing and receipt defaults
               </h2>
               <p className="text-xs text-[#6B7280]">
                 Saved · {db.settings.currencyCode} · {db.settings.timezone} · {db.settings.taxLabel}{' '}
@@ -592,16 +539,16 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
             <div>
               <label className="block font-medium text-[#4B5563] mb-1">Software / License Owner</label>
               <input
-                value={companyName}
-                onChange={(e) => setCompanyName(e.target.value)}
+                aria-label="Software owner" value={companyName}
+                onChange={(e) => change('companyName',e.target.value)}
                 className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
               />
             </div>
             <div>
               <label className="block font-medium text-[#4B5563] mb-1">Currency</label>
               <select
-                value={currencyCode}
-                onChange={(e) => setCurrencyCode(e.target.value)}
+                aria-label="Currency" value={currencyCode}
+                onChange={(e) => change('currencyCode',e.target.value)}
                 className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white"
               >
                 {CURRENCY_PRESETS.map((c) => (
@@ -614,8 +561,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
             <div>
               <label className="block font-medium text-[#4B5563] mb-1">Timezone</label>
               <input
-                value={timezone}
-                onChange={(e) => setTimezone(e.target.value)}
+                aria-label="Time zone" value={timezone}
+                onChange={(e) => change('timezone',e.target.value)}
                 className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
               />
             </div>
@@ -623,8 +570,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
             <div>
               <label className="block font-medium text-[#4B5563] mb-1">Tax Label (e.g. VAT / GST)</label>
               <input
-                value={taxLabel}
-                onChange={(e) => setTaxLabel(e.target.value)}
+                aria-label="Tax label" value={taxLabel}
+                onChange={(e) => change('taxLabel',e.target.value)}
                 className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
               />
             </div>
@@ -632,16 +579,16 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <label className="block font-medium text-[#4B5563] mb-1">Tax Mode & Rate (%)</label>
               <div className="grid grid-cols-[1fr_90px] gap-2">
                 <select
-                  value={taxMode}
-                  onChange={(e) => setTaxMode(e.target.value as TaxMode)}
+                  aria-label="Tax mode" value={taxMode}
+                  onChange={(e) => change('taxMode',e.target.value as TaxMode)}
                   className="min-h-[40px] px-2 rounded-lg border border-[#E2E6EC] bg-white"
                 >
                   <option value="inclusive">Inclusive</option>
                   <option value="exclusive">Exclusive</option>
                 </select>
                 <input
-                  value={taxPct}
-                  onChange={(e) => setTaxPct(e.target.value)}
+                  aria-label="Tax rate (%)" value={taxPct}
+                  onChange={(e) => change('taxPct',e.target.value)}
                   className="min-h-[40px] px-2.5 font-numeric rounded-lg border border-[#E2E6EC]"
                 />
               </div>
@@ -649,8 +596,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
             <div>
               <label className="block font-medium text-[#4B5563] mb-1">WhatsApp Country Code</label>
               <input
-                value={whatsappCode}
-                onChange={(e) => setWhatsappCode(e.target.value)}
+                aria-label="WhatsApp country code" value={whatsappCode}
+                onChange={(e) => change('whatsappCode',e.target.value)}
                 placeholder="94"
                 className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
               />
@@ -662,10 +609,10 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               </label>
               <input
                 type="number"
-                step="0.01" required aria-label="Loyalty earn per 100"
+                step="0.01" required id="loyalty-default" aria-label="Loyalty earn per 100"
                 min="0"
                 value={loyaltyPtsPer100}
-                onChange={(e) => setLoyaltyPtsPer100(e.target.value)}
+                onChange={(e) => change('loyaltyPtsPer100',e.target.value)}
                 className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
               />
               <p className="mt-1 text-slate-600">Zero stops new earnings. Existing points stay available.</p>
@@ -679,18 +626,18 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 step="0.01"
                 min="0.01" required aria-label="Point value"
                 value={loyaltyValUnits}
-                onChange={(e) => setLoyaltyValUnits(e.target.value)}
+                onChange={(e) => change('loyaltyValUnits',e.target.value)}
                 className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
               />
             </div>
             <div>
               <label className="block font-medium text-[#4B5563] mb-1">
-                Footwear Scale & Thermal Width
+                Shoe sizes and receipt paper
               </label>
               <div className="grid grid-cols-2 gap-2">
                 <select
-                  value={scale}
-                  onChange={(e) => setScale(e.target.value as SizeScale)}
+                  aria-label="Shoe size scale" value={scale}
+                  onChange={(e) => change('scale',e.target.value as SizeScale)}
                   className="min-h-[40px] px-2 rounded-lg border border-[#E2E6EC] bg-white"
                 >
                   <option value="EU">EU</option>
@@ -699,8 +646,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                   <option value="UK">UK</option>
                 </select>
                 <select
-                  value={receiptWidth}
-                  onChange={(e) => setReceiptWidth(e.target.value as '80mm' | '58mm' | 'a4')}
+                  id="paper-default" aria-label="Receipt paper" value={receiptWidth}
+                  onChange={(e) => change('receiptWidth',e.target.value as '80mm' | '58mm' | 'a4')}
                   className="min-h-[40px] px-2 rounded-lg border border-[#E2E6EC] bg-white"
                 >
                   <option value="80mm">80mm</option>
@@ -713,8 +660,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
             <div>
               <label className="block font-medium text-[#4B5563] mb-1">Invoice Format (IRD)</label>
               <select
-                value={invoiceMode}
-                onChange={(e) => setInvoiceMode(e.target.value as InvoiceMode)}
+                aria-label="Invoice format" value={invoiceMode}
+                onChange={(e) => change('invoiceMode',e.target.value as InvoiceMode)}
                 className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E2E6EC] bg-white"
               >
                 <option value="TAX_INVOICE">Tax Invoice (VAT + TIN + Words)</option>
@@ -731,7 +678,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                   <input
                     type="checkbox"
                     checked={ssclEnabled}
-                    onChange={(e) => setSsclEnabled(e.target.checked)}
+                    onChange={(e) => change('ssclEnabled',e.target.checked)}
                     className="w-4 h-4 accent-[#0F766E]"
                   />
                   Track estimated SSCL separately
@@ -740,8 +687,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                   <div className="flex items-center gap-1.5">
                     <span className="text-[11px] text-[#6B7280]">Effective %:</span>
                     <input
-                      value={ssclPct}
-                      onChange={(e) => setSsclPct(e.target.value)}
+                      aria-label="SSCL rate (%)" value={ssclPct}
+                      onChange={(e) => change('ssclPct',e.target.value)}
                       className="w-20 min-h-[34px] px-2 font-numeric rounded-lg border border-[#E2E6EC]"
                     />
                   </div>
@@ -753,11 +700,11 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <label className="block font-medium text-[#4B5563] mb-1">Default Receipt Footer</label>
               <input
                 aria-label="Default Receipt Footer" value={receiptFooter}
-                onChange={(e) => setReceiptFooter(e.target.value)}
+                onChange={(e) => change('receiptFooter',e.target.value)}
                 className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
               />
               <p className="mt-2 text-sm wrap-anywhere">
-                {activeStore.code} · {activeStore.receiptFooter ? 'Branch override' : 'Shop default'} ·{' '}
+                {activeStore.code} · {activeStore.receiptFooter ? 'Branch override' : receiptFooter!==db.settings.receiptFooter?'Shop draft':'Shop default'} ·{' '}
                 {activeStore.receiptFooter || receiptFooter.trim() || 'No footer'}
               </p>
               {activeStore.receiptFooter && <p className="mt-1 text-amber-900">
@@ -770,7 +717,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
           <div className="text-xs">
             <div className="md:col-span-3 pt-4 border-t border-[#F1F3F5] space-y-3">
               <div>
-                <h3 className="text-sm font-semibold text-[#111827]">Dynamic LankaQR & Security</h3>
+                <h3 className="text-sm font-semibold text-[#111827]">LankaQR payments</h3>
                 <p className="text-[11px] text-[#6B7280] mt-0.5">
                   {hasMerchant(lankaQrMerchantId.trim(), lankaQrBankCode.trim())
                     ? 'Check both numbers with your bank before accepting a QR payment.'
@@ -781,8 +728,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 <div>
                   <label className="block font-medium text-[#4B5563] mb-1">LankaQR Merchant Name</label>
                   <input
-                    value={lankaQrMerchantName}
-                    onChange={(e) => setLankaQrMerchantName(e.target.value)}
+                    id="qr-setup" aria-label="Merchant name" value={lankaQrMerchantName}
+                    onChange={(e) => change('lankaQrMerchantName',e.target.value)}
                     placeholder="SoleDesk Colombo"
                     className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
                   />
@@ -790,8 +737,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 <div>
                   <label className="block font-medium text-[#4B5563] mb-1">Merchant ID</label>
                   <input
-                    value={lankaQrMerchantId}
-                    onChange={(e) => setLankaQrMerchantId(e.target.value)}
+                    aria-label="Merchant ID" value={lankaQrMerchantId}
+                    onChange={(e) => change('lankaQrMerchantId',e.target.value)}
                     placeholder="Bank-issued merchant ID"
                     className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
                   />
@@ -799,8 +746,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 <div>
                   <label className="block font-medium text-[#4B5563] mb-1">Bank Code</label>
                   <input
-                    value={lankaQrBankCode}
-                    onChange={(e) => setLankaQrBankCode(e.target.value)}
+                    aria-label="Bank code" value={lankaQrBankCode}
+                    onChange={(e) => change('lankaQrBankCode',e.target.value)}
                     placeholder="Bank code"
                     className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
                   />
@@ -808,18 +755,19 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 <div>
                   <label className="block font-medium text-[#4B5563] mb-1">Merchant City</label>
                   <input
-                    value={lankaQrCity}
-                    onChange={(e) => setLankaQrCity(e.target.value)}
+                    aria-label="Merchant city" value={lankaQrCity}
+                    onChange={(e) => change('lankaQrCity',e.target.value)}
                     placeholder="Colombo"
                     className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
                   />
                 </div>
               </div>
-              <p className="text-xs text-slate-600">Staff sign in with a PIN whenever the register opens.</p>
+              <p className="text-xs text-slate-600">Confirm the merchant details with your bank before accepting a LankaQR payment.</p>
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-3 border-t border-[#F1F3F5]">
+          {draftError && <p className="text-sm text-red-800">{draftError}</p>}
+          <div className="flex flex-wrap gap-2 items-center justify-between pt-3 border-t border-[#F1F3F5]">
             <span className="text-xs text-[#6B7280]">SoleDesk POS · Engineered by RS Nextward</span>
             <button
               type="submit"
@@ -839,7 +787,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               Enabled Store Categories
             </h2>
             <p className="text-xs text-[#6B7280] mt-0.5">
-              Choose which footwear, handbag, backpack, wallet, and accessory categories appear as filter tabs on the Register screen.
+              {satellite(db.settings)?'Change categories at the main register.':'Choose the category filters shown at the register. Changes save immediately. Keep at least one category.'}
             </p>
           </div>
 
@@ -850,6 +798,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 <button
                   key={cat}
                   type="button"
+                  disabled={satellite(db.settings) || saving} aria-pressed={enabled}
                   onClick={() => toggleCategory(cat)}
                   className={`min-h-[46px] px-4 rounded-xl border flex items-center justify-between gap-2 text-xs font-semibold transition-colors ${
                     enabled
@@ -894,8 +843,19 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 Add Staff
               </button>
             </div>
+            <div className="settings-filters">
+              <input className="stock-input" type="search" aria-label="Find staff" placeholder="Search staff names" value={staffFilter} onChange={e=>setStaffFilter(e.target.value)}/>
+              <select className="stock-input" aria-label="Filter staff role" value={roleFilter} onChange={e=>setRoleFilter(e.target.value)}>
+                <option value="">All roles</option><option value="manager">Managers and owner</option><option value="cashier">Cashiers</option>
+              </select>
+              <select className="stock-input" aria-label="Filter staff branch" value={staffBranch} onChange={e=>setStaffBranch(e.target.value)}>
+                <option value="">All assignments</option>{db.settings.stores.map(b=><option key={b.id} value={b.id}>{b.code}</option>)}
+              </select>
+              {(staffFilter || roleFilter || staffBranch) && <button className="stock-button" onClick={()=>{setStaffFilter('');setRoleFilter('');setStaffBranch('');}}>Clear filters</button>}
+            </div>
+            {!operators.length && <p role="status">No staff match these filters.</p>}
             <div className="space-y-2 pt-1">
-              {db.settings.operators.map((op) => {
+              {operators.map((op) => {
                 const branch = db.settings.stores.find((b) => b.id === op.assignedStoreId);
                 const isActive = activeOperator.id === op.id;
                 return (
@@ -910,7 +870,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                       <div className="text-xs text-[#6B7280]">
                         {op.id === db.settings.ownerOperatorId ? 'Owner' : op.role}
                         {isStarter(op) && ' · Disabled until you set a new PIN'}
-                        {branch ? ` · Assigned: ${branch.code}` : ''}
+                        {op.id===db.settings.ownerOperatorId?' · All branches':branch ? ' · '+branch.code : ' · Check assignment'}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -960,8 +920,11 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
       {/* TAB 5: WINDOWS APP & BACKUPS */}
       {tab === 'app' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-          <BackupPanel />
-          <ReleasePanel />
+          <BackupPanel onRehearse={()=>{
+            setTab('trial');
+            requestAnimationFrame(()=>document.getElementById('drill')?.focus());
+          }}/>
+          <div id="updates" tabIndex={-1}><ReleasePanel /></div>
         </div>
       )}
 
@@ -974,7 +937,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
           aria-label="Edit store branch"
         >
           <form
-            onSubmit={handleSaveBranch}
+            inert={!!previewReceipt || saving} onSubmit={handleSaveBranch}
             className="w-full max-w-lg bg-white border border-[#E2E6EC] rounded-xl shadow-xl overflow-hidden max-h-[92vh] flex flex-col"
           >
             <div className="flex items-center justify-between px-6 py-4 border-b border-[#E2E6EC]">
@@ -993,6 +956,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               </button>
             </div>
             <div className="p-6 overflow-y-auto grid grid-cols-2 gap-4 text-xs">
+              {db.settings.network && db.settings.stores.some(b=>b.id===editingBranch.id) &&
+                <p className="col-span-2 setup-next">The branch code and receipt prefix stay fixed while linked to other counters.</p>}
               <div className="col-span-2">
                 <label className="block font-medium text-[#4B5563] mb-1">Branch / Store Name</label>
                 <input
@@ -1006,7 +971,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <div>
                 <label className="block font-medium text-[#4B5563] mb-1">Branch Code</label>
                 <input
-                  aria-label="Branch code" value={editingBranch.code}
+                  disabled={!!db.settings.network && db.settings.stores.some(b=>b.id===editingBranch.id)} aria-label="Branch code" value={editingBranch.code}
                   onChange={(e) => setEditingBranch({ ...editingBranch, code: e.target.value })}
                   placeholder="NEG"
                   className="w-full min-h-[40px] px-3 font-numeric uppercase rounded-lg border border-[#E2E6EC]"
@@ -1015,7 +980,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <div>
                 <label className="block font-medium text-[#4B5563] mb-1">City</label>
                 <input
-                  value={editingBranch.city}
+                  aria-label="Branch city" value={editingBranch.city}
                   onChange={(e) => setEditingBranch({ ...editingBranch, city: e.target.value })}
                   className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
                 />
@@ -1023,7 +988,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <div className="col-span-2">
                 <label className="block font-medium text-[#4B5563] mb-1">Address</label>
                 <input
-                  value={editingBranch.address}
+                  aria-label="Branch address" value={editingBranch.address}
                   onChange={(e) => setEditingBranch({ ...editingBranch, address: e.target.value })}
                   className="w-full min-h-[40px] px-3 rounded-lg border border-[#E2E6EC]"
                 />
@@ -1031,7 +996,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <div>
                 <label className="block font-medium text-[#4B5563] mb-1">Phone</label>
                 <input
-                  value={editingBranch.phone}
+                  aria-label="Branch phone" value={editingBranch.phone}
                   onChange={(e) => setEditingBranch({ ...editingBranch, phone: e.target.value })}
                   className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
                 />
@@ -1039,7 +1004,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <div>
                 <label className="block font-medium text-[#4B5563] mb-1">Receipt Prefix</label>
                 <input
-                  value={editingBranch.receiptPrefix}
+                  disabled={!!db.settings.network && db.settings.stores.some(b=>b.id===editingBranch.id)} aria-label="Receipt prefix" value={editingBranch.receiptPrefix}
                   onChange={(e) =>
                     setEditingBranch({ ...editingBranch, receiptPrefix: e.target.value })
                   }
@@ -1050,7 +1015,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <div>
                 <label className="block font-medium text-[#4B5563] mb-1">Register ID</label>
                 <input
-                  value={editingBranch.registerId}
+                  aria-label="Register ID" value={editingBranch.registerId}
                   onChange={(e) =>
                     setEditingBranch({ ...editingBranch, registerId: e.target.value })
                   }
@@ -1061,7 +1026,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <div>
                 <label className="block font-medium text-[#4B5563] mb-1">Branch Manager</label>
                 <input
-                  value={editingBranch.managerName}
+                  aria-label="Branch manager" value={editingBranch.managerName}
                   onChange={(e) =>
                     setEditingBranch({ ...editingBranch, managerName: e.target.value })
                   }
@@ -1071,7 +1036,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <div>
                 <label className="block font-medium text-[#4B5563] mb-1">BRN (Sri Lanka)</label>
                 <input
-                  value={editingBranch.brn}
+                  aria-label="Business registration number" value={editingBranch.brn}
                   onChange={(e) => setEditingBranch({ ...editingBranch, brn: e.target.value })}
                   placeholder="PV 00214890"
                   className="w-full min-h-[40px] px-3 font-numeric rounded-lg border border-[#E2E6EC]"
@@ -1080,7 +1045,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <div>
                 <label className="block font-medium text-[#4B5563] mb-1">IRD TIN (9-digit)</label>
                 <input
-                  value={editingBranch.tinNumber ?? ''}
+                  aria-label="TIN number" value={editingBranch.tinNumber ?? ''}
                   onChange={(e) =>
                     setEditingBranch({ ...editingBranch, tinNumber: e.target.value })
                   }
@@ -1091,7 +1056,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
               <div>
                 <label className="block font-medium text-[#4B5563] mb-1">VAT Reg Number</label>
                 <input
-                  value={editingBranch.vatNumber}
+                  aria-label="VAT number" value={editingBranch.vatNumber}
                   onChange={(e) =>
                     setEditingBranch({ ...editingBranch, vatNumber: e.target.value })
                   }
@@ -1111,8 +1076,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 <button type="button" className="py-2 font-semibold text-teal-800 disabled:text-slate-500"
                   disabled={!editingBranch.receiptFooter}
                   onClick={() => setEditingBranch({...editingBranch, receiptFooter: ''})}>Use shop footer</button>
-                <p className="text-xs wrap-anywhere">{editingBranch.receiptFooter.trim() ? 'Branch override' : 'Shop default'} ·{' '}
-                  {editingBranch.receiptFooter.trim() || db.settings.receiptFooter || 'No footer'}</p>
+                <p className="text-xs wrap-anywhere">{(editingBranch.receiptFooter ?? '').trim() ? 'Branch override' : 'Shop default'} ·{' '}
+                  {(editingBranch.receiptFooter ?? '').trim() || receiptFooter.trim() || 'No footer'}</p>
               </div>
               <div className="col-span-2 pt-2 border-t border-[#F1F3F5]">
                 <label className="block font-medium text-[#4B5563] mb-2">
@@ -1161,7 +1126,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 </div>
               </div>
             </div>
-            <div className="flex justify-end gap-2 px-6 py-4 border-t border-[#E2E6EC] bg-[#F6F7F9]">
+            <div className="flex flex-wrap justify-end gap-2 px-4 py-3 border-t border-[#E2E6EC] bg-[#F6F7F9]">
+              <button type="button" className="stock-button mr-auto" onClick={()=>handleOpenSampleReceipt(editingBranch)}>Preview branch</button>
               <button
                 type="button"
                 onClick={() => setEditingBranch(null)}
@@ -1212,12 +1178,13 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 description: `Save changes for ${editingOperator.name.trim()} on this register.`,
                 run: async pin => {
                   await upsertOperator(editingOperator, operatorPinDraft, pin);
+                  setStaffFilter('');setRoleFilter('');setStaffBranch('');
                   setOperatorPinDraft(''); setConfirmStaffPin('');
                   setEditingOperator(null);
                 },
               });
             }}
-            className="w-full max-w-sm bg-white border border-[#E2E6EC] rounded-xl shadow-xl p-6 space-y-4 text-xs"
+            className="w-full max-w-sm max-h-[92dvh] overflow-y-auto bg-white border border-[#E2E6EC] rounded-xl shadow-xl p-6 space-y-4 text-xs"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-[#111827]">
@@ -1285,6 +1252,8 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                 />
               </div>
             </div>
+            <p className="setup-next">{editingOperator.id===db.settings.ownerOperatorId?'Owner · Manages settings and staff across the shop.':
+              editingOperator.role==='manager'?'Manager · Can approve transactions and access reports for the register.':'Cashier · Can sell and process permitted returns. Restricted actions need manager approval.'}</p>
             {operatorPinDraft && (
               <label className="block font-medium text-[#4B5563]">Confirm staff PIN
                 <input type="password" inputMode="numeric" autoComplete="new-password" required
@@ -1333,8 +1302,9 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
       {/* Test Receipt & Logo Print Preview Modal */}
       {previewReceipt && (
         <ReceiptModal
-          sale={previewReceipt}
-          settings={db.settings}
+          sample
+          sale={previewReceipt.sale}
+          settings={previewReceipt.settings}
           onClose={() => setPreviewReceipt(null)}
         />
       )}

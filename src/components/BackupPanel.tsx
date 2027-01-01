@@ -6,7 +6,7 @@ import { issueCode, readFile } from '../storage/backup';
 import { BackupSummary, field, primary, secondary } from './Recovery';
 import { ManagerPinModal } from './ManagerPinModal';
 
-export function BackupPanel() {
+export function BackupPanel({onRehearse}:{onRehearse:()=>void}) {
   const { backup, db } = usePOS();
   const { status, configured, canReset, canUndo } = backup;
   const [test,setTest]=useState<string>();
@@ -20,6 +20,7 @@ export function BackupPanel() {
   const [undo, setUndo] = useState(false);
 
   async function run(task: () => Promise<void>) {
+    if(busy) return;
     setBusy(true);
     setError('');
     try { await task(); }
@@ -50,6 +51,12 @@ export function BackupPanel() {
 
   return <section className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-700 space-y-4">
     <h2 className="text-lg font-semibold text-slate-900">Backups & recovery</h2>
+    <div className="setup-status" aria-label="Backup steps">
+      <div>1 · Recovery key<strong>{canReset?'Ready':configured?'Renew key':'Create a key'}</strong></div>
+      <div>2 · Local folder<strong>{status.error?'Check folder':status.folder?'Selected':'Choose folder'}</strong></div>
+      <div>3 · Verified copy<strong>{status.busy || status.pending?'Checking…':!status.last?'None yet':
+        status.last.revision===backup.revision?'Current revision':'Check revision'}</strong></div>
+    </div>
     {error && <p role="alert" className="text-red-700">{error}</p>}
     {code ? <div className="space-y-4">
       <p>Save this private key separately from your backups. It can open your files and reset the owner PIN. It will only be shown here.</p>
@@ -69,6 +76,8 @@ export function BackupPanel() {
         onApproved={() => { setCode(''); setConfirmation(''); setApproveKey(false); }}
         onClose={() => setApproveKey(false)} />}
     </div> : preview ? <div className="space-y-4">
+      <h3 className="font-semibold">Review before replacing records</h3>
+      <p>This counter · Revision {backup.revision} · {db.purchaseOrders.length} purchase orders · {db.shifts.length} shifts</p>
       <BackupSummary value={preview.backup} />
       <p className="rounded-lg bg-amber-50 text-amber-950 p-3">
         This replaces the current {db.sales.length} invoices and {db.customers.length} customers.
@@ -105,6 +114,8 @@ export function BackupPanel() {
             status.pending ? 'Checking backups…' : status.folder ? 'Automatic backups on' : 'Automatic backups off'}</p>
           {status.error && <p role="alert" className="text-red-700">{status.error}</p>}
           <p>Last verified in folder · {status.last ? localTime(status.last.verifiedAt)+' SL time' : 'No verified file yet'}</p>
+          {status.last && <p>Folder revision {status.last.revision} · Counter revision {backup.revision}
+            {status.last.revision<backup.revision && ' · Newer changes on this counter'}</p>}
           {status.last && <p className="text-xs">{status.folder} / {status.last.filename}</p>}
         </div>
         <p>Choose a dedicated synced folder or external drive. SoleDesk keeps seven rotating files and verifies each local write. Check your sync provider separately for the off-site copy.</p>
@@ -117,6 +128,8 @@ export function BackupPanel() {
           <button className={secondary} onClick={download}>Download encrypted backup</button>
         </div>
         <div className="pt-4 border-t space-y-2">
+          <button type="button" className={secondary} onClick={onRehearse}>Rehearse recovery without replacing records</button>
+          <p>To restore on this counter, select a file and compare totals. Only the owner can approve replacement.</p>
           <label className="block font-medium">Verify a backup to restore
             <input type="file" accept=".soledesk" className={field} onChange={e => {
               const file = e.target.files?.[0];

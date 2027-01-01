@@ -207,6 +207,17 @@ test('drawer needs an explicit count and previewing regional settings never writ
   await click('Settings');
   await click('Sri Lanka Tax & Receipts');
   fill(await screen.findByLabelText('Loyalty earn per 100'), '0');
+  const put = IDBObjectStore.prototype.put;
+  const fault = t.mock.method(IDBObjectStore.prototype, 'put', function (...args) {
+    if (this.name === 'meta' && args[1] === 'settings') throw new DOMException('Full', 'QuotaExceededError');
+    return put.apply(this, args);
+  });
+  await click('Save Tax & Receipt Defaults');
+  await screen.findByText(/Settings were not saved/);
+  assert.equal(screen.queryByText('Store settings saved'), null);
+  assert.equal(screen.getByLabelText('Loyalty earn per 100').value, '0');
+  assert.deepEqual(await readLedger(), before);
+  fault.mock.restore();
   await click('Save Tax & Receipt Defaults');
   await waitFor(async () => {
     const settings = (await readLedger()).meta.find(row => row.operators);

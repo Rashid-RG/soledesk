@@ -10,10 +10,14 @@ export const secondary = 'rounded-lg border border-slate-300 px-3 py-2.5 text-sm
 
 export function BackupSummary({ value }: { value: Backup }) {
   const { data, savedAt, totals } = value;
+  let date=new Date(savedAt).toISOString();
+  try { date=new Date(savedAt).toLocaleString('en-GB',{timeZone:data.settings.timezone || 'Asia/Colombo',timeZoneName:'short'}); }
+  catch { /* Use UTC for legacy backups with an unknown time zone. */ }
   return <div className="rounded-lg bg-teal-50 p-4 text-sm text-teal-950 space-y-1">
     <div className="font-semibold">Verified · {data.settings.shopName || data.settings.storeName}</div>
-    <p>{new Date(savedAt).toLocaleString()} · Revision {value.revision}</p>
+    <p>{date} · Revision {value.revision}</p>
     <p>{data.sales.length} invoices · {data.customers.length} customers · {totals.stock} units</p>
+    <p>{data.purchaseOrders.length} purchase orders · {data.shifts.length} shifts</p>
     {data.auditLogs.some(a=>a.business) && <p>{data.auditLogs.filter(a=>a.business).length} business entries including corrections</p>}
     <p>Original invoices before returns, excluding voids · {data.settings.currencyCode} {(totals.salesCents / 100).toFixed(2)}</p>
   </div>;
@@ -84,20 +88,25 @@ export function Recovery(props: Props) {
     </section>
   </main>;
   return <main className="min-h-screen bg-slate-50 px-4 py-10 flex items-center justify-center">
-    <form className="w-full max-w-lg rounded-2xl bg-white p-7 shadow-sm border border-slate-200" onSubmit={submit}>
+    <form className="w-full min-w-0 max-w-lg rounded-2xl bg-white p-4 sm:p-7 shadow-sm border border-slate-200" onSubmit={submit}>
+      <p className="text-xs font-bold text-teal-800 mb-1">SoleDesk · RS Nextward · TEST</p>
       <h1 className="text-xl font-semibold mb-4">{props.reset ? 'Reset owner PIN' : 'Recover your shop'}</h1>
       {done ? <div className="space-y-4">
         <p>Owner PIN changed. Sign in with your new PIN and issue a new recovery key in Settings.</p>
         <button type="button" className={primary} onClick={props.onCancel}>Back to sign-in</button>
-      </div> : <fieldset disabled={busy} className="space-y-4 text-sm text-slate-700">
+      </div> : <fieldset disabled={busy} className="space-y-4 text-sm text-slate-700 min-w-0">
+        {!props.reset && <div className="flex gap-3 bg-slate-50 p-3 rounded-lg">
+          <span className={!review?'font-bold text-teal-800':''}>1 · Verify a copy</span>
+          <span className={review?'font-bold text-teal-800':''}>2 · Check and restore</span>
+        </div>}
         {!review && <>
           {!props.reset && <div className="flex gap-2 flex-wrap">
             {[false,true].map(mode=><button key={String(mode)} className={mode===cloud?primary:secondary} type="button"
-              aria-pressed={mode===cloud} onClick={()=>{setCloud(mode);setError('');setFile(undefined);setTicket('');setCode('');}}>
+              aria-pressed={mode===cloud} onClick={()=>{if(mode===cloud)return;setCloud(mode);setError('');setFile(undefined);setTicket('');setCode('');}}>
               {mode?'Cloud backup':'Local backup'}
             </button>)}
           </div>}
-          {props.reset ? <p>Use the private recovery key saved during setup. You can use it once to reset the owner PIN.</p>
+          {props.reset ? <p>Use the private recovery key you saved in Settings. You can use it once to reset the owner PIN.</p>
             : cloud ? <div className="space-y-3">
                 <p>Use the trusted relay and one-use replacement ticket. Keep the old device stopped. Sales made after the last upload must be reconciled separately.</p>
                 <label className="block">Relay URL<input className={field} required type="url" value={url}
@@ -115,6 +124,9 @@ export function Recovery(props: Props) {
         </>}
         {review && <>
           <BackupSummary value={review.backup} />
+          {!cloud && <button type="button" className={secondary} onClick={()=>{
+            setReview(undefined);setFile(undefined);setCode('');setError('');setName('');setPin('');setRepeat('');
+          }}>Choose another backup</button>}
           {cloud && <div className="bg-amber-50 p-3 rounded-lg">
             <p className="font-semibold">Branch · {review.backup.data.settings.storeName}</p>
             <p>{review.backup.data.shifts.filter(s=>s.status==='OPEN').length} open shifts · {review.backup.data.heldSales.length} held baskets</p>

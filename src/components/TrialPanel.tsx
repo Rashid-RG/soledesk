@@ -87,8 +87,8 @@ export function TrialPanel({go}:{go:(tab:Tab)=>void}) {
           <span className="text-teal-800 font-semibold">Review ›</span>
         </button>)}
       </section>
-      <RecoveryDrill/>
+      <div id="drill" tabIndex={-1}><RecoveryDrill/></div>
     </div>
-    <div className="min-w-0"><DeviceTrial shopName={s.shopName?.trim() || s.storeName} paper={s.receiptWidth} label={s.labelPreset}/></div>
+    <div id="devices" tabIndex={-1} className="min-w-0"><DeviceTrial shopName={s.shopName?.trim() || s.storeName} paper={s.receiptWidth} label={s.labelPreset}/></div>
   </div>;
 }

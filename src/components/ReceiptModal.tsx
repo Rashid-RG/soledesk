@@ -19,6 +19,7 @@ interface ReceiptModalProps {
   sale: Sale;
   settings: StoreSettings;
   onClose: () => void;
+  sample?: boolean;
   onPaperTest?: (paper:StoreSettings['receiptWidth'])=>void;
   onNewSale?: () => void;
 }
@@ -29,6 +30,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   onClose,
   onNewSale,
   onPaperTest,
+  sample=false,
 }) => {
   const {tr} = useLanguage();
   const [copyError, setCopyError] = useState(false);
@@ -90,7 +92,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         <div className="no-print flex flex-wrap gap-1 items-center justify-between px-3 sm:px-5 py-2 border-b border-[#E2E6EC]">
           <div>
             <h2 className="text-base font-semibold text-[#111827]">
-              {!onNewSale ? 'Receipt copy' : isTaxInvoice ? 'Tax Invoice Ready' : tr('Sale Completed')}
+              {sample ? 'Receipt preview' : !onNewSale ? 'Receipt copy' : isTaxInvoice ? 'Tax Invoice Ready' : tr('Sale Completed')}
             </h2>
             <p className="text-xs text-[#6B7280] font-numeric">
               {sale.receiptNo}
@@ -123,6 +125,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           </div>
         </div>
 
+        {sample && <p className="no-print px-4 py-2 text-xs text-teal-950 bg-teal-50">Choose matching paper and actual size in the print dialog. This test saves no invoice or settings.</p>}
         {/* Thermal / A4 Receipt Preview (also print target) */}
         <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-teal-50 text-teal-950 px-4 py-2 text-sm">
           <span>{units} {units === 1 ? 'item' : 'items'} · <strong>{formatMoney(sale.grandTotalCents, sym)}</strong></span>
@@ -142,6 +145,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             }`}
           >
             <div className="text-center pb-3 border-b border-dashed border-[#CBD5E1]">
+              {sample && <div className="mb-2 font-bold border-y py-1">SAMPLE · NOT A SALE</div>}
               <div className="font-sans font-bold text-lg leading-tight [overflow-wrap:anywhere]">
                 {shopName}
               </div>
@@ -336,7 +340,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
         {/* Actions Footer */}
         <div className="no-print px-3 py-3 sm:px-5 border-t border-[#E2E6EC] bg-white space-y-2">
-          {!onPaperTest && <div className="flex items-center gap-2">
+          {!sample && !onPaperTest && <div className="flex items-center gap-2">
             <label htmlFor="wa-phone-input" className="sr-only">
               WhatsApp phone number
             </label>
@@ -372,14 +376,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 <Printer className="hidden sm:inline w-4 h-4" />
                 {tr('Print')} {paperMode.toUpperCase()}
               </button>
-              <button
+              {!sample && <button
                 type="button"
                 onClick={handleCopy}
                 className="min-h-[44px] px-2 sm:px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-sm font-medium text-[#4B5563] hover:bg-[#F6F7F9] transition-colors whitespace-nowrap shrink-0"
               >
                 {copied ? <Check className="w-4 h-4 text-[#15803D]" /> : <Copy className="hidden sm:inline w-4 h-4" />}
                 {copied ? 'Copied' : tr('Copy Text')}
-              </button>
+              </button>}
             </div>
             <button
               type="button"

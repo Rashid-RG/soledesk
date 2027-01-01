@@ -15,6 +15,7 @@ export function LicensePanel({ openBackups }: { openBackups: () => void }) {
   const [reading, setReading] = useState(false);
 
   async function review(file: File) {
+    if(reading) return;
     setPending(undefined);
     setNotice(undefined);
     setError('');
@@ -44,13 +45,22 @@ export function LicensePanel({ openBackups }: { openBackups: () => void }) {
     }
   }
 
-  return <section className="max-w-2xl bg-white border border-slate-200 rounded-xl p-6 space-y-4 text-sm text-slate-700">
+  return <section className="max-w-4xl bg-white border border-slate-200 rounded-xl p-6 space-y-4 text-sm text-slate-700">
     <div className="flex flex-wrap justify-between gap-3">
       <h2 className="text-lg font-semibold text-slate-900">Shop subscription</h2>
       <strong className="bg-teal-50 text-teal-900 px-3 py-1 rounded-lg">{status.label}</strong>
     </div>
-    <p>{db.settings.shopName || db.settings.storeName} · One counter</p>
-    {!licensing.managed ? <p>This evaluation build has no TEST issuer. Ask the publisher for the licensing-enabled build to activate a subscription.</p> :
+    <p>{db.settings.shopName || db.settings.storeName} · One counter · RS Nextward</p>
+    <div className="setup-status">
+      <div>Current plan<strong>{status.grant?.plan ?? (licensing.managed ? status.label : 'Evaluation')}</strong></div>
+      <div>New shifts<strong>{status.allowShift?'Allowed by license':'Blocked by license'}</strong></div>
+      <div>Owner recovery<strong>{backup.canReset?'Ready':'Set up a key'}</strong></div>
+    </div>
+    {!licensing.managed ? <>
+      <p>This evaluation build has no TEST issuer. Ask the publisher for the licensing-enabled build to activate a subscription.</p>
+      <p>Try the counter with sample data. No subscription starts and no payment is taken here.</p>
+      <button className={secondary} onClick={openBackups}>Review backup protection</button>
+    </> :
       <>
         <div className="rounded-lg border border-teal-100 bg-teal-50 p-4 space-y-2">
           <h3 className="font-semibold text-teal-900">TEST prices · Examples only</h3>
@@ -67,6 +77,10 @@ export function LicensePanel({ openBackups }: { openBackups: () => void }) {
         {status.message && <p role="status" className="text-amber-900 font-semibold">{status.message}</p>}
         {shop && <p className="text-xs break-all">Shop ID · {shop}<br />Counter · {status.deviceLabel}</p>}
         {status.replacement && <p>Keep the previous counter out of use. Ask the publisher to move your remaining term using the new request and your separate owner transfer file.</p>}
+        {status.grant && status.grant.status!=='retired' && <p>
+          {status.grant.status==='cancelled'?'Contact the publisher to resume this subscription. There is no grace period after cancellation.':
+            'Renew manually with a new counter request. Review the new term and revision before applying the file.'}
+        </p>}
         {!status.grant && (
           <div className="rounded-lg bg-slate-50 p-4 space-y-2">
             <h3 className="font-semibold">{status.replacement ? 'Move your subscription' : 'Activate this counter'}</h3>
@@ -79,9 +93,10 @@ export function LicensePanel({ openBackups }: { openBackups: () => void }) {
             </ol>
           </div>
         )}
-        {!backup.canReset || !shop ? <button className={primary} onClick={openBackups}>Set up owner recovery first</button> :
+        {status.grant?.status==='retired' ? <button className={secondary} onClick={openBackups}>Review backups</button> :
+        !backup.canReset || !shop ? <button className={primary} onClick={openBackups}>Set up owner recovery first</button> :
           <div className="border-t pt-4 space-y-3">
-            <p>{status.grant && 'For a renewal or change, send your publisher a fresh request. '}The request contains identifiers, public keys, a revision and a signature. No payment is taken here.</p>
+            <p>The request contains identifiers, public keys, a revision and a signature. No payment is taken here.</p>
             <button className={secondary} onClick={() => { setNotice(undefined); setApproval('request'); }}>Download counter request</button>
             <label className="block font-medium">Select signed license
               <input type="file" accept=".solelicense" className={field} disabled={reading} onChange={event => {
@@ -91,20 +106,25 @@ export function LicensePanel({ openBackups }: { openBackups: () => void }) {
               }} />
             </label>
             {pending && <div className="p-4 rounded-lg bg-slate-50 space-y-3">
+              <p>Current · {status.grant?.plan ?? status.label} · Revision {status.grant?.serial ?? 0}
+                {status.until && ' · '+dateLabel(status.until)}</p>
               <strong>Verified · {pending.grant.plan} · {pending.grant.status} · Revision {pending.grant.serial}</strong>
               <p>Term ends {dateLabel(pending.grant.until)}.</p>
               {pending.grant.status === 'retired' && <p>This will stop new shifts on this counter.</p>}
-              <button className={primary} onClick={() => setApproval('apply')}>Apply license</button>
+              <div className="flex flex-wrap gap-2">
+                <button className={primary} onClick={() => setApproval('apply')}>Apply license</button>
+                <button className={secondary} onClick={()=>setPending(undefined)}>Discard preview</button>
+              </div>
             </div>}
             {error && <p role="alert" className="text-red-700">{error}</p>}
+            {notice === 'saved' && status.grant &&
+              <p>Confirm revision {status.grant.serial} with your publisher.
+                {status.grant.serial === status.grant.transferSerial && ' Store your new owner transfer file separately from this counter.'}</p>}
+          </div>}
             {notice && <p role="status" className="text-teal-800">{notice === 'request'
               ? 'Send only the .solerequest file to the publisher. Keep the recovery key private.'
               : status.grant?.status === 'retired' ? 'Retirement saved. Use the replacement counter.'
                 : 'License saved on this counter. You can continue offline.'}</p>}
-            {notice === 'saved' && status.grant && status.grant.status !== 'retired' &&
-              <p>Confirm revision {status.grant.serial} with your publisher.
-                {status.grant.serial === status.grant.transferSerial && ' Store your new owner transfer file separately from this counter.'}</p>}
-          </div>}
         <p className="text-xs text-slate-600">Renewal is manual. Active subscriptions have seven days of grace after the term. Cancellation ends access at the paid date. You can finish a shift and access records, backups and recovery after expiry.</p>
       </>}
     {approval && <ManagerPinModal title={approval === 'request' ? 'Authorize request' : 'Apply signed license'}
