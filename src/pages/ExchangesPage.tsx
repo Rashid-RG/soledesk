@@ -141,7 +141,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
   };
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-6">
+    <div className="workspace-page p-6 max-w-7xl mx-auto space-y-6">
       {/* Header & Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -149,11 +149,11 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
             {tr("Exchanges & Store Credit")}
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
-            Swap shoe sizes, quarantine damaged returns, and manage credit vouchers.
+            Find the original receipt to exchange a size, return a pair or issue store credit.
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-white border border-[#E2E6EC] rounded-lg">
+        <div className="view-switch">
           {[
             { id: 'swap' as const, label: 'Size Swap / Return' },
             { id: 'credits' as const, label: `Store Credit (${db.storeCredits.length})` },
@@ -163,11 +163,7 @@ export const ExchangesPage: React.FC<{initialSale?: string}> = ({initialSale}) =
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`min-h-[38px] px-3.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                tab === t.id
-                  ? 'bg-[#0F766E] text-white'
-                  : 'text-[#4B5563] hover:text-[#111827] hover:bg-[#F6F7F9]'
-              }`}
+              aria-pressed={tab === t.id}
             >
               {t.label}
             </button>

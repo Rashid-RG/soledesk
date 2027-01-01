@@ -298,14 +298,14 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
   };
 
   return (
-    <div className="p-6 max-w-6xl mx-auto space-y-6">
+    <div className="workspace-page p-6 max-w-6xl mx-auto space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
             Multi-Store & System Settings
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
-            Configure store branches, Sri Lanka tax & receipts, product categories, staff, protected backups, and Windows installation.
+            Manage branches, receipts, products, staff and backups.
           </p>
         </div>
 
@@ -316,7 +316,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
       </div>
 
       {/* Dedicated Settings Navigation Tabs */}
-      <div className="flex items-center gap-1 p-1 bg-white border border-[#E2E6EC] rounded-xl overflow-x-auto">
+      <div className="view-switch">
         {(
           [
             { id: 'branches', label: 'Branches & Stores' },
@@ -332,11 +332,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`min-h-[40px] px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              tab === t.id
-                ? 'bg-[#0F766E] text-white'
-                : 'text-[#4B5563] hover:text-[#111827] hover:bg-[#F6F7F9]'
-            }`}
+            aria-pressed={tab === t.id}
           >
             {tr(t.label)}
           </button>
@@ -350,7 +346,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
           <BranchPanel/>
           {/* Shop Profile & Company Logo Card */}
           <section className="bg-white border border-[#E2E6EC] rounded-xl p-5 space-y-5">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
               <div className="flex items-center gap-4 min-w-0">
                 <div className="w-28 h-20 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F6F7F9] flex items-center justify-center overflow-hidden shrink-0 p-2">
                   {db.settings.companyLogoDataUrl ? (
@@ -371,7 +367,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                     Shop Profile & Company Logo
                   </h2>
                   <p className="text-xs text-[#6B7280] max-w-md">
-                    Set your shop name and logo (PNG, JPG, or WebP) once to display in the sidebar and print crisply on 80mm, 58mm, and A4 Tax Invoices. Stored offline inside your local database.
+                    The shop name and logo appear in the top bar. Upload a PNG, JPG or WebP and check a sample receipt before printing.
                   </p>
                   <label className="inline-flex items-center gap-2 pt-1 text-xs font-medium text-[#111827] cursor-pointer">
                     <input
@@ -431,7 +427,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
                   htmlFor="shop-name-input"
                   className="block text-xs font-medium text-[#4B5563] mb-1"
                 >
-                  Registered shop name (receipt heading and sidebar)
+                  Registered shop name (receipt heading and top bar)
                 </label>
                 <input
                   id="shop-name-input"

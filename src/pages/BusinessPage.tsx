@@ -164,7 +164,7 @@ export default function BusinessPage({ navigate }: { navigate: (page: NavPage) =
   };
   const max = r?.trend.reduce((n,[,v])=>Math.max(n,Math.abs(v.sales),Math.abs(v.expenses)),1) ?? 1;
   const invoiceCount = r?.finance.sales.filter(s=>s.status!=='VOIDED').length;
-  return <div className="p-4 md:p-6 space-y-5 max-w-7xl mx-auto">
+  return <div className="workspace-page p-4 md:p-6 space-y-5 max-w-7xl mx-auto">
     <header className="flex items-center justify-between flex-wrap gap-3">
       <div><h1 className="font-bold text-2xl tracking-tight">Owner dashboard</h1>
         {db.settings.network && <p className="text-xs text-amber-800">Remote sales use the last received data. Expenses, supplier balances and shifts are local. Check each branch before combining profit figures.</p>}
@@ -177,9 +177,8 @@ export default function BusinessPage({ navigate }: { navigate: (page: NavPage) =
     </header>
     <OperationalReview/>
     <div className="flex items-center gap-3 flex-wrap">
-      <div className="inline-flex p-1 bg-white border border-gray-200 rounded-lg">
+      <div className="view-switch">
         {(['Day','Month','Year','Custom'] as Period[]).map(p=><button key={p} aria-pressed={period===p}
-          className={'font-medium px-3 py-2 rounded-md '+(period===p?'bg-slate-900 text-white':'text-slate-600 hover:bg-slate-100')}
           onClick={()=>{setPeriod(p);if(p==='Custom')setEnd(anchor || today);}}>{p}</button>)}
       </div>
       <input type="date" aria-label="Report date" className={field} value={anchor || today} onChange={e=>setAnchor(e.target.value)}/>

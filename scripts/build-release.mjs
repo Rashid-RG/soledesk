@@ -11,8 +11,8 @@ if (!/^\d+\.\d+\.\d+-test\.\d+$/.test(version)) throw new Error('Expected a TEST
 const formats = JSON.parse(await readFile('src/storage/versions.json', 'utf8'));
 // Include the bundled fonts' license notices in the verified offline assets.
 const resolve = createRequire(import.meta.url).resolve;
-const notices = await Promise.all(['sinhala', 'tamil'].map(script =>
-  readFile(resolve('@fontsource-variable/noto-sans-' + script + '/LICENSE'), 'utf8')));
+const notices = await Promise.all(['dm-sans', 'noto-sans-sinhala', 'noto-sans-tamil'].map(font =>
+  readFile(resolve('@fontsource-variable/' + font + '/LICENSE'), 'utf8')));
 const css = (await readdir('dist/assets')).find(name => name.endsWith('.css'));
 if (!css) throw new Error('Missing app stylesheet');
 await appendFile(join('dist/assets', css), '\n/*!\n' + notices.join('\n') + '\n*/\n');

@@ -234,7 +234,7 @@ export const CustomersPage: React.FC<{openReceipt: (id:string) => void}> = ({ope
   };
 
   return (
-    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-4 [overflow-wrap:anywhere]">
+    <div className="workspace-page p-3 sm:p-6 max-w-7xl mx-auto space-y-4 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">

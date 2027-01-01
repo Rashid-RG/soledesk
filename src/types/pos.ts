@@ -87,7 +87,7 @@ export interface StoreSettings {
   network?: { main: string; branches: string[] };
   id: 'default';
   companyName: string; // RS Nextward (software vendor / license owner)
-  shopName?: string; // Customer retail shop / brand name shown in sidebar & receipts
+  shopName?: string; // Customer retail shop / brand name shown in the top bar & receipts
   companyLogoDataUrl?: string; // Global shop logo stored offline as compressed data URL
   showLogoOnReceipt?: boolean; // Print shop logo on 80mm, 58mm & A4 receipts
   countryCode: string; // e.g. 'LK'

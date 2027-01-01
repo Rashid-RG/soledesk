@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./counter.css";
 
 @theme {
   --font-display: "Plus Jakarta Sans", SoleSinhala, SoleTamil, system-ui, -apple-system, sans-serif;
@@ -228,40 +229,6 @@
     width: 100%;
     max-width: 200px;
   }
-  .counter-rail {
-    background: #102f38;
-    color: #f2f8f6;
-    border: none;
-    overflow-y: auto;
-  }
-  .counter-rail > div { border-color: #31525a; }
-  .counter-rail > div:first-child { min-height: 54px; padding-inline: 14px; }
-  .counter-rail > div:first-child > span,
-  .counter-rail > div:last-child .font-semibold { color: white; }
-  .counter-rail > div:last-child label,
-  .counter-rail .capitalize { color: #bed4d6; }
-  .counter-rail nav, #mobile-navigation nav { min-height: 100px; }
-  .counter-rail nav button, #mobile-navigation nav button {
-    white-space: normal;
-    overflow-wrap: anywhere;
-    text-align: left;
-    padding-block: 7px;
-    font-size: 13px;
-    line-height: 1.45;
-  }
-  .counter-rail nav button { color: #deebed; border-radius: 10px; }
-  .counter-rail nav button svg { color: #91c4c4; width: 17px; height: 17px; }
-  .counter-rail nav button:hover { background: #244750; }
-  .counter-rail nav button[aria-current] { background: #bcf3df; color: #103739; font-weight: 700; }
-  .counter-rail nav button[aria-current] svg { color: #0c5a51; }
-  .counter-rail select, .counter-rail button[aria-label] {
-    color: #fff;
-    background: #1e414b;
-    border-color: #44636b;
-    min-height: 44px;
-    margin-bottom: 0;
-  }
-  .counter-rail select:disabled { opacity: 1; }
   .register-screen > section { background: #f0f5f5; min-width: 0; }
   .register-screen > section button.group { box-shadow: 0 2px 5px #0a2e3610; }
   .register-screen > section button.group:hover { box-shadow: 0 4px 12px #0a2e361c; }

@@ -78,14 +78,14 @@ export const SalesHistoryPage: React.FC = () => {
   };
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-6">
+    <div className="workspace-page p-6 max-w-7xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
             {tr("Sales History & Reprint Center")}
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
-            Search any invoice, reprint 80mm / 58mm / A4 Tax Invoices, resend via WhatsApp, or void with manager approval.
+            Find an invoice to reprint, send by WhatsApp or void with approval.
           </p>
         </div>
         {activeOperator.role === 'manager' && (
@@ -101,7 +101,7 @@ export const SalesHistoryPage: React.FC = () => {
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="summary-row grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-[#E2E6EC] rounded-xl p-4">
           <div className="text-xs text-[#6B7280]">Matching Invoices</div>
           <div className="text-2xl font-bold font-numeric text-[#111827] mt-1">{filtered.length}</div>

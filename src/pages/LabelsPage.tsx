@@ -95,14 +95,14 @@ export const LabelsPage: React.FC<LabelsPageProps> = ({ initialStyleId }) => {
   };
 
   return (
-    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-6">
+    <div className="workspace-page p-3 sm:p-6 max-w-7xl mx-auto space-y-6">
       <div className="no-print flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
             {tr("Barcode Labels & Hang Tags")}
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
-            Generate offline Code-128 stickers for shoe boxes, handbags, backpacks, and accessories.
+            Print barcode stickers for shoe boxes, bags and accessories.
           </p>
         </div>
         <button

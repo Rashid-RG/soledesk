@@ -188,14 +188,14 @@ export const ReportsPage: React.FC = () => {
   };
 
   return (
-    <div className="counter-report p-4 sm:p-6 max-w-7xl mx-auto space-y-6">
+    <div className="workspace-page counter-report p-4 sm:p-6 max-w-7xl mx-auto space-y-6">
       <div className="no-print flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
             Shift, Z-Report & Analytics
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
-            Reconcile cash drawers, inspect sales by payment method and size curve, and audit operator actions.
+            Count cash, review sales and check staff activity.
           </p>
         </div>
 
@@ -217,7 +217,7 @@ export const ReportsPage: React.FC = () => {
               </option>
             ))}
           </select>}
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-[#E2E6EC] rounded-lg">
+          <div className="view-switch">
             {[
               { id: 'shift' as const, label: 'Cash Shift & Z-Report' },
               { id: 'analytics' as const, label: 'Sales Analytics' },
@@ -227,9 +227,7 @@ export const ReportsPage: React.FC = () => {
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`min-h-[36px] px-3 text-xs font-medium rounded-md whitespace-nowrap ${
-                  tab === t.id ? 'bg-[#0F766E] text-white' : 'text-[#4B5563] hover:bg-[#F6F7F9]'
-                }`}
+                aria-pressed={tab === t.id}
               >
                 {t.label}
               </button>
@@ -260,7 +258,7 @@ export const ReportsPage: React.FC = () => {
         <p>{db.settings.shopName} · {audit ? 'Audit Log · All branches' : 'Sales · ' + scope} · All recorded dates</p>
         <p className="text-xs">Report view · {clock.format(new Date())} · {clock.resolvedOptions().timeZone}</p>
       </div>
-      {!audit && <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      {!audit && <div className="summary-row grid grid-cols-2 md:grid-cols-4 gap-4">
         {[
           { label: 'Net Sales', value: isManagerView ? formatMoney(totalRevenue, sym) : 'Manager Only' },
           { label: 'Invoices Completed', value: String(validSales.length) },

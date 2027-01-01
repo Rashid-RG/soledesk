@@ -82,19 +82,19 @@ export const SuppliersPage: React.FC = () => {
   };
 
   return (
-    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-6">
+    <div className="workspace-page p-3 sm:p-6 max-w-7xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#111827] tracking-tight">
             {tr("Suppliers & Purchase Orders")}
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
-            Track low-stock size curves, issue replenishment POs, and receive shipments straight into inventory.
+            Check low stock, order more and record deliveries.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-[#E2E6EC] rounded-lg">
+          <div className="view-switch">
             {[
               { id: 'pos' as const, label: tr('Purchase Orders') + ` (${db.purchaseOrders.length})` },
               { id: 'alerts' as const, label: tr('Reorder alerts') },
@@ -104,9 +104,7 @@ export const SuppliersPage: React.FC = () => {
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`min-h-[44px] px-3 text-xs font-medium rounded-md whitespace-nowrap ${
-                  tab === t.id ? 'bg-[#0F766E] text-white' : 'text-[#4B5563] hover:bg-[#F6F7F9]'
-                }`}
+                aria-pressed={tab === t.id}
               >
                 {t.label}
               </button>
@@ -116,7 +114,7 @@ export const SuppliersPage: React.FC = () => {
           <button
             type="button"
             disabled={!db.suppliers.length} onClick={() => setShowNewPO(true)}
-            className="min-h-[42px] px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1F2937] whitespace-nowrap"
+            className="min-h-[42px] px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0D645E] whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
             {tr("New PO")}

@@ -355,7 +355,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
   };
 
   return (
-    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-6">
+    <div className="workspace-page p-3 sm:p-6 max-w-7xl mx-auto space-y-6">
       {issues.length > 0 && (
         <details className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
           <summary className="font-semibold cursor-pointer">Stock review needed · {issues.length} flags</summary>
@@ -372,35 +372,29 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
             {translate("Inventory & Product Variants")}
           </h1>
           <p className="text-sm text-[#6B7280] mt-0.5">
-            Manage footwear size matrices plus bags, handbags, wallets, and accessory variants.
+            Check sizes, colours and stock at each branch.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-[#E2E6EC] rounded-lg">
+          <div className="view-switch">
             <button
               type="button"
               onClick={() => setTab('catalog')}
-              className={`min-h-[34px] px-3 rounded-md text-xs font-medium ${
-                tab === 'catalog' ? 'bg-[#0F766E] text-white' : 'text-[#4B5563] hover:bg-[#F6F7F9]'
-              }`}
+              aria-pressed={tab === 'catalog'}
             >
               {translate('Catalog')} ({db.styles.length})
             </button>
             <button
               type="button"
               onClick={() => setTab('ledger')}
-              className={`min-h-[34px] px-3 rounded-md text-xs font-medium ${
-                tab === 'ledger' ? 'bg-[#0F766E] text-white' : 'text-[#4B5563] hover:bg-[#F6F7F9]'
-              }`}
+              aria-pressed={tab === 'ledger'}
             >
               {translate('Stock Ledger')} ({db.movements.length})
             </button>
             <button
               type="button"
               onClick={() => setTab('transfers')}
-              className={`min-h-[34px] px-3 rounded-md text-xs font-medium ${
-                tab === 'transfers' ? 'bg-[#0F766E] text-white' : 'text-[#4B5563] hover:bg-[#F6F7F9]'
-              }`}
+              aria-pressed={tab === 'transfers'}
             >
               {translate('Transfers')} ({(db.stockTransfers ?? []).length})
             </button>
@@ -449,7 +443,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onOpenLabelsForSty
       </div>
 
       {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-4">
+      <div className="summary-row grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-4">
         {[
           { label: 'Active Products', value: String(db.styles.filter(s=>s.active).length) },
           { label: `Units On Hand (${activeStore.code})`, value: String(totalUnits) },

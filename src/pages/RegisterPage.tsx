@@ -327,7 +327,7 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
         }`}
       >
         {/* Toolbar */}
-        <div className="px-3 sm:px-4 py-2 bg-white border-b border-[#E2E6EC] space-y-2">
+        <div className="register-tools px-3 sm:px-4 py-2 bg-white border-b border-[#E2E6EC]">
           <div className="flex items-center gap-2 min-h-[44px] text-xs">
             <button className={'shrink-0 rounded-lg px-3 min-h-[44px] font-semibold ' +
               (activeShift ? 'bg-teal-50 text-teal-900' : 'bg-amber-100 text-amber-950')}
@@ -365,7 +365,7 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
               <button type="button" disabled={starting} onClick={() => setOpening(false)} className="px-2 min-h-[44px]">{tr("Cancel")}</button>
             </form>
           )}
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="catalog-search flex flex-wrap items-center gap-2">
             <form onSubmit={handleSearchSubmit} className="relative flex-1 min-w-[220px]">
               <Search className="w-4 h-4 text-[#6B7280] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
@@ -396,7 +396,7 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
             )}
           </div>
 
-          {!!db.styles.length && <div className="flex items-center flex-wrap gap-2 text-xs">
+          {!!db.styles.length && <div className="catalog-filters flex items-center flex-wrap gap-2 text-xs">
             <select aria-label={tr('Product category')} value={category} onChange={e => setCategory(e.target.value as typeof category)}
               className="flex-1 min-w-0 max-w-[175px] border border-slate-200 rounded-lg px-2 min-h-[44px]">
               {categories.map(cat => <option key={cat} value={cat}>{cat === 'All' ? tr('All categories') : cat}</option>)}
@@ -453,7 +453,7 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,190px),1fr))] gap-3">
+            <div className="catalog-grid grid gap-3">
               {results.slice(0,visibleStyles).map(result => {
                 const { style, first, filtered } = result;
                 const isFootwear = (style.productType ?? 'FOOTWEAR') === 'FOOTWEAR';
@@ -489,7 +489,7 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
                       )}
                     </div>
 
-                    <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
+                    <div className="p-3 w-full min-w-0 flex-1 flex flex-col justify-between gap-2">
                       <div>
                         <h3 className="text-sm font-semibold text-[#111827] leading-snug line-clamp-2">
                           {style.name}
@@ -617,10 +617,10 @@ export const RegisterPage = ({ navigate, paused, openTrial }: { openTrial: () =>
         {/* Basket Lines */}
         <div className="flex-1 overflow-y-auto px-5 py-4">
           {cart.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center py-10 px-2 space-y-4">
+            <div className="basket-empty min-h-full flex flex-col items-center justify-center text-center py-2 px-2 space-y-3">
               <div className="space-y-1.5">
                 <ShoppingBag className="w-9 h-9 text-[#CBD5E1] mx-auto" />
-                <p className="text-sm font-medium text-[#111827]">{tr("Basket is empty")}</p>
+                <p className="text-base font-bold text-[#111827]">{tr("Basket is empty")}</p>
                 <p className="text-xs text-[#6B7280] max-w-[240px]">
                   {tr('Scan a barcode or tap any product card to select size, color, or finish.')}
                 </p>

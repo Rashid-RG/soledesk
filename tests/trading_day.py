@@ -61,7 +61,7 @@ def run(pw, directory, url):
     def profile():
         context = pw.chromium.launch_persistent_context(directory, executable_path=os.getenv('CHROMIUM'),
             args=['--disable-dev-shm-usage', '--disable-background-networking'],
-            viewport={'width': 1440, 'height': 920})
+            has_touch='--navigation' in sys.argv, viewport={'width': 1440, 'height': 920})
         context.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
         return context
 
@@ -203,6 +203,12 @@ def run(pw, directory, url):
             p.clock.install()
         p.reload()
         login()
+        if '--navigation' in sys.argv:
+            from navigation import check
+            ctx.set_offline(True)
+            check(p, btn, visible, scan, code, login)
+            assert not errors, errors
+            return
         if '--experience' in sys.argv:
             from experience import check
             ctx.set_offline(True)
