@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "./counter.css";
 @import "./workflows.css";
+@import "./financial.css";
 
 @theme {
   --font-display: "Plus Jakarta Sans", SoleSinhala, SoleTamil, system-ui, -apple-system, sans-serif;

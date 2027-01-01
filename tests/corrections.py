@@ -122,4 +122,16 @@ def check(page, click, visible, db, scan, code, tender, complete, login):
     assert rows[0] == ['Time UTC', 'Operator', 'Role', 'Action', 'Details']
     assert len(rows) == page.get_by_role('region', name='Audit activity').locator('tbody tr').count() + 1
     assert any(r[3] == 'SALE_VOIDED' and 'Training duplicate' in r[4] for r in rows)
+    field('Audit action').select_option('SALE_VOIDED')
+    field('Audit operator').select_option(index=1)
+    field('Search audit activity').fill('Training duplicate')
+    field('Report period').select_option('Today')
+    with page.expect_download() as pending:
+        click('Export audit CSV')
+    matched = list(csv.reader(StringIO(pending.value.path().read_text(encoding='utf-8-sig'))))
+    assert len(matched) == 2 and matched[1][3] == 'SALE_VOIDED'
+    field('Search audit activity').fill('No such action')
+    visible('No matching audit records.')
+    click('Reset filters')
+    assert page.get_by_role('region', name='Audit activity').locator('tbody tr').count() == len(rows)-1
     print('PASS mobile tables, scoped comparison drafts, audit columns, row count and reason')

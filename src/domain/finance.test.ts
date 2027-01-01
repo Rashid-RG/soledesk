@@ -276,3 +276,44 @@ test('sales, returns, VAT and costs stay in their own business periods',()=>{
   delete db.sales[0].items[0].unitCostCents;
   assert.equal(businessReport(db,'2026-12-01','2026-12-31').net,null);
 });
+
+test('daily performance keeps VAT and returned cost on the right day and branch',()=>{
+  const {db,sale,post}=shop(11800,1,1800);
+  db.settings.timezone='Asia/Colombo';
+  sale.createdAt='2026-12-31T18:29:59Z';
+  const e=post();
+  e.createdAt='2026-12-31T18:30:00Z';
+  e.storeId='other';
+  const before=JSON.stringify(db);
+  const r=businessReport(db,'2026-12-31','2027-01-01');
+  assert.deepEqual(r.daily.map(d=>[d.date,d.invoices,d.sales,d.tax,d.revenue,d.cost,d.profit]),[
+    ['2026-12-31',1,11800,1800,10000,300,9700],
+    ['2027-01-01',0,-11800,-1800,-10000,-300,-9700],
+  ]);
+  assert.equal(r.net,0);
+  assert.equal(businessReport(db,r.from,r.to,'other').daily[0].profit,-9700);
+  assert.equal(JSON.stringify(db),before);
+});
+
+test('daily profit keeps damaged returns expensed and does not invent missing original costs',()=>{
+  const {db,post}=shop();
+  post([],false);
+  const day='2026-12-29';
+  assert.equal(businessReport(db,day,day).daily[0].profit,-300);
+  delete db.sales[0].items[0].unitCostCents;
+  assert.equal(businessReport(db,day,day).daily[0].profit,null);
+});
+
+test('one unverifiable invoice leaves the other days usable and the period profit unavailable',()=>{
+  const {db,sale}=shop();
+  const other=structuredClone(sale);
+  other.id='other';
+  other.createdAt='2026-12-30T03:00:00Z';
+  other.receiptNo='TEST-2';
+  other.grandTotalCents++;
+  db.sales.push(other);
+  const r=businessReport(db,'2026-12-29','2026-12-30');
+  assert.equal(r.net,null);
+  assert.deepEqual(r.daily.map(d=>d.profit),[99700,null]);
+  assert.deepEqual(r.daily.map(d=>d.revenue),[100000,null]);
+});

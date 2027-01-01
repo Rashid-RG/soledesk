@@ -1,3 +1,5 @@
+import { DailyPanel, ExpensesPanel, ProfitPrint } from '../components/FinancialPanels';
+import { useShopDay } from '../hooks/useShopDay';
 import { OperationalReview } from '../components/OperationalReview';
 import { BranchHealth } from '../components/BranchHealth';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -5,7 +7,7 @@ import { ArrowUpRight, Download, Plus, Undo2, X } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
 import { businessReport, range, type BusinessReport, type Period } from '../domain/business';
 import { accountantCsv, exportsList, type ExportName } from '../domain/businessCsv';
-import { calendar, categories, entries, payFrom, signed, type Entry, type PostRequest } from '../domain/journal';
+import { categories, entries, payFrom, signed, type Entry, type PostRequest } from '../domain/journal';
 import { formatMoney, parsePaymentCents } from '../domain/posMath';
 import { downloadCsv } from '../domain/csv';
 import type { BusinessPosting, NavPage } from '../types/pos';
@@ -14,17 +16,17 @@ const panel = 'bg-white border border-border-hairline rounded-xl p-5 space-y-4 m
 const field = 'bg-white border border-gray-300 rounded-lg px-3 py-2.5 text-sm min-w-0 max-w-full';
 const primary = 'inline-flex gap-2 items-center justify-center rounded-lg bg-teal-700 text-white px-4 py-2.5 font-semibold hover:bg-teal-800 disabled:opacity-50';
 const secondary = field + ' font-medium hover:bg-gray-50 inline-flex gap-2 items-center justify-center';
-const tabs = ['Overview','Journal','Customers','Suppliers','Accountant exports'] as const;
+const tabs = ['Overview','Expenses','Journal','Customers','Suppliers','Accountant exports'] as const;
 type Tab = typeof tabs[number];
 type Form = {kind:'EXPENSE'} | {kind:'ORDER'; account:BusinessReport['orders'][number]} | {kind:'REVERSE'; row:Entry};
 
 function Table({headers,rows}:{headers:string[];rows:React.ReactNode[][]}) {
   if (!rows.length) return <p className="text-sm text-slate-500">No matching records.</p>;
   return <div className="overflow-x-auto">
-    <table className="w-full text-sm text-left tabular-nums">
+    <table className="book-table w-full text-sm text-left tabular-nums">
       <thead><tr>{headers.map(h=><th key={h} className="text-xs text-slate-500 py-3 pr-5 whitespace-nowrap">{h}</th>)}</tr></thead>
       <tbody>{rows.map((row,i)=><tr key={i} className="border-t border-slate-100">
-        {row.map((cell,j)=><td key={j} className="pr-5 py-3 whitespace-nowrap">{cell}</td>)}
+        {row.map((cell,j)=><td key={j} data-title={headers[j]} className="pr-5 py-3 whitespace-nowrap">{cell}</td>)}
       </tr>)}</tbody>
     </table>
   </div>;
@@ -46,6 +48,7 @@ function PostingForm({form,today,exit}:{form:Form;today:string;exit:(saved:boole
   const [category,setCategory] = useState(categories[0]);
   const [note,setNote] = useState('');
   const [reference,setReference] = useState('');
+  const cents=parsePaymentCents(amount);
   const title = reverse ? 'Reverse entry' : opening ? 'Confirm previous payments' : account ? 'Record supplier payment' : 'Add expense';
   const money = (n:number) => formatMoney(n,db.settings.currencySymbol);
   useEffect(()=>{
@@ -114,6 +117,10 @@ function PostingForm({form,today,exit}:{form:Form;today:string;exit:(saved:boole
       <label className="grid gap-1">{reverse ? 'Reason for reversal' : account ? 'Note (optional)' : 'Description'}
         <input className={field} required={!account} maxLength={200} value={note} onChange={e=>setNote(e.target.value)}/>
       </label>
+      {!reverse && Number.isSafeInteger(cents) && <div className="book-line">
+        <span>{account ? 'Balance after payment' : category+' · '+day}</span>
+        <strong>{account ? money((opening?account.received:account.due!)-cents) : money(cents)}</strong>
+      </div>}
       {method === 'DRAWER' ? <p className="text-sm text-amber-800">{reverse ? 'Confirm the cash is back in this drawer.' : 'This deducts cash from this shift. Do not also record a cash drop.'}</p> :
         !opening && <p className="text-xs text-slate-600">Record completed transactions here. SoleDesk does not move money.</p>}
       {error && <p role="alert" className="text-red-700">{error}</p>}
@@ -126,45 +133,59 @@ function PostingForm({form,today,exit}:{form:Form;today:string;exit:(saved:boole
 
 export default function BusinessPage({ navigate }: { navigate: (page: NavPage) => void }) {
   const {db,activeStore,activeOperator,pushToast,activeShift,lowStockStyleCount} = usePOS();
-  const [now,setNow] = useState(()=>new Date().toISOString());
-  const today = calendar(db.settings.timezone)(now);
-  const [period,setPeriod] = useState<Period>('Month');
-  const [anchor,setAnchor] = useState('');
+  const today=useShopDay(db.settings.timezone);
+  const [period,setPeriod] = useState<Period>('Last 7 days');
+  const [anchor,setAnchor] = useState<string>();
   const [end,setEnd] = useState(today);
   const [branch,setBranch] = useState(db.settings.network ? activeStore.id : 'ALL');
   const [tab,setTab] = useState<Tab>('Overview');
   const [form,setForm] = useState<Form>();
   const [query,setQuery] = useState('');
-  const dates = range(period,anchor || today,end);
+  const [category,setCategory]=useState('');
+  const [source,setSource]=useState('');
+  const [status,setStatus]=useState('');
+  const dates = range(period,anchor ?? today,end);
   const from = dates?.from, to = dates?.to;
   const result = useMemo(()=>{
     if (!from || !to) return;
     try { return businessReport(db,from,to,branch); }
     catch (e) { return e instanceof Error ? e : Error('Check the selected period.'); }
   },[db,branch,from,to]);
-  useEffect(()=>{
-    const tick = () => setNow(new Date().toISOString());
-    const timer = setInterval(tick,30000);
-    window.addEventListener('focus',tick);
-    return ()=>{clearInterval(timer);window.removeEventListener('focus',tick);};
-  },[]);
   if (activeOperator.role !== 'manager' || activeOperator.id !== db.settings.ownerOperatorId) return null;
   const money = (v:number|null) => v === null ? 'Unavailable' : formatMoney(v,db.settings.currencySymbol);
   const reversed = new Set(entries(db).map(a=>a.business.reverses));
   const r = result instanceof Error ? undefined : result;
   const orders = new Map(db.purchaseOrders.map(p=>[p.id,p]));
   const matches = (s:string) => s.toLowerCase().includes(query.trim().toLowerCase());
-  const go = (next:Tab) => {setTab(next);setQuery('');};
-  const exportCsv = (name:ExportName) => {
+  const go = (next:Tab) => {setTab(next);setQuery('');setSource('');setStatus('');setCategory('');};
+  const openDay=(date?:string)=>{setPeriod('Day');setAnchor(date);};
+  const expenses=tab==='Expenses';
+  const customers=r?.customers.filter(c=>matches(c.name) && (!status || (status==='due' ? c.balance>0 :
+    c.limit!=null && c.balance>0 && c.balance>=c.limit))) ?? [];
+  const accounts=r?.orders.filter(a=>matches(a.po.supplierName+' '+a.po.poNumber) &&
+    (!status || (status==='review'?a.due===null:status==='due'?(a.due??0)>0:a.due===0))) ?? [];
+  const supplierIds=new Set(accounts.map(a=>a.po.supplierId));
+  const journal=r?.journal.filter(a=>{
+    const p=a.business;
+    const po=orders.get(p.poId ?? '');
+    return (!expenses || p.kind==='EXPENSE') && (!category || p.category===category) &&
+      (!source || p.method===source) && matches([p.category,p.kind,po?.poNumber,po?.supplierName,p.note,p.reference,a.operatorName].join(' '));
+  }) ?? [];
+  const customerIds=new Set(customers.map(c=>c.id));
+  const scope=branch==='ALL'?'All branches':db.settings.stores.find(s=>s.id===branch)?.name ?? branch;
+  const partial=tab==='Customers'?'Customer balances':tab==='Suppliers'?'Supplier balances':'Business journal';
+  const exportCsv = (name:ExportName,filtered=false) => {
     if (!r) return;
     const current = name.endsWith('balances');
     const scope = name === 'Customer balances' ? 'ALL' : branch;
     const stamp = current ? 'current-'+today : r.from+'-'+r.to;
-    downloadCsv('SoleDesk-'+name.replaceAll(' ','-')+'-'+scope+'-'+stamp+'.csv',accountantCsv(name,r,db,new Date().toISOString()));
+    const data=filtered?{...r,customers,orders:accounts,journal}:r;
+    downloadCsv('SoleDesk-'+(filtered?(expenses?'Expenses-':'Filtered-'):'')+name.replaceAll(' ','-')+'-'+scope+'-'+stamp+'.csv',
+      accountantCsv(name,data,db,new Date().toISOString()));
   };
-  const max = r?.trend.reduce((n,[,v])=>Math.max(n,Math.abs(v.sales),Math.abs(v.expenses)),1) ?? 1;
+  const openOrders=r?.orders.filter(a=>(a.due??0)>0).length ?? 0;
   const invoiceCount = r?.finance.sales.filter(s=>s.status!=='VOIDED').length;
-  return <div className="workspace-page p-4 md:p-6 space-y-5 max-w-7xl mx-auto">
+  return <div className="workspace-page book-page p-3 md:p-5 space-y-3 max-w-7xl mx-auto">
     <header className="flex items-center justify-between flex-wrap gap-3">
       <div><h1 className="font-bold text-2xl tracking-tight">Owner dashboard</h1>
         {db.settings.network && <p className="text-xs text-amber-800">Remote sales use the last received data. Expenses, supplier balances and shifts are local. Check each branch before combining profit figures.</p>}
@@ -175,33 +196,33 @@ export default function BusinessPage({ navigate }: { navigate: (page: NavPage) =
         <button className={primary} disabled={!r?.verified} onClick={()=>setForm({kind:'EXPENSE'})}><Plus size={17}/>Add expense</button>
       </div>
     </header>
-    <OperationalReview/>
-    <div className="flex items-center gap-3 flex-wrap">
+    <div className="book-safety"><OperationalReview/></div>
+    <div className="book-filters">
       <div className="view-switch">
-        {(['Day','Month','Year','Custom'] as Period[]).map(p=><button key={p} aria-pressed={period===p}
-          onClick={()=>{setPeriod(p);if(p==='Custom')setEnd(anchor || today);}}>{p}</button>)}
+        {(['Day','Last 7 days','Month','Year','Custom'] as Period[]).map(p=><button key={p} aria-pressed={period===p}
+          onClick={()=>{setPeriod(p);if(p==='Custom')setEnd(anchor ?? today);}}>{p}</button>)}
       </div>
-      <input type="date" aria-label="Report date" className={field} value={anchor || today} onChange={e=>setAnchor(e.target.value)}/>
+      <input type="date" title={period==='Last 7 days'?'Seven days ending on this date':'Report date'} aria-label="Report date" className={field} value={anchor ?? today} onChange={e=>setAnchor(e.target.value)}/>
       {period==='Custom' && <input type="date" aria-label="Through date" className={field} value={end} onChange={e=>setEnd(e.target.value)}/>}
       <select aria-label="Dashboard branch" className={field} value={branch} onChange={e=>setBranch(e.target.value)}>
         <option value="ALL">All branches</option>
         {db.settings.stores.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
       </select>
-      <button className="text-teal-800 font-semibold text-sm" onClick={()=>{setAnchor('');setPeriod('Day');}}>Today</button>
+      <button className="text-teal-800 font-semibold text-sm" onClick={()=>openDay()}>Today</button>
     </div>
-    <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-gray-200">
+    <div className="book-tabs flex flex-wrap gap-x-4 gap-y-1 border-b border-gray-200">
       {tabs.map(t=><button key={t} onClick={()=>go(t)} aria-pressed={tab===t}
         className={'whitespace-nowrap min-h-[44px] font-semibold border-b-2 '+(tab===t?'text-teal-800 border-teal-700':'border-transparent text-gray-600')}>{t==='Customers'?'Customer balances':t==='Suppliers'?'Supplier balances':t}</button>)}
     </div>
     {!r ? <p role="alert">{result instanceof Error ? result.message : 'Choose a valid period. The end date must follow or equal the start date.'}</p> :
       <>
-        <p className="text-sm text-slate-600">{r.from} to {r.to} · {invoiceCount} {invoiceCount===1?'invoice':'invoices'} · {r.finance.units} net {r.finance.units===1?'unit':'units'}</p>
+        <p className="text-sm text-slate-600">{scope} · {r.from} to {r.to} · {invoiceCount} {invoiceCount===1?'invoice':'invoices'} · {r.finance.units} net {r.finance.units===1?'unit':'units'}</p>
         {!!r.issues.length && <details className="rounded-lg bg-amber-50 px-4 py-3 text-amber-900 text-sm" open>
           <summary className="font-semibold cursor-pointer">Review before using these figures ({r.issues.length})</summary>
           {r.issues.map((issue,i)=><p key={i} className="mt-1">{issue}</p>)}
         </details>}
         {tab==='Overview' && <>
-          <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 book-metrics">
             {([['Sales excluding VAT',r.revenue],['Gross profit',r.finance.profit],['Operating expenses',r.expenses],['Net profit',r.net]] as const)
               .map(([label,value])=><div key={label} className={'rounded-xl p-4 border '+(label==='Net profit'?'bg-teal-900 text-white border-teal-900':'bg-white border-border-hairline')}>
                 <p className="text-xs font-medium opacity-80">{label}</p>
@@ -209,7 +230,23 @@ export default function BusinessPage({ navigate }: { navigate: (page: NavPage) =
                 {label==='Net profit' && <p className="text-xs mt-1 text-teal-100">Before SSCL and income tax</p>}
               </div>)}
           </div>
-          <BranchHealth/>
+          <div className="book-overview">
+            <DailyPanel r={r} sym={db.settings.currencySymbol} today={today} openDay={openDay} key={JSON.stringify([branch,r.from,r.to])}/>
+            <section className="book-panel current-book">
+              <h2>Balances now</h2>
+              <button onClick={()=>go('Customers')}>
+                <span>Customers owe · all branches</span>
+                <b>{money(r.outstanding)}<ArrowUpRight size={17}/></b>
+                <small>{r.customers.filter(c=>c.balance>0).length} unpaid accounts</small>
+              </button>
+              <button onClick={()=>go('Suppliers')}>
+                <span>Confirmed supplier dues · {scope}</span>
+                <b>{money(r.payable)}<ArrowUpRight size={17}/></b>
+                <small>{openOrders} open {openOrders===1?'order':'orders'} · {r.review} to review</small>
+              </button>
+              <p className="book-caption">During this period customers repaid {money(r.payments)} and supplier payments totalled {money(r.supplierPayments)}.</p>
+            </section>
+          </div>
           <section className="rounded-xl border border-slate-200 bg-white p-4">
             <h2 className="font-semibold">Shop actions <span className="text-slate-500 font-normal">· Current balances and stock</span></h2>
             <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-2 mt-3">
@@ -241,41 +278,46 @@ export default function BusinessPage({ navigate }: { navigate: (page: NavPage) =
               <p className="text-xs text-gray-600">Based on saved item costs and posted expenses. Supplier payments settle purchases and customer repayments settle credit.</p>
             </section>
             <div className="space-y-4 min-w-0">
-              <section className={panel}>
-                <h2 className="text-lg font-bold">Sales and expenses</h2>
-                <p className="text-xs text-slate-600"><span className="text-teal-800 font-semibold">Net sales including VAT</span> · <span className="text-orange-800 font-semibold">Expenses</span> · Active periods</p>
-                <div className="max-h-56 overflow-auto space-y-3">
-                  {!r.trend.length && <p className="text-slate-500">No activity in this period.</p>}
-                  {r.trend.map(([d,v])=><div key={d} className="text-xs space-y-1">
-                    <div className="flex justify-between gap-2 flex-wrap"><strong>{d}</strong><span>{money(v.sales)} · {money(v.expenses)}</span></div>
-                    <div className="bg-slate-100 rounded"><div className={'rounded h-2 '+(v.sales<0?'bg-red-600':'bg-teal-700')} style={{width:Math.abs(v.sales)*100/max+'%'}}/></div>
-                    <div className="bg-slate-100 rounded"><div className="bg-orange-400 h-1.5 rounded" style={{width:Math.abs(v.expenses)*100/max+'%'}}/></div>
-                  </div>)}
-                </div>
-                {[...r.byCategory].map(([label,value])=><div key={label} className="flex justify-between text-sm"><span>{label}</span><strong>{money(value)}</strong></div>)}
-              </section>
-              <section className={panel}>
-                <h2 className="font-bold text-lg">Balances now</h2>
-                {([['Customers','Customers owe · all branches',r.outstanding],['Suppliers','Confirmed supplier dues',r.payable]] as const).map(([t,label,value])=>
-                  <button key={t} className="flex items-center gap-2 w-full text-sm text-left text-teal-800" onClick={()=>go(t)}>
-                    <span className="flex-1">{label}</span><strong>{money(value)}</strong><ArrowUpRight size={16}/>
-                  </button>)}
-                <p className="text-xs text-gray-600">During this period customers repaid {money(r.payments)} and supplier payments totalled {money(r.supplierPayments)}.</p>
-              </section>
+              <ExpensesPanel r={r} sym={db.settings.currencySymbol} show={c=>{go('Expenses');setCategory(c);}}/>
+              <BranchHealth/>
             </div>
           </div>
         </>}
-        {['Customers','Suppliers','Journal'].includes(tab) && <input aria-label="Filter records" className={field+' w-full md:w-80'}
-          value={query} placeholder="Search records…" onChange={e=>setQuery(e.target.value)}/>}
-        {tab==='Journal' && <section className={panel}>
-          <h2 className="font-bold text-lg">Expense and supplier journal</h2>
+        {['Customers','Suppliers','Journal','Expenses'].includes(tab) && <section className="book-panel">
+          <div className="book-filters">
+            <input aria-label="Filter records" className={field} value={query} placeholder="Search records…" onChange={e=>setQuery(e.target.value)}/>
+            {(expenses || tab==='Journal') && <>
+              {expenses && <select className={field} aria-label="Expense category" value={category} onChange={e=>setCategory(e.target.value)}>
+                <option value="">All categories</option>{categories.map(c=><option key={c}>{c}</option>)}
+              </select>}
+              <select className={field} aria-label="Filter payment source" value={source} onChange={e=>setSource(e.target.value)}>
+                <option value="">All sources</option>{Object.entries(payFrom).filter(([k])=>!expenses || k!=='OPENING').map(([k,v])=>
+                  <option value={k} key={k}>{v}</option>)}
+              </select>
+            </>}
+            {(tab==='Customers'||tab==='Suppliers') && <select className={field} aria-label="Balance status" value={status} onChange={e=>setStatus(e.target.value)}>
+              <option value="">All balances</option><option value="due">Outstanding</option>
+              {tab==='Customers'?<option value="limit">At or above limit</option>:<>
+                <option value="review">Needs review</option><option value="paid">Settled</option>
+              </>}
+            </select>}
+            <button className={secondary} onClick={()=>go(tab)}>Reset filters</button>
+            <button className={secondary} onClick={()=>exportCsv(partial,true)}><Download size={15}/>Export matching CSV</button>
+          </div>
+          <strong className="text-sm" role="status">
+            {tab==='Customers'?customers.length+' customers · '+money(customers.reduce((n,c)=>n+c.balance,0))+' outstanding':
+              tab==='Suppliers'?accounts.length+' orders · '+money(accounts.reduce((n,a)=>n+(a.due??0),0))+' confirmed due · '+accounts.filter(a=>a.due===null).length+' to review':
+              journal.length+' entries'+(expenses?' · '+money(journal.reduce((n,a)=>n+signed(a.business),0))+' net expenses':'')}
+          </strong>
+        </section>}
+        {(tab==='Journal'||expenses) && <section className={panel}>
+          <h2 className="font-bold text-lg">{expenses?'Operating expenses':'Expense and supplier journal'}</h2>
           <p className="text-sm text-slate-600">Reverse incorrect entries at the original branch. The correction appears on the day you make it.</p>
-          <Table headers={['Date','Branch','Entry','Description','Method','Amount','Reference','Action']} rows={r.journal.flatMap(a=>{
+          <Table headers={['Date','Branch','Entry','Description','Method','Amount','Reference','Action']} rows={journal.flatMap(a=>{
             const p = a.business;
             const po = orders.get(p.poId ?? '');
             const label = p.category ?? (p.kind==='OPENING_PAID'?'Previously paid':'Supplier payment');
             const description = po ? po.poNumber+' · '+po.supplierName : p.note;
-            if (!matches([label,description,p.note,p.reference,a.operatorName].join(' '))) return [];
             const canReverse = !p.reverses && !reversed.has(a.id);
             return [[p.day,db.settings.stores.find(s=>s.id===p.storeId)?.name ?? p.storeId,
               (p.reverses?'Reversal · ':'')+label,<div className="max-w-60 whitespace-normal break-words">{description}
@@ -287,27 +329,27 @@ export default function BusinessPage({ navigate }: { navigate: (page: NavPage) =
         </section>}
         {tab==='Customers' && <>
           <section className={panel}>
-            <h2 className="text-lg font-bold">Current customer balances · {money(r.outstanding)}</h2>
+            <h2 className="text-lg font-bold">Current customer balances · {money(r.outstanding)} overall</h2>
             <p className="text-sm text-gray-600">Customers have one account across all branches. Record repayments from Customers in the main menu.</p>
-            <Table headers={['Customer','Outstanding','Credit limit','Available credit']} rows={r.customers.filter(c=>matches(c.name)).map(c=>
-              [c.name,money(c.balance),c.limit==null?'No limit':money(c.limit),c.limit==null?'—':money(c.limit-c.balance)])}/>
+            <Table headers={['Customer','Outstanding','Credit limit','Available credit']} rows={customers.map(c=>
+              [c.name,money(c.balance),c.limit==null?'No limit':money(c.limit),c.limit==null?'—':c.balance>c.limit?'Over by '+money(c.balance-c.limit):money(c.limit-c.balance)])}/>
           </section>
           <section className={panel}>
-            <h2 className="text-lg font-bold">Account activity in this period</h2>
-            <Table headers={['Date','Customer','Activity','Reference','Balance change']} rows={r.movements.filter(m=>matches(m.name+' '+m.reference))
+            <h2 className="text-lg font-bold">Account activity in this period · separate from current balances</h2>
+            <Table headers={['Date','Customer','Activity','Reference','Balance change']} rows={r.movements.filter(m=>matches(m.name+' '+m.reference) && (!status || customerIds.has(m.id)))
               .sort((a,b)=>b.date.localeCompare(a.date)).map(m=>[m.date,m.name,m.kind,m.reference,money(m.change)])}/>
           </section>
         </>}
         {tab==='Suppliers' && <>
           <section className={panel}>
-            <h2 className="text-lg font-bold">Current supplier balances · {money(r.payable)} confirmed due</h2>
-            <p className="text-sm text-slate-600">Balances use goods received at the order cost. Check older orders against supplier statements before recording new payments.</p>
-            <Table headers={['Supplier','Received','Recorded paid','Confirmed due','Orders to review']} rows={[...r.suppliers.values()].filter(a=>matches(a.name))
+            <h2 className="text-lg font-bold">Current supplier balances · {money(r.payable)} confirmed due overall</h2>
+            <p className="text-sm text-slate-600">Supplier totals include all received orders for each matching supplier. Filters and CSV apply to the order list below. Check older orders against supplier statements before recording new payments.</p>
+            <Table headers={['Supplier','Received','Recorded paid','Confirmed due','Orders to review']} rows={[...r.suppliers].filter(([id])=>supplierIds.has(id)).map(([,a])=>a)
               .map(a=>[a.name,money(a.received),money(a.paid),money(a.due),a.review])}/>
           </section>
           <section className={panel}>
             <h2 className="text-lg font-bold">Received orders</h2>
-            <Table headers={['Order','Supplier','Branch','Received','Paid','Due','Action']} rows={r.orders.filter(a=>matches(a.po.supplierName+' '+a.po.poNumber))
+            <Table headers={['Order','Supplier','Branch','Received','Paid','Due','Action']} rows={accounts
               .map(a=>[a.po.poNumber,a.po.supplierName,db.settings.stores.find(s=>s.id===a.po.storeId)?.name ?? 'Unassigned',
                 a.invalid?'Review':money(a.received),a.due===null?'Unknown':money(a.paid),a.due===null?'Unknown':money(a.due),
                 a.invalid?'Check quantities':a.due===0?'Settled':a.po.storeId && a.po.storeId!==activeStore.id?'Switch branch':
@@ -317,8 +359,10 @@ export default function BusinessPage({ navigate }: { navigate: (page: NavPage) =
           </section>
         </>}
         {tab==='Accountant exports' && <section className={panel}>
-          <h2 className="text-lg font-bold">Accountant exports</h2>
-          <p className="text-sm text-slate-600">CSV files contain private financial data. Save them securely. Empty amounts can indicate missing history. Check any review items before sharing.</p>
+          <div className="book-heading"><h2>Accountant exports</h2>
+            <button className={secondary} onClick={()=>window.print()}>Print profit and loss</button>
+          </div>
+          <p className="text-sm text-slate-600">Full exports use the dashboard period and branch. Daily performance lists days with sales, returns or expenses. CSV files contain private financial data. Save them securely. Empty amounts can indicate missing history. Check any review items before sharing.</p>
           <div className="divide-y divide-slate-100">
             {exportsList.map(name=><div key={name} className="flex items-center justify-between gap-3 py-3">
               <div><strong>{name}</strong><p className="text-xs text-slate-500 mt-1">
@@ -329,12 +373,14 @@ export default function BusinessPage({ navigate }: { navigate: (page: NavPage) =
             </div>)}
           </div>
         </section>}
+        <ProfitPrint r={r} sym={db.settings.currencySymbol} scope={scope} shop={db.settings.shopName || activeStore.name}
+          currency={db.settings.currencyCode} zone={db.settings.timezone} network={!!db.settings.network}/>
       </>}
     {form && <PostingForm form={form} today={today} exit={(saved,postedDay)=>{
       if (saved) {
         pushToast('Business entry saved at '+activeStore.name,'ok');
         if (form.kind==='ORDER') go('Suppliers');
-        else go('Journal');
+        else go(expenses?'Expenses':'Journal');
         if(postedDay && from && to && (postedDay<from || postedDay>to)){
           setPeriod('Day');setAnchor(postedDay);
         }

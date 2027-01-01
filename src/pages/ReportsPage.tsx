@@ -9,16 +9,31 @@ import {
   parsePaymentCents,
 } from '../domain/posMath';
 import { buildAuditCsv, exportDay, buildSalesCsv, downloadCsv } from '../domain/csv';
+import { DrawerPanel } from '../components/FinancialPanels';
+import { calendar } from '../domain/journal';
+import { range } from '../domain/business';
+import { useShopDay } from '../hooks/useShopDay';
+import { countedNotes, filterAudit, providerCsv, statementRows, type Statements } from '../domain/financialViews';
 import { financialReport, methods } from '../domain/finance';
 import { ManagerPinModal } from '../components/ManagerPinModal';
 
 type Report = ReturnType<typeof financialReport>;
 
-type Statements = Record<string, string>;
-function Reconciliation({ report, sym, title, statements, update }: {
-  report: Report; sym: string; title: string; statements: Statements; update: (next: Statements) => void;
+const periods=['All recorded dates','Today','Last 7 days','This month','Custom'] as const;
+type PeriodFilter={period:typeof periods[number];from:string;to:string};
+function windowDates(filter:PeriodFilter,today:string) {
+  switch (filter.period) {
+    case 'Today':return range('Day',today,today);
+    case 'Last 7 days':return range('Last 7 days',today,today);
+    case 'This month':return range('Month',today,today);
+    case 'Custom':return range('Custom',filter.from,filter.to);
+  }
+}
+function Reconciliation({ report, sym, title, statements, update, scope, currency }: {
+  scope:string; currency:string; report: Report; sym: string; title: string; statements: Statements; update: (next: Statements) => void;
 }) {
   const money = (n: number) => formatMoney(n, sym);
+  const providers=statementRows(report,statements);
   const { tender, changes, byMethod, repayments, difference } = report;
   return (
     <section className="bg-white border border-[#E2E6EC] rounded-xl p-5 space-y-3 md:col-span-2">
@@ -45,18 +60,21 @@ function Reconciliation({ report, sym, title, statements, update }: {
       <p className="text-xs text-gray-600">Compare recorded payments with your drawer and provider statements. Money in / out excludes float, drawer adjustments and provider fees.</p>
       <details className="text-sm no-print">
         <summary className="cursor-pointer font-medium text-teal-800">Compare provider statements</summary>
-        <p className="my-2 text-xs text-gray-600">Enter totals before fees, including repayments and deducting refunds. Use a minus sign for net refunds. Drafts stay separate by branch or shift until you leave Reports.</p>
-        {methods.filter(m => !['CREDIT','STORE_CREDIT','CASH'].includes(m)).map(m => {
-          const raw = (statements[m] ?? '').trim();
-          const statement = raw.startsWith('-') ? -parsePaymentCents(raw.slice(1)) : parsePaymentCents(raw);
-          const variance = statement - byMethod[m] - repayments[m];
+        <p className="my-2 text-xs text-gray-600">Enter totals before fees, including repayments and deducting refunds. Use a minus sign for net refunds. Drafts stay separate by date range, branch or shift until you leave Reports.</p>
+        <div className="book-heading">
+          <strong>{providers.filter(p=>p.status==='Matched').length} of {providers.length} matched</strong>
+          <button type="button" className="stock-button" onClick={()=>downloadCsv('SoleDesk-provider-comparison.csv',providerCsv(report,statements,scope,currency))}>
+            Export comparison CSV
+          </button>
+        </div>
+        {providers.map(({method:m,variance,status,expected}) => {
           return <label key={m} className="grid grid-cols-3 gap-2 items-center my-2 text-xs">
-            {getTenderLabel(m)}
+            <span>{getTenderLabel(m)}<small className="block">Expected {money(expected)}</small></span>
             <input aria-label={getTenderLabel(m) + ' statement total'} value={statements[m] ?? ''}
               onChange={e => update({...statements,[m]:e.target.value})}
               className="rounded border border-gray-300 px-2 py-2 min-w-0" placeholder="Statement total" />
             <span className={variance === 0 ? 'text-teal-700' : 'text-amber-800'}>
-              {!raw ? 'Unchecked' : !Number.isSafeInteger(variance) ? 'Check amount' : variance === 0 ? 'Matched' : 'Difference ' + money(variance)}
+              {status==='Difference' ? 'Difference ' + money(variance) : status}
             </span>
           </label>;
         })}
@@ -98,7 +116,7 @@ export const ReportsPage: React.FC = () => {
     setOpening(true);
     try {
       await openShift(floatCents);
-      setFloatInput('');
+      setFloatInput('');setReviewId('');
     } catch {
       pushToast('Check the current shift before trying again.', 'error');
     } finally {
@@ -117,17 +135,41 @@ export const ReportsPage: React.FC = () => {
   const [adjReason, setAdjReason] = useState('');
   const [closingCount, setClosingCount] = useState('');
   const [showDenomCounter, setShowDenomCounter] = useState(false);
-  const [denomCounts, setDenomCounts] = useState<Record<string, number>>({});
+  const [denomCounts, setDenomCounts] = useState<Statements>({});
+  const [closing,setClosing]=useState(false);
+  const audit = tab === 'audit';
+  const analytics=tab==='analytics';
+  const today=useShopDay(db.settings.timezone);
+  const initial:PeriodFilter={period:'All recorded dates',from:today,to:today};
+  const [salesDates,setSalesDates]=useState(initial);
+  const [auditDates,setAuditDates]=useState(initial);
+  const filter=audit?auditDates:salesDates;
+  const changeFilter=audit?setAuditDates:setSalesDates;
+  const [action,setAction]=useState('');
+  const [operator,setOperator]=useState('');
+  const [search,setSearch]=useState('');
+  const dates=tab==='shift'?undefined:windowDates(filter,today);
+  const invalid=tab!=='shift' && !dates && filter.period!=='All recorded dates';
+  const dateLabel=invalid?'Check dates':dates?dates.from+' to '+dates.to:'All recorded dates';
+  const logs=useMemo(()=>!audit || !isManagerView || invalid?[]:filterAudit(db.auditLogs,db.settings.timezone,dates,action,operator,search),
+    [audit,isManagerView,invalid,db.auditLogs,db.settings.timezone,dates?.from,dates?.to,action,operator,search]);
+  const dayOf=useMemo(()=>calendar(db.settings.timezone),[db.settings.timezone]);
 
-  const report = useMemo(() => financialReport(db, { branch: branchFilter }), [db, branchFilter]);
-  const { net: totalRevenue, units: totalUnitsSold, topSizes } = report;
-  const validSales = report.sales.filter(s => s.status !== 'VOIDED');
+
   const closed = db.shifts.filter(s => s.status === 'CLOSED' && (branchFilter === 'ALL' || s.storeId === branchFilter));
   const [reviewId, setReviewId] = useState('');
   const localDrawer = branchFilter === 'ALL' || branchFilter === activeStore.id;
   const visibleShift = localDrawer ? activeShift : undefined;
   const review = closed.find(s => s.id === reviewId) ?? visibleShift ?? closed[0];
-  const shiftReport = useMemo(() => review ? financialReport(db, { shift: review.id }) : undefined, [review, db]);
+  const shiftReport = useMemo(() => tab==='shift' && review ? financialReport(db, { shift: review.id }) : undefined, [review, db, tab]);
+  const report=useMemo(()=>{
+    if(tab==='shift' && shiftReport) return shiftReport;
+    if (!analytics || invalid || !isManagerView) return financialReport(db,{inPeriod:()=>false});
+    const inPeriod=dates?(iso:string)=>{const d=dayOf(iso);return d>=dates.from && d<=dates.to;}:undefined;
+    return financialReport(db,{branch:branchFilter,inPeriod});
+  },[db,tab,analytics,invalid,isManagerView,shiftReport,branchFilter,dayOf,dates?.from,dates?.to]);
+  const { net: totalRevenue, units: totalUnitsSold, topSizes } = report;
+  const validSales = report.sales.filter(s => s.status !== 'VOIDED');
   const expectedCash = useMemo(() => activeShift ? expectedDrawer(activeShift, db) : 0, [activeShift, db]);
 
   const handleCashAdj = async (e: React.FormEvent) => {
@@ -142,27 +184,24 @@ export const ReportsPage: React.FC = () => {
     setAdjReason('');
   };
 
-  const denomTotalCents = useMemo(
-    () =>
-      LKR_DENOMINATIONS.reduce(
-        (sum, d) => sum + (Math.max(0, denomCounts[d.key] ?? 0) * d.valueCents),
-        0,
-      ),
-    [denomCounts],
-  );
-
+  const notes=countedNotes(denomCounts);
+  const counted=showDenomCounter?notes.total:parsePaymentCents(closingCount);
+  const variance=counted===undefined?NaN:counted-expectedCash;
+  const validCount=Number.isSafeInteger(counted) && Number.isSafeInteger(variance);
   const handleCloseShift = async (e: React.FormEvent) => {
     e.preventDefault();
-    const counted = showDenomCounter ? denomTotalCents : parsePaymentCents(closingCount);
-    const savedDenoms: Record<string, number> = {};
-    if (showDenomCounter) {
-      LKR_DENOMINATIONS.forEach((d) => {
-        if ((denomCounts[d.key] ?? 0) > 0) savedDenoms[d.key] = denomCounts[d.key];
-      });
-    }
-    if (!await closeShift(counted, savedDenoms)) return;
-    setClosingCount('');
-    setDenomCounts({});
+    if (!validCount || counted===undefined || closing) return;
+    setClosing(true);
+    try {
+      const closedShift=await closeShift(counted,showDenomCounter ? notes.counts! : {});
+      if (!closedShift) return;
+      setReviewId(closedShift.id);
+      setClosingCount('');
+      setDenomCounts({});
+      setShowDenomCounter(false);
+      setAdjAmount('');
+      setAdjReason('');
+    } finally { setClosing(false); }
   };
 
   const clock = useMemo(() => {
@@ -170,14 +209,14 @@ export const ReportsPage: React.FC = () => {
     try { return format(db.settings.timezone); }
     catch { return format('Asia/Colombo'); }
   }, [db.settings.timezone]);
-  const audit = tab === 'audit';
   const scope = branchFilter === 'ALL' ? 'All branches' : db.settings.stores.find(s => s.id === branchFilter)?.code;
   const handleExport = () => {
-    if (!isManagerView) return;
-    const day = exportDay(db.settings.timezone);
+    if (!isManagerView || invalid) return;
+    const day = dates ? dates.from+'-'+dates.to : 'through-'+exportDay(db.settings.timezone);
     if (audit) {
-      downloadCsv(`soledesk-audit-all-${day}.csv`, buildAuditCsv(db.auditLogs));
-      pushToast('Exported audit activity for all branches', 'ok');
+      const tag=action || operator || search.trim() ? 'filtered' : 'all';
+      downloadCsv(`soledesk-audit-${tag}-${day}.csv`, buildAuditCsv(logs));
+      pushToast('Exported '+logs.length+' matching audit records', 'ok');
       return;
     }
     downloadCsv(
@@ -233,8 +272,8 @@ export const ReportsPage: React.FC = () => {
               </button>
             ))}
           </div>
-          {isManagerView && (
-            <button
+          {isManagerView && tab!=='shift' && (
+            <button disabled={invalid}
               type="button"
               onClick={handleExport}
               className="min-h-[42px] px-3.5 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
@@ -245,7 +284,7 @@ export const ReportsPage: React.FC = () => {
           )}
           <button
             type="button"
-            onClick={() => window.print()}
+            disabled={invalid} onClick={() => window.print()}
             className="min-h-[42px] px-4 inline-flex items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F6F7F9]"
           >
             <Printer className="w-4 h-4" />
@@ -254,11 +293,40 @@ export const ReportsPage: React.FC = () => {
         </div>
       </div>
 
+      {tab!=='shift' && isManagerView && <div className="book-filters no-print">
+        <select className="stock-input" aria-label="Report period" value={filter.period}
+          onChange={e=>changeFilter({...filter,period:e.target.value as PeriodFilter['period']})}>
+          {periods.map(p=><option key={p}>{p}</option>)}
+        </select>
+        {filter.period==='Custom' && <>
+          <label>From <input className="stock-input" type="date" value={filter.from} onChange={e=>changeFilter({...filter,from:e.target.value})}/></label>
+          <label>Through <input className="stock-input" type="date" value={filter.to} onChange={e=>changeFilter({...filter,to:e.target.value})}/></label>
+        </>}
+        {audit && <>
+          <select aria-label="Audit action" className="stock-input" value={action} onChange={e=>setAction(e.target.value)}>
+            <option value="">All actions</option>
+            {[...new Set(db.auditLogs.map(a=>a.action))].sort().map(a=><option key={a} value={a}>{a.replaceAll('_',' ')}</option>)}
+          </select>
+          <select aria-label="Audit operator" className="stock-input" value={operator} onChange={e=>setOperator(e.target.value)}>
+            <option value="">All staff</option>
+            {[...new Map(db.auditLogs.map(a=>[a.operatorId,a.operatorName]))].map(([id,name])=><option key={id} value={id}>{name}</option>)}
+          </select>
+          <input aria-label="Search audit activity" className="stock-input" placeholder="Search audit activity" value={search} onChange={e=>setSearch(e.target.value)}/>
+        </>}
+        <button className="stock-button" onClick={()=>{
+          changeFilter(initial);
+          if(audit){setAction('');setOperator('');setSearch('');}
+        }}>Reset filters</button>
+      </div>}
+      {invalid && <p className="stock-warning" role="alert">Enter both dates with the start on or before the end.</p>}
       <div className="text-sm font-medium text-slate-700">
-        <p>{db.settings.shopName} · {audit ? 'Audit Log · All branches' : 'Sales · ' + scope} · All recorded dates</p>
+        <p>{db.settings.shopName} · {audit ? 'Audit Log · All branches' : tab==='shift' && review ?
+          'Selected shift · '+(review.storeName ?? scope)+' · '+clock.format(new Date(review.openedAt)) : 'Sales · '+scope+' · '+dateLabel}
+          {audit && isManagerView && ' · '+dateLabel+' · '+logs.length+' matching records'}</p>
+        {audit && isManagerView && (action || operator || search) && <p>{[action,db.auditLogs.find(a=>a.operatorId===operator)?.operatorName,search].filter(Boolean).join(' · ')}</p>}
         <p className="text-xs">Report view · {clock.format(new Date())} · {clock.resolvedOptions().timeZone}</p>
       </div>
-      {!audit && <div className="summary-row grid grid-cols-2 md:grid-cols-4 gap-4">
+      {!invalid && !audit && ((analytics && isManagerView) || !!shiftReport) && <div className="summary-row grid grid-cols-2 md:grid-cols-4 gap-4">
         {[
           { label: 'Net Sales', value: isManagerView ? formatMoney(totalRevenue, sym) : 'Manager Only' },
           { label: 'Invoices Completed', value: String(validSales.length) },
@@ -275,7 +343,7 @@ export const ReportsPage: React.FC = () => {
       {tab === 'shift' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           {/* Active Shift Control */}
-          <div className="bg-white border border-[#E2E6EC] rounded-xl p-4 sm:p-6 space-y-5 min-w-0">
+          <div className={'bg-white border border-[#E2E6EC] rounded-xl p-4 sm:p-6 space-y-5 min-w-0 '+(review?.status==='CLOSED'?'no-print':'')}>
             <p className="text-sm font-semibold">Drawer · {activeStore.code} · {activeStore.registerId}</p>
             {!localDrawer ? <p className="text-sm text-slate-600">
               Viewing another branch. Select {activeStore.code} or All Branches to manage this drawer.
@@ -402,15 +470,14 @@ export const ReportsPage: React.FC = () => {
                               {d.label}
                             </span>
                             <input
-                              type="number"
-                              min={0}
+                              type="text" inputMode="numeric"
                               value={denomCounts[d.key] ?? ''}
                               placeholder="0"
                               aria-label={`${d.label} count`}
                               onChange={(e) =>
                                 setDenomCounts((prev) => ({
                                   ...prev,
-                                  [d.key]: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
+                                  [d.key]: e.target.value,
                                 }))
                               }
                               className="w-12 text-right font-numeric font-semibold text-[#111827] bg-transparent focus:outline-none"
@@ -418,43 +485,31 @@ export const ReportsPage: React.FC = () => {
                           </div>
                         ))}
                       </div>
-                      <div className="flex items-center justify-between text-xs pt-2 border-t border-[#E2E6EC]">
-                        <span className="font-medium text-[#4B5563]">
-                          Counted Total:{' '}
-                          <strong className="font-numeric text-[#111827]">
-                            {formatMoney(denomTotalCents, sym)}
-                          </strong>
-                        </span>
-                        <span
-                          className={`font-numeric font-semibold ${
-                            denomTotalCents - expectedCash === 0
-                              ? 'text-[#15803D]'
-                              : 'text-[#DC2626]'
-                          }`}
-                        >
-                          Variance: {formatMoney(denomTotalCents - expectedCash, sym)}
-                        </span>
-                      </div>
                     </div>
                   )}
-
+                  <div role="status" className={'cash-result '+(validCount && variance!==0?'cash-difference':'')}>
+                    {validCount ? <>
+                      <span>Counted <b>{formatMoney(counted!,sym)}</b></span>
+                      <strong>{variance===0?'Drawer matches':(variance>0?'Over by ':'Short by ')+formatMoney(Math.abs(variance),sym)}</strong>
+                    </> : showDenomCounter ? notes.error : closingCount ? 'Check the counted cash amount.' : 'Count the drawer before closing.'}
+                  </div>
                   <div className="flex items-center gap-2">
                     {!showDenomCounter && (
                       <input
                         required
                         value={closingCount}
                         onChange={(e) => setClosingCount(e.target.value)}
-                        placeholder={`Counted cash (${(expectedCash / 100).toFixed(2)})`}
+                        aria-label="Closing cash count" inputMode="decimal" placeholder="Counted cash"
                         className="flex-1 min-h-[42px] px-3 font-numeric text-sm rounded-lg border border-[#E2E6EC]"
                       />
                     )}
                     <button
-                      type="submit"
+                      type="submit" disabled={!validCount || closing}
                       className={`min-h-[42px] px-5 rounded-lg bg-[#DC2626] text-white text-xs font-semibold hover:bg-[#B91C1C] ${
                         showDenomCounter ? 'w-full' : ''
                       }`}
                     >
-                      Close Register{showDenomCounter ? ` · ${formatMoney(denomTotalCents, sym)}` : ''}
+                      Close Register
                     </button>
                   </div>
                 </form>
@@ -478,12 +533,13 @@ export const ReportsPage: React.FC = () => {
                   Export shift CSV
                 </button>
               </div>
-              <Reconciliation {...comparison("shift-" + review.id)} key={review.id} report={shiftReport} sym={sym}
+              <DrawerPanel clock={clock} shift={review} report={shiftReport} sym={sym} currency={db.settings.currencyCode}/>
+              <Reconciliation scope={'Shift '+review.id+' · '+(review.storeName ?? scope)} currency={db.settings.currencyCode} {...comparison("shift-" + review.id)} key={review.id} report={shiftReport} sym={sym}
                 title={review.status === 'OPEN' ? 'Open shift payments' : 'Closed shift payments'} />
             </>}
 
             {closed.length > 0 && (
-              <div className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-3">
+              <div className="no-print bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-3">
                 <h2 className="text-sm font-semibold text-[#111827]">Recent Closed Z-Reports</h2>
                 <div className="divide-y divide-[#F1F3F5] text-xs">
                   {closed
@@ -498,16 +554,16 @@ export const ReportsPage: React.FC = () => {
                         </div>
                         <div className="text-right font-numeric">
                           <div className="font-bold text-[#111827]">
-                            {formatMoney(s.closingCountedCents ?? 0, sym)}
+                            {s.closingCountedCents==null?'Unavailable':formatMoney(s.closingCountedCents,sym)}
                           </div>
                           <div
                             className={
-                              (s.varianceCents ?? 0) === 0
+                              s.varianceCents === 0
                                 ? 'text-[#15803D]'
                                 : 'text-[#DC2626]'
                             }
                           >
-                            Var: {formatMoney(s.varianceCents ?? 0, sym)}
+                            Var: {s.varianceCents==null?'Unavailable':formatMoney(s.varianceCents,sym)}
                             {s.expectedCashCents !== expectedDrawer(s, db) && (
                               <p className="text-amber-700">Review drawer · rebuilt {formatMoney(expectedDrawer(s, db), sym)}</p>
                             )}
@@ -542,7 +598,7 @@ export const ReportsPage: React.FC = () => {
         </div>
       )}
 
-      {tab === 'analytics' && isManagerView && (
+      {tab === 'analytics' && !invalid && isManagerView && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-4">
             <h2 className="text-base font-semibold text-[#111827]">Top Selling Sizes & Variants</h2>
@@ -589,7 +645,8 @@ export const ReportsPage: React.FC = () => {
             ))}
             {report.profit === null && <p className="text-xs text-gray-600">Profit needs complete historical costs and tax details.</p>}
           </section>
-          <Reconciliation {...comparison("branch-" + branchFilter)} key={branchFilter} report={report} sym={sym} title="Payment reconciliation" />
+          <Reconciliation scope={scope+' · '+dateLabel+' · '+clock.resolvedOptions().timeZone} currency={db.settings.currencyCode}
+            {...comparison(JSON.stringify([branchFilter,dateLabel]))} key={JSON.stringify([branchFilter,dateLabel])} report={report} sym={sym} title="Payment reconciliation" />
         </div>
       )}
 
@@ -613,9 +670,10 @@ export const ReportsPage: React.FC = () => {
         </div>
       )}
 
-      {tab === 'audit' && isManagerView && (
+      {tab === 'audit' && !invalid && isManagerView && (
         <div role="region" aria-label="Audit activity" tabIndex={0}
           className="bg-white border border-[#E2E6EC] rounded-xl max-w-full overflow-x-auto print:overflow-visible">
+          {!logs.length && <p className="p-4">No matching audit records.</p>}
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-[#F6F7F9] border-b border-[#E2E6EC] text-[#4B5563] font-semibold">
@@ -626,7 +684,7 @@ export const ReportsPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F1F3F5]">
-              {db.auditLogs.map((log) => (
+              {logs.map((log) => (
                 <tr key={log.id} className="hover:bg-[#F9FAFB]">
                   <td className="px-5 py-3 font-numeric text-[#6B7280] whitespace-nowrap">
                     {Number.isFinite(Date.parse(log.createdAt)) ? clock.format(new Date(log.createdAt)) : 'Unknown time'}

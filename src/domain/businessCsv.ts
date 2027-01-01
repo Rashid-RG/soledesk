@@ -2,22 +2,14 @@ import type { POSDatabaseSnapshot } from '../types/pos';
 import type { BusinessReport } from './business';
 import { buildSalesCsv } from './csv';
 import { payFrom, signed } from './journal';
-import { formatMoney } from './posMath';
+import { financeCsv } from './financialViews';
 
-export const exportsList = ['Profit and loss','Sales and VAT','Business journal','Customer balances','Customer activity','Supplier balances'] as const;
+export const exportsList = ['Profit and loss','Daily performance','Sales and VAT','Business journal','Customer balances','Customer activity','Supplier balances'] as const;
 export type ExportName = typeof exportsList[number];
-
-// Only numeric cells supplied by the report may start with a minus sign.
-function cell(value:string | number | undefined | null) {
-  if (value == null) return '';
-  if (typeof value === 'number') return formatMoney(value,'').replaceAll(',','');
-  const safe = /^\s*[=+@-]/.test(value) ? "'" + value : value;
-  return '"' + safe.replaceAll('"','""') + '"';
-}
 
 export function accountantCsv(name:ExportName,r:BusinessReport,db:POSDatabaseSnapshot,now:string) {
   const currency = db.settings.currencyCode;
-  const rows: Array<Array<Parameters<typeof cell>[0]>> = [];
+  const rows: (string|number|null|undefined)[][] = [];
   const poMap = new Map(db.purchaseOrders.map(p=>[p.id,p]));
   switch(name) {
     case 'Sales and VAT': return buildSalesCsv(r.finance.sales,db.settings,r.finance,true);
@@ -30,6 +22,12 @@ export function accountantCsv(name:ExportName,r:BusinessReport,db:POSDatabaseSna
       for (const issue of r.issues) add('Review',null,issue);
       break;
     }
+    case 'Daily performance':
+      rows.push(['Business date','Time zone','Branch','Currency','Invoices','Net sales incl VAT','Net VAT',
+        'Sales excl VAT','Cost of goods','Gross profit','Expenses','Net profit before levies and income tax','Status']);
+      for (const d of r.daily) rows.push([d.date,db.settings.timezone,r.branch,currency,String(d.invoices),
+        d.sales,d.tax,d.revenue,d.cost,d.gross,d.expenses,d.profit,d.profit===null?'Unavailable':r.issues.length?'Review period':'']);
+      break;
     case 'Business journal':
       rows.push(['Business date','Recorded UTC','Branch','Entry ID','Type','Category','Purchase order','Supplier',
         'Payment source','Currency','Signed amount','Reference','Note','Operator','Reverses','Shift']);
@@ -53,5 +51,5 @@ export function accountantCsv(name:ExportName,r:BusinessReport,db:POSDatabaseSna
         currency,a.invalid ? null : a.received,a.due === null ? null : a.paid,a.due,
         a.invalid ? 'Check order' : a.unconfirmed ? 'Confirm previous payments' : a.due ? 'Open' : 'Settled']);
   }
-  return rows.map(row=>row.map(cell).join(',')).join('\r\n');
+  return financeCsv(rows);
 }

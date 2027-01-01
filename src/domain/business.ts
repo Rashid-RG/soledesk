@@ -1,10 +1,15 @@
 import type { POSDatabaseSnapshot } from '../types/pos';
+import { offsetDate } from './financialViews';
 import { financialReport } from './finance';
 import { calendar, entries, payables, signed, validDay, verifyJournal } from './journal';
 
-export type Period = 'Day' | 'Month' | 'Year' | 'Custom';
+export type Period = 'Day' | 'Last 7 days' | 'Month' | 'Year' | 'Custom';
 export function range(period:Period, anchor:string, end:string) {
   if (!validDay(anchor)) return;
+  if (period === 'Last 7 days') {
+    const from=offsetDate(anchor,-6);
+    return validDay(from) ? {from,to:anchor} : undefined;
+  }
   if (period === 'Day') return {from:anchor,to:anchor};
   if (period === 'Year') return {from:anchor.slice(0,4)+'-01-01',to:anchor.slice(0,4)+'-12-31'};
   if (period === 'Month') {
@@ -33,11 +38,19 @@ export function businessReport(db:POSDatabaseSnapshot, from:string, to:string, b
   const journal = entries(db).filter(r=>matches(r.business.storeId) && includes(r.business.day))
     .sort((a,b)=>b.business.day.localeCompare(a.business.day) || b.createdAt.localeCompare(a.createdAt));
   const byCategory = new Map<string,number>();
-  const trend = new Map<string,{sales:number;expenses:number}>();
+  const trend = new Map<string,{sales:number;expenses:number;tax:number|null;cost:number|null;invoices:number}>();
   const bucket = (date:string) => {
-    const key = Date.parse(to)-Date.parse(from) > 31*86400000 ? date.slice(0,7) : date;
-    if (!trend.has(key)) trend.set(key,{sales:0,expenses:0});
-    return trend.get(key)!;
+    if (!trend.has(date)) trend.set(date,{sales:0,expenses:0,tax:0,cost:0,invoices:0});
+    return trend.get(date)!;
+  };
+  // Attribute each event to its own shop day, including later returns at another branch.
+  const addEvent = (date:string,id:string,sales:number,tax:number|null,invoice:boolean) => {
+    const b=bucket(date);
+    b.sales+=sales;
+    if (invoice) b.invoices++;
+    const cost=finance.eventCosts.get(id);
+    b.cost=b.cost===null || cost==null ? null : b.cost+cost;
+    b.tax=b.tax===null || tax===null ? null : b.tax+tax;
   };
   let expenses = 0, supplierPayments = 0;
   for (const {business:p} of journal) {
@@ -69,14 +82,15 @@ export function businessReport(db:POSDatabaseSnapshot, from:string, to:string, b
   for (const s of finance.sales) {
     if (s.status === 'VOIDED') continue;
     const date = day(s.createdAt);
-    bucket(date).sales += s.grandTotalCents;
+    addEvent(date,s.id,s.grandTotalCents,finance.invalidInvoiceIds.has(s.id)?null:s.taxCents,true);
     const charge = s.tenders.reduce((n,t)=>n+(t.method === 'CREDIT'?t.amountCents:0),0);
     if (charge) movements.push({date,branch:s.storeId,id:s.customerId ?? '',name:s.customerName ?? '',
       reference:s.receiptNo,kind:'On account',change:charge});
   }
   for (const e of finance.exchanges) {
     const date = day(e.createdAt);
-    bucket(date).sales += e.netDeltaCents;
+    const part=finance.parts.get(e.id);
+    addEvent(date,e.id,e.netDeltaCents,part?.replacementTax==null ? null : part.replacementTax-part.returnedTax,false);
     const s = invoices.get(e.originalSaleId);
     if (e.creditOffsetCents) movements.push({date,branch:e.storeId,id:s?.customerId ?? '',name:s?.customerName ?? '',
       reference:e.exchangeNo,kind:'Credit offset',change:-e.creditOffsetCents});
@@ -101,9 +115,17 @@ export function businessReport(db:POSDatabaseSnapshot, from:string, to:string, b
     ['Net profit before levies and income tax',net],['Estimated SSCL',finance.levy],
     ['Estimated profit after SSCL',afterLevy],['Customer repayments',payments],['Supplier payments',supplierPayments],
   ];
+  const daily=[...trend].sort(([a],[b])=>a.localeCompare(b)).map(([date,b])=>{
+    const revenue=b.tax===null ? null : b.sales-b.tax;
+    const gross=revenue===null || b.cost===null ? null : revenue-b.cost;
+    const profit=gross===null || !verified ? null : gross-b.expenses;
+    if (![b.sales,b.tax,b.cost,b.expenses,revenue,gross,profit].every(n=>n===null || Number.isSafeInteger(n)))
+      throw Error('Check the daily totals before exporting.');
+    return {date,...b,revenue,gross,profit};
+  });
   return {from,to,branch,finance,summary,revenue,net,afterLevy,expenses,byCategory,issues,journal,verified,
     customers,outstanding,suppliers,orders,payable,review,movements,payments,supplierPayments,
-    trend:[...trend].sort(([a],[b])=>a.localeCompare(b))};
+    daily};
 }
 
 export type BusinessReport = ReturnType<typeof businessReport>;

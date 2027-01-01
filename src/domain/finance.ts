@@ -284,7 +284,7 @@ export function financialReport(db: POSDatabaseSnapshot, scope: Scope = {}) {
   const topSizes = [...sizes.entries()].filter(([,n]) => n>0).sort((a,b) => b[1]-a[1]).slice(0,6);
   return { sales, exchanges, payments, parts, byInvoice, gross, returned, replaced, net, units, topSizes,
     tax: taxKnown ? tax : null, levy: levyKnown ? levy : null,
-    eventCosts, cost: costKnown ? cost : null,
+    invalidInvoiceIds:invalid, eventCosts, cost: costKnown ? cost : null,
     profit: taxKnown && costKnown ? net - tax - cost : null, tender, changes, repayments, byMethod,
     difference, issues:[...issues] };
 }

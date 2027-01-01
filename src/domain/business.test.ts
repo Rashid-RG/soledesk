@@ -142,3 +142,14 @@ test('journal export preserves signed cents and neutralizes formula-like descrip
   assert.throws(()=>verifyJournal(altered));
   assert.equal(businessReport(altered,day,day).net,null);
 });
+
+test('daily expense export reconciles later reversals and excludes supplier settlements',()=>{
+  const d=post(post(shop(),{...expense,method:'CARD'}),payment,'book-2');
+  const corrected=post(d,reverse('book-1'),'book-3','2027-01-02T01:30:00Z');
+  const r=businessReport(corrected,day,'2027-01-02');
+  assert.deepEqual(r.daily.map(d=>d.profit),[-12345,12345]);
+  assert.equal(r.daily.reduce((n,d)=>n+d.profit!,0),r.net);
+  const csv=accountantCsv('Daily performance',r,corrected,now);
+  assert.equal(csv.split('\r\n').length,3);
+  assert.ok(csv.includes('123.45,-123.45') && csv.includes('-123.45,123.45') && !csv.includes('250.00'));
+});
